@@ -35,6 +35,22 @@ public struct MacPath: Equatable, Sendable {
         return home + rest
     }
 
+    /// The Mac path of `linuxPath` for a request from the guest, such as a Mac program's
+    /// working directory (docs/decisions/0025-mac-commands.md), or `nil` if it is not under
+    /// `/mnt/mac` or is not already normalized. Unlike `macPath(forLinux:)`, nothing is
+    /// resolved: an empty component, `.`, `..`, a trailing slash, or a NUL byte refuses the
+    /// path, so that the Mac path is always the home directory or a path textually under it.
+    /// Names keep their bytes; no Unicode normalization is applied.
+    public func macPath(forGuestPath linuxPath: String) -> String? {
+        guard !linuxPath.utf8.contains(0), linuxPath.hasPrefix("/"),
+            !linuxPath.hasSuffix("/") || linuxPath == "/",
+            !linuxPath.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                .contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
+            let rest = Self.remainder(of: linuxPath, under: MacShare.linuxPath)
+        else { return nil }
+        return home + rest
+    }
+
     /// What follows `prefix` in `path`, both normalized: `""` for the prefix itself, `/<rest>`
     /// for a path under it, and `nil` otherwise.
     static func remainder(of path: String, under prefix: String) -> String? {
