@@ -1,0 +1,280 @@
+import CMawSystem
+import Darwin
+import MawCore
+import MawProtocol
+
+/// What a Mac program is started with (docs/decisions/0025-mac-commands.md, decision 8).
+public struct MacProgramLaunch: Sendable {
+    /// The program as the guest named it: a path, absolute or relative to `workingDirectory`,
+    /// or a name without `/`, which is searched for in `MacEnvironment.path`.
+    public var program: String
+    /// The argument vector, `argv[0]` included, passed unchanged.
+    public var arguments: [String]
+    /// `NAME=value` strings (`MacEnvironment.build`).
+    public var environment: [String]
+    /// An absolute Mac path.
+    public var workingDirectory: String
+    /// The child's standard input, output, and error. In terminal mode, `standardInput` is the
+    /// pseudo-terminal's secondary side, which becomes the controlling terminal.
+    public var standardInput: Int32
+    public var standardOutput: Int32
+    public var standardError: Int32
+    /// Whether the program runs in a pseudo-terminal of its own.
+    public var terminal: Bool
+
+    public init(
+        program: String, arguments: [String], environment: [String], workingDirectory: String,
+        standardInput: Int32, standardOutput: Int32, standardError: Int32, terminal: Bool
+    ) {
+        self.program = program
+        self.arguments = arguments
+        self.environment = environment
+        self.workingDirectory = workingDirectory
+        self.standardInput = standardInput
+        self.standardOutput = standardOutput
+        self.standardError = standardError
+        self.terminal = terminal
+    }
+}
+
+/// Why a Mac program did not start.
+public struct MacProgramSpawnError: Error, Equatable, Sendable, CustomStringConvertible {
+    /// The errno value of the failure.
+    public var code: Int32
+
+    public init(code: Int32) {
+        self.code = code
+    }
+
+    /// Whether a Linux shell would report status 127, "not found", rather than 126.
+    public var isNotFound: Bool { code == ENOENT || code == ENOTDIR }
+
+    /// The Mac's reason, from `strerror`.
+    public var description: String { SystemError.message(for: code) }
+}
+
+/// How a Mac program ended, as the guest learns it.
+public enum MacProgramExit: Equatable, Sendable, CustomStringConvertible {
+    /// It exited with `code`.
+    case exited(code: Int32)
+    /// A signal ended it. `nil` for a Mac signal that has no Linux name (SIGEMT, SIGINFO).
+    case signaled(Signal?, macNumber: Int32)
+
+    /// The status a Linux shell reports: the code, or 128 plus the signal's Linux number, or
+    /// 128 plus the Mac number for a signal without a Linux name.
+    public var linuxStatus: Int32 {
+        switch self {
+        case .exited(let code): code
+        case .signaled(let signal?, _): 128 + signal.linuxNumber
+        case .signaled(nil, let number): 128 + number
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .exited(let code): "exit \(code)"
+        case .signaled(let signal?, _): "signal \(signal.rawValue)"
+        case .signaled(nil, let number): "signal \(number)"
+        }
+    }
+}
+
+/// A Mac program that the daemon started, and its process group.
+///
+/// The program leads a process group of its own, in pipe mode, or a session whose controlling
+/// terminal is its pseudo-terminal, in terminal mode. Once it exits, it is kept unreaped (a
+/// zombie) until `finish(grace:)` has ended what remains of its process group, so that its
+/// process ID, and with it the group's, cannot be reused by another program while the daemon
+/// still signals the group.
+public final class MacProgramProcess: @unchecked Sendable {
+    /// The process ID, which is also the process group's.
+    public let pid: pid_t
+    /// When the process started, so that a process ID that was reused can be told apart.
+    public let startTime: (seconds: UInt64, microseconds: UInt64)
+    /// Whether it runs in a pseudo-terminal.
+    public let terminal: Bool
+
+    private let lock = ConditionLock()
+    private var exitStatus: MacProgramExit?
+    private var reaped = false
+    private var terminalPrimary: Int32 = -1
+
+    private init(pid: pid_t, terminal: Bool) {
+        self.pid = pid
+        self.terminal = terminal
+        var seconds: UInt64 = 0
+        var microseconds: UInt64 = 0
+        _ = maw_process_start_time(pid, &seconds, &microseconds)
+        startTime = (seconds, microseconds)
+    }
+
+    /// The path that `program` names: itself if it contains `/`, otherwise the first match in
+    /// `MacEnvironment.path`, as `execvp` searches. A name that only matches files that are
+    /// not executable fails with `EACCES`, and one that matches nothing with `ENOENT`.
+    public static func resolve(_ program: String) throws(MacProgramSpawnError) -> String {
+        guard !program.isEmpty else { throw MacProgramSpawnError(code: ENOENT) }
+        if program.contains("/") { return program }
+        var denied = false
+        for directory in MacEnvironment.path.split(separator: ":") {
+            let candidate = "\(directory)/\(program)"
+            var status = stat()
+            guard stat(candidate, &status) == 0, status.st_mode & S_IFMT == S_IFREG else {
+                continue
+            }
+            if access(candidate, X_OK) == 0 { return candidate }
+            denied = true
+        }
+        throw MacProgramSpawnError(code: denied ? EACCES : ENOENT)
+    }
+
+    /// Starts the program. Blocks while macOS holds the spawn, as it may while a privacy
+    /// question about the working directory is open, so callers run it on a thread of their own.
+    public static func start(_ launch: MacProgramLaunch) throws(MacProgramSpawnError)
+        -> MacProgramProcess
+    {
+        let path = try resolve(launch.program)
+        var pid: pid_t = 0
+        let code = withCStrings(launch.arguments) { argv in
+            withCStrings(launch.environment) { envp in
+                if launch.terminal {
+                    return spawnInTerminal(path: path, argv: argv, envp: envp, launch, &pid)
+                }
+                return maw_spawn_program(
+                    path, argv, envp, launch.workingDirectory, launch.standardInput,
+                    launch.standardOutput, launch.standardError, 0, &pid)
+            }
+        }
+        guard code == 0 else { throw MacProgramSpawnError(code: code) }
+        return MacProgramProcess(pid: pid, terminal: launch.terminal)
+    }
+
+    /// Terminal mode: `posix_spawn` cannot give a program a controlling terminal on macOS, so
+    /// `maw_spawn` forks; its child resets every signal disposition and the mask, starts a
+    /// session, and makes `standardInput` its controlling terminal.
+    private static func spawnInTerminal(
+        path: String, argv: UnsafePointer<UnsafeMutablePointer<CChar>?>,
+        envp: UnsafePointer<UnsafeMutablePointer<CChar>?>, _ launch: MacProgramLaunch,
+        _ pid: inout pid_t
+    ) -> Int32 {
+        path.withCString { path in
+            launch.workingDirectory.withCString { directory in
+                var options = maw_spawn_options()
+                options.path = path
+                options.argv = argv
+                options.envp = envp
+                options.working_directory = directory
+                options.stdin_fd = launch.standardInput
+                options.stdout_fd = launch.standardOutput
+                options.stderr_fd = launch.standardError
+                options.controlling_terminal = 1
+                options.set_credentials = 0
+                options.fallback_directory = nil
+                options.inherited_fd = -1
+                var stage = MAW_SPAWN_STAGE_FORK
+                var fallbackError: Int32 = 0
+                return maw_spawn(&options, &pid, &stage, &fallbackError)
+            }
+        }
+    }
+
+    /// Records the pseudo-terminal's primary side, whose foreground process group receives
+    /// signals in terminal mode. The caller keeps it open while it uses this process.
+    public func setTerminalPrimary(_ descriptor: Int32) {
+        lock.withLock { terminalPrimary = descriptor }
+    }
+
+    /// Waits, blocking, until the program exits, without reaping it.
+    public func waitForExit() -> MacProgramExit {
+        if let status = lock.withLock({ exitStatus }) { return status }
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0 {
+            guard errno == EINTR else {
+                // ECHILD: reaped already, which only `finish` does.
+                return lock.withLock { exitStatus ?? .exited(code: 255) }
+            }
+        }
+        let status: MacProgramExit =
+            info.si_code == CLD_EXITED
+            ? .exited(code: info.si_status)
+            : .signaled(Signal(localNumber: info.si_status), macNumber: info.si_status)
+        lock.withLock { exitStatus = status }
+        return status
+    }
+
+    /// Whether the program has exited, as far as `waitForExit` has seen.
+    public var hasExited: Bool { lock.withLock { exitStatus != nil } }
+
+    /// Sends `signal` to the program's process group, and in terminal mode to the terminal's
+    /// foreground process group as well, as the agent does for exec sessions.
+    public func send(_ signal: Signal) {
+        for group in groups() {
+            _ = killpg(group, signal.localNumber)
+        }
+    }
+
+    /// The process groups that signals reach: the program's own, and in terminal mode the
+    /// terminal's foreground group when it differs.
+    private func groups() -> [pid_t] {
+        let primary = lock.withLock { reaped ? -1 : terminalPrimary }
+        guard !lock.withLock({ reaped }) else { return [] }
+        var result = [pid]
+        if primary >= 0 {
+            let foreground = tcgetpgrp(primary)
+            if foreground > 0, foreground != pid { result.append(foreground) }
+        }
+        return result
+    }
+
+    /// Ends the program and what remains of its process group: SIGHUP, then SIGKILL after
+    /// `grace` to whatever still runs; then reaps the program. Returns once it has been
+    /// reaped. Safe to call more than once; later calls wait for the first.
+    public func finish(grace: Duration = .seconds(2)) async {
+        if lock.withLock({ reaped }) { return }
+        var targets = groups()
+        if hasExited, groupMembers().isEmpty {
+            targets = []
+        }
+        for group in targets { _ = killpg(group, SIGHUP) }
+        if !targets.isEmpty {
+            let deadline = ContinuousClock.now + grace
+            while ContinuousClock.now < deadline {
+                if hasExited, groupMembers().isEmpty { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            for group in targets { _ = killpg(group, SIGKILL) }
+        }
+        _ = await runOnDedicatedThread { () -> MacProgramExit in self.waitForExit() }
+        lock.withLock {
+            guard !reaped else { return }
+            reaped = true
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        }
+    }
+
+    /// The processes other than the program itself in its process group that have not exited.
+    func groupMembers() -> [pid_t] {
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pid]
+        var size = 0
+        guard sysctl(&name, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        var processes = [kinfo_proc](
+            repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride + 4)
+        size = processes.count * MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&name, 4, &processes, &size, nil, 0) == 0 else { return [] }
+        let count = size / MemoryLayout<kinfo_proc>.stride
+        return processes.prefix(count).compactMap { process in
+            let member = process.kp_proc.p_pid
+            return member != pid && process.kp_proc.p_stat != SZOMB ? member : nil
+        }
+    }
+}
+
+/// Calls `body` with a NULL-terminated array of C strings.
+func withCStrings<Result>(
+    _ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> Result
+) -> Result {
+    var pointers: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+    pointers.append(nil)
+    defer { for pointer in pointers { free(pointer) } }
+    return pointers.withUnsafeBufferPointer { body($0.baseAddress!) }
+}

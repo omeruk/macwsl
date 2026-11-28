@@ -41,7 +41,10 @@
 #endif
 
 #if defined(__APPLE__)
+#include <spawn.h>
 #include <sys/event.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
 #endif
 
 // MARK: Descriptors
@@ -229,7 +232,7 @@ struct spawn_failure {
 
 // Runs in the child between fork and execve: async-signal-safe calls only.
 __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *options,
-                                                  int report) {
+                                                  int report, int descriptor_limit) {
     struct spawn_failure failure = {MAW_SPAWN_STAGE_SESSION, 0};
 
     // The parent may ignore signals (the agent ignores SIGPIPE) or handle them; a new program
@@ -270,7 +273,7 @@ __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *optio
     // CLOSE_RANGE_CLOEXEC keeps the report pipe open until execve succeeds.
     syscall(SYS_close_range, 3U, ~0U, CLOSE_RANGE_CLOEXEC);
 #else
-    for (int fd = 3; fd < 4096; fd++) {
+    for (int fd = 3; fd < descriptor_limit; fd++) {
         if (fd != report) {
             int flags = fcntl(fd, F_GETFD);
             if (flags >= 0) {
@@ -357,6 +360,9 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
         return error;
     }
 
+    // Computed before fork: the child may only make async-signal-safe calls.
+    int descriptor_limit = maw_descriptor_limit();
+
     // Block every signal across fork, so that the child cannot run one of the parent's
     // handlers before it has reset them.
     sigset_t all, previous;
@@ -365,7 +371,7 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
     pid_t child = fork();
     if (child == 0) {
         close(report[0]);
-        spawn_child(options, report[1]);
+        spawn_child(options, report[1], descriptor_limit);
     }
     int fork_error = errno;
     pthread_sigmask(SIG_SETMASK, &previous, NULL);
@@ -398,6 +404,112 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
     }
     *pid = child;
     return 0;
+}
+
+int maw_descriptor_limit(void) {
+#if defined(__APPLE__)
+    // The soft limit, capped at kern.maxfilesperproc, above which the kernel hands out no
+    // descriptor; a soft limit of RLIM_INFINITY would otherwise make the loop endless.
+    int limit = 4096;
+    struct rlimit rlimit;
+    if (getrlimit(RLIMIT_NOFILE, &rlimit) == 0 && rlimit.rlim_cur != RLIM_INFINITY &&
+        rlimit.rlim_cur < (rlim_t)INT_MAX) {
+        limit = (int)rlimit.rlim_cur;
+    }
+    int maximum = 0;
+    size_t size = sizeof maximum;
+    if (sysctlbyname("kern.maxfilesperproc", &maximum, &size, NULL, 0) == 0 && maximum > 0 &&
+        (limit > maximum || limit <= 0)) {
+        limit = maximum;
+    }
+    return limit < 4096 ? 4096 : limit;
+#else
+    return 4096;
+#endif
+}
+
+int maw_spawn_program(const char *path, char *const argv[], char *const envp[],
+                      const char *working_directory, int stdin_fd, int stdout_fd, int stderr_fd,
+                      int new_session, pid_t *pid) {
+#if defined(__APPLE__)
+    posix_spawnattr_t attributes;
+    int error = posix_spawnattr_init(&attributes);
+    if (error != 0) {
+        return error;
+    }
+    // Every disposition to its default and an empty mask: the daemon ignores SIGTERM, SIGINT,
+    // and SIGHUP, which a Mac program would otherwise inherit (decision record 0025).
+    sigset_t all, none;
+    sigfillset(&all);
+    sigemptyset(&none);
+    short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                  (new_session ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP);
+    error = posix_spawnattr_setflags(&attributes, flags);
+    if (error == 0) {
+        error = posix_spawnattr_setsigdefault(&attributes, &all);
+    }
+    if (error == 0) {
+        error = posix_spawnattr_setsigmask(&attributes, &none);
+    }
+    if (error == 0 && !new_session) {
+        error = posix_spawnattr_setpgroup(&attributes, 0);
+    }
+    posix_spawn_file_actions_t actions;
+    int actions_ready = 0;
+    if (error == 0) {
+        error = posix_spawn_file_actions_init(&actions);
+        actions_ready = error == 0;
+    }
+    // With POSIX_SPAWN_CLOEXEC_DEFAULT, only the three installed here survive the exec.
+    int sources[3] = {stdin_fd, stdout_fd, stderr_fd};
+    for (int i = 0; error == 0 && i < 3; i++) {
+        error = posix_spawn_file_actions_adddup2(&actions, sources[i], i);
+    }
+    if (error == 0 && working_directory != NULL) {
+        error = posix_spawn_file_actions_addchdir_np(&actions, working_directory);
+    }
+    if (error == 0) {
+        error = posix_spawn(pid, path, &actions, &attributes, argv, envp);
+    }
+    if (actions_ready) {
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    posix_spawnattr_destroy(&attributes);
+    return error;
+#else
+    (void)path;
+    (void)argv;
+    (void)envp;
+    (void)working_directory;
+    (void)stdin_fd;
+    (void)stdout_fd;
+    (void)stderr_fd;
+    (void)new_session;
+    (void)pid;
+    return ENOSYS;
+#endif
+}
+
+int maw_process_start_time(pid_t pid, uint64_t *seconds, uint64_t *microseconds) {
+#if defined(__APPLE__)
+    struct kinfo_proc info;
+    size_t size = sizeof info;
+    int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    if (sysctl(name, 4, &info, &size, NULL, 0) < 0) {
+        return errno;
+    }
+    if (size == 0) {
+        return ESRCH;
+    }
+    *seconds = (uint64_t)info.kp_proc.p_starttime.tv_sec;
+    *microseconds = (uint64_t)info.kp_proc.p_starttime.tv_usec;
+    return 0;
+#else
+    (void)pid;
+    (void)seconds;
+    (void)microseconds;
+    return ENOSYS;
+#endif
 }
 
 // MARK: Child exit

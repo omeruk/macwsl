@@ -73,6 +73,25 @@ typedef enum maw_spawn_stage {
 int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *stage,
               int *fallback_error);
 
+/// The descriptors that a spawned child must consider: the soft `RLIMIT_NOFILE`, capped at
+/// `kern.maxfilesperproc` on macOS, and at least 4,096.
+int maw_descriptor_limit(void);
+
+/// macOS: starts `path` with `posix_spawn`, with every signal disposition reset to its default
+/// (`POSIX_SPAWN_SETSIGDEF` with a full set), an empty signal mask, only the three given
+/// descriptors as standard input, output, and error (`POSIX_SPAWN_CLOEXEC_DEFAULT`), and
+/// `working_directory` entered, if it is not NULL. The child leads a new process group, or a new
+/// session if `new_session` is nonzero. Returns 0 or an errno value, such as ENOENT or EACCES.
+/// Elsewhere: ENOSYS.
+int maw_spawn_program(const char *path, char *const argv[], char *const envp[],
+                      const char *working_directory, int stdin_fd, int stdout_fd, int stderr_fd,
+                      int new_session, pid_t *pid);
+
+/// macOS: the start time of process `pid`, from `sysctl` `KERN_PROC_PID`, so that a process ID
+/// that was reused can be told apart. Returns 0, ESRCH, or another errno value. Elsewhere:
+/// ENOSYS.
+int maw_process_start_time(pid_t pid, uint64_t *seconds, uint64_t *microseconds);
+
 /// Opens a pseudo-terminal pair with the given window size. Both descriptors are close-on-exec,
 /// and neither becomes the caller's controlling terminal.
 int maw_open_pty(int *primary, int *secondary, uint16_t rows, uint16_t columns);
