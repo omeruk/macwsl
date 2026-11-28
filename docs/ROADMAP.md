@@ -35,4 +35,5 @@ requests: the first (#31) adds `maw --unregister` and `maw --export`, and the se
 directory at `/mnt/mac`, and the second (#35) translates the working directory, registers login
 shells in a directory with `systemd-logind`, and adds `mawpath`. Phase 08 is delivered in two
 pull requests: the first (#36) forwards `localhost`, and the second (#37) answers the guest's
-DNS with the Mac's resolver.
+DNS with the Mac's resolver. Phase 09 is delivered in two pull requests: the first (#41) runs Mac
+programs from Linux, and the second adds the clipboard and `open`.

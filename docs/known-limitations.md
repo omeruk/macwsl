@@ -89,6 +89,23 @@ from `main`.
   - **Phase:** 12. Holding sessions until `systemd-tmpfiles-setup.service` has finished would
     resolve it at a cost to the time to a prompt that has not been measured.
 
+- **Mac programs cannot be switched off for every distribution, nor from inside one.**
+  - **Seen:** The switch is per distribution, on the Mac (`maw --manage <name> --set-interop`).
+    There is no global default in `.mawconfig` and no `[interop] enabled` in `/etc/maw.conf`.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 2.
+  - **Phase:** 12.
+- **What a request to run a Mac program sees while the Mac sleeps is not measured.**
+  - **Seen:** Nothing handles sleep. A request made just before the Mac sleeps is expected to
+    wait until it wakes, and a running Mac program to go on afterwards; neither was measured.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "The security model",
+    item 8.
+  - **Phase:** 12.
+- **A running Mac program does not keep its machine running.**
+  - **Seen:** The idle stop counts sessions only. A Mac program started by a service whose
+    session has ended ends when the machine stops, 60 seconds after its last session.
+  - **Evidence:** `MachineRegistry.scheduleIdleStopIfUnused` counts the daemon's leases.
+  - **Phase:** 12, with idle shutdown.
+
 ## Phase 12b: Hardening
 
 - **A link that another network manager configures can keep the NAT network's DNS server.**
@@ -943,6 +960,23 @@ from `main`.
     start. The daemon does not detect a client of the same interface version from another
     build. The installer refuses the names `initramfs`, `mawd`, and `debug-boot-console`.
   - **Evidence:** [docs/daemon.md, "Known limitations"](daemon.md#known-limitations).
+  - **Phase:** None yet.
+
+- **Mac programs from containers were refused only in `unshare`'s namespaces.**
+  - **Seen:** The image has no Docker, podman, lxc, or systemd-nspawn; the namespace comparison
+    that refuses containers was measured with `unshare` only.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "What the platform
+    does", "Callers".
+  - **Phase:** None yet.
+- **A Mac program's descendant that leaves its process group outlives its distribution.**
+  - **Seen:** A Mac program ends with what remains of its process group; a descendant that
+    starts a session or a group of its own, as with `setsid`, is not ended.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 12.
+  - **Phase:** None yet.
+- **Mac programs from Linux are measured on macOS 27.0.1 only.**
+  - **Seen:** Spawning, signals, privacy questions, and the streams were measured on one M1 Pro
+    with macOS 27.0.1; macOS 14 to 26 are untested.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "Consequences".
   - **Phase:** None yet.
 
 ## Accepted trade-offs

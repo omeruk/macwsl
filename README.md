@@ -354,6 +354,45 @@ maw -- resolvectl status                 # the DNS server is 169.254.77.53, the 
   [docs/decisions/0024-dns-through-the-mac.md](docs/decisions/0024-dns-through-the-mac.md)
   describes the design.
 
+### Running Mac programs from Linux
+
+As WSL runs Windows programs from Linux, a distribution runs Mac programs, as you, with this
+terminal, these streams, and their exit status:
+
+```sh
+mac sw_vers -productVersion              # the Mac's version
+echo hello | mac cat                     # standard input and output
+mac top                                  # full screen in the Linux terminal
+cd /mnt/mac/Projects && mac pwd          # /Users/<you>/Projects
+/mnt/mac/bin/tool                        # a Mac program under /mnt/mac runs directly
+MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are fixed
+```
+
+- Only root and the distribution's default user may, and not from a container. Arguments reach
+  the Mac program unchanged; `mawpath -m` translates a path. Outside `/mnt/mac`, the program
+  starts in your Mac home directory.
+- The program sees a terminal only when Linux's standard input and output are terminals: then
+  Ctrl-C and Ctrl-Z act on the Mac. Otherwise each stream is a pipe, so `echo x | mac ls` lists
+  one name per line.
+- When the Linux process ends, its Mac program ends, its background children included, and so
+  does every Mac program of a distribution when the distribution stops.
+- **A Mac program from Linux uses the privacy permissions that you gave `mawd`, and a question
+  that it causes names `mawd`.** Allowing `mawd` access to Documents lets every distribution
+  read it this way.
+- Switch it off for a distribution, without starting it, and on again:
+
+  ```sh
+  maw --manage Ubuntu-24.04 --set-interop false
+  maw --list --verbose                     # INTEROP: off
+  maw --manage Ubuntu-24.04 --set-interop true
+  ```
+
+  Switching off ends the distribution's running Mac programs. Import an archive whose source
+  you do not trust with `maw --import <name> <file> --set-interop false`, so that even its first
+  start runs without it. A switch inside the distribution would not hold against its root.
+- [docs/decisions/0025-mac-commands.md](docs/decisions/0025-mac-commands.md) describes the design,
+  and [docs/security.md](docs/security.md), "Mac programs from Linux", what it allows.
+
 ### Managing distributions
 
 ```sh
