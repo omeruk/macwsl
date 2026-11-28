@@ -155,7 +155,7 @@ public final class InteropServer: @unchecked Sendable {
             client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
             return
         }
-        guard var start = readRequest(from: connection) else {
+        guard case (var start, let decoder)? = readRequest(from: connection) else {
             client.send(.macRefused(id: 0, refusal: .invalidRequest, reason: nil))
             return
         }
@@ -171,15 +171,16 @@ public final class InteropServer: @unchecked Sendable {
             client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
             return
         }
-        relayClientMessages(from: client, id: id)
+        relayClientMessages(from: client, id: id, decoder: decoder)
         let finished = client.writeLock.withLock { client.finished }
         if !finished {
             _ = sendOnChannel(.macEnd(id: id))
         }
     }
 
-    /// The client's request, within `requestTimeout`, or `nil`.
-    private func readRequest(from connection: OwnedDescriptor) -> MacStart? {
+    /// The client's request, within `requestTimeout`, or `nil`, and the decoder with whatever
+    /// arrived after it.
+    private func readRequest(from connection: OwnedDescriptor) -> (MacStart, FrameDecoder)? {
         let deadline = ContinuousClock.now + environment.requestTimeout
         var decoder = FrameDecoder()
         var buffer = [UInt8](repeating: 0, count: 65536)
@@ -187,7 +188,7 @@ public final class InteropServer: @unchecked Sendable {
             do {
                 if let frame = try decoder.nextFrame() {
                     guard case .macStart(let start) = try frame.controlMessage() else { return nil }
-                    return start
+                    return (start, decoder)
                 }
             } catch {
                 return nil
@@ -220,25 +221,31 @@ public final class InteropServer: @unchecked Sendable {
     }
 
     /// Passes the client's signals and window sizes on until the client ends.
-    private func relayClientMessages(from client: Client, id: UInt32) {
-        var decoder = FrameDecoder()
+    private func relayClientMessages(from client: Client, id: UInt32, decoder: FrameDecoder) {
+        var decoder = decoder
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
+            while let frame = try? decoder.nextFrame() {
+                guard forward(frame, id: id) else { return }
+            }
             let count = read(client.connection.rawValue, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             guard count > 0 else { return }
             decoder.append(buffer[..<count])
-            while let frame = try? decoder.nextFrame() {
-                switch try? frame.controlMessage() {
-                case .macSignal(_, let signal):
-                    _ = sendOnChannel(.macSignal(id: id, signal: signal))
-                case .macResize(_, let size):
-                    _ = sendOnChannel(.macResize(id: id, size: size))
-                default:
-                    return
-                }
-            }
         }
+    }
+
+    /// Passes a client's signal or window size on; false for anything else, which ends it.
+    private func forward(_ frame: Frame, id: UInt32) -> Bool {
+        switch try? frame.controlMessage() {
+        case .macSignal(_, let signal):
+            _ = sendOnChannel(.macSignal(id: id, signal: signal))
+        case .macResize(_, let size):
+            _ = sendOnChannel(.macResize(id: id, size: size))
+        default:
+            return false
+        }
+        return true
     }
 
     private func sendOnChannel(_ message: ControlMessage) -> Bool {
