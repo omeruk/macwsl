@@ -10,6 +10,40 @@ request #19 lists under "Review results". Commits from the branch of pull reques
 cited, because that pull request was squash-merged and its branch commits are not reachable
 from `main`.
 
+## A fix/ branch right after phase 09 A is merged
+
+- **Copying an APFS-compressed file out of `/mnt/mac` with `cp` writes zeros.**
+  - **Seen:** `cp` of a file that APFS stores compressed on the Mac (`UF_COMPRESSED`), such as a
+    copy of `/usr/bin/true`, produces a file of the right size whose every byte is zero; `cat`
+    and every other plain read of the same file return its bytes. Data is lost without an
+    error, by any Linux program that asks where a file's data is (`SEEK_DATA` and `SEEK_HOLE`),
+    as GNU `cp` does.
+  - **Evidence:** A temporary integration test on 2026-11-29 (not committed), on a test
+    distribution, with files in the run's own directory under `/mnt/mac`, GNU coreutils 9.4,
+    Linux 6.18.57-maw:
+
+    | File on the Mac | `UF_COMPRESSED` | Clone | `cat` | `cp` | `cp --sparse=never` |
+    |---|---|---|---|---|---|
+    | A plain file of 3,146,962 known bytes | no | no | intact | intact | intact |
+    | Its APFS clone (`clonefile(2)`) | no | yes, shared blocks | intact | intact | intact |
+    | `ditto --hfsCompression` of it | no: `ditto` made a clone | yes | intact | intact | intact |
+    | `ditto --hfsCompression` of 740,000 bytes of repeated text | no: a clone again | yes | intact | intact | intact |
+    | A copy of `/usr/bin/true` (`FileManager.copyItem`), 133,184 bytes in 24 blocks | yes | no | intact | all zeros | all zeros |
+
+    For the compressed file, `cp --debug` reported `sparse detection: SEEK_HOLE`, and both
+    copies had the SHA-256 of 133,184 zero bytes (`a5d16ebb…`). For the others it reported
+    `sparse detection: no`. On the Mac, `lseek(fd, 0, SEEK_DATA)` and
+    `lseek(fd, 0, SEEK_HOLE)` on the compressed file both fail with `ENXIO`, and on the others
+    return 0 and the file's size; in the guest, `SEEK_DATA` at 0 on the share fails with
+    `ENXIO` in the same way.
+  - **Cause:** macOS answers `SEEK_DATA` and `SEEK_HOLE` on a compressed file with `ENXIO`,
+    Virtualization.framework's virtiofs device passes that answer to the guest, and `cp` takes
+    it to mean that the whole file is a hole. No file that the tests wrote could be compressed
+    with `ditto`, so only a copy of a system file showed it; a file that macOS or an
+    application compresses is expected to behave the same way.
+  - **Phase:** a fix/ branch right after phase 09 A is merged, before the fix of
+    `DNSRelayTests.refusesQueriesBeyondTheRate` and before phase 09 B. It is not A's to fix.
+
 ## Phase 08: Networking
 
 - **`localhost` forwarding was not checked with a VPN connected.**
