@@ -170,9 +170,29 @@ import XPC
         #expect(try InterfaceCoding.decode(DaemonEvent.self, from: message, as: .client) == event)
     }
 
-    /// Version 9 adds `forwarding` to each distribution's figures.
-    @Test func isInterfaceVersion9() {
-        #expect(DaemonInterface.version == 9)
+    /// Version 10 adds `setInterop`, `interopSet`, each distribution's `interop`, and the
+    /// import's `interop` (docs/decisions/0025-mac-commands.md).
+    @Test func isInterfaceVersion10() {
+        #expect(DaemonInterface.version == 10)
+    }
+
+    @Test func carriesTheInteropSwitch() throws {
+        for request in [
+            DaemonRequest.setInterop(try DistroName("Ubuntu-24.04"), enabled: false),
+            .import(
+                ImportRequest(name: try DistroName("Copy"), user: nil, archive: "-", interop: false)
+            ),
+        ] {
+            let data = try JSONEncoder().encode(request)
+            #expect(try JSONDecoder().decode(DaemonRequest.self, from: data) == request)
+        }
+        let reply = DaemonReply.interopSet(try DistroName("Ubuntu-24.04"), enabled: true)
+        #expect(
+            try JSONDecoder().decode(DaemonReply.self, from: JSONEncoder().encode(reply)) == reply)
+        let entry = DistributionEntry(name: try DistroName("A"), state: .stopped, interop: false)
+        #expect(
+            try JSONDecoder().decode(DistributionEntry.self, from: JSONEncoder().encode(entry))
+                == entry)
     }
 
     /// A running distribution's forwarding, through `InterfaceCoding`, with every reason; a

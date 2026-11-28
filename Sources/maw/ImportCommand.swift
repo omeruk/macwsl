@@ -22,6 +22,9 @@ struct ImportCommand {
     let name: DistroName
     let file: String
     let user: String?
+    /// False with `--set-interop false`: the distribution may not run Mac programs, from its
+    /// first start on.
+    var interop: Bool = true
     /// Connects to the daemon. The tests replace it.
     var connect: @Sendable () async throws(MawError) -> any ImportDaemon = {
         () async throws(MawError) -> any ImportDaemon in
@@ -73,7 +76,8 @@ struct ImportCommand {
         let view = InstallProgressView(
             text: InstallProgressText(name: name, displayName: "", operation: .import),
             isTerminal: errorIsTerminal, output: output.writeError)
-        let request = ImportRequest(name: name, user: user, archive: archive.description)
+        let request = ImportRequest(
+            name: name, user: user, archive: archive.description, interop: interop)
         let descriptor = archive.descriptor
         let running = Task { () -> Result<ImportSummary, MawError> in
             do throws(MawError) {

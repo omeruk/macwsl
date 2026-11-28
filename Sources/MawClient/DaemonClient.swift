@@ -226,6 +226,23 @@
             return stored
         }
 
+        /// Turns the switch for running Mac programs of the installed distribution that `name`
+        /// names, without regard to case, on or off. Returns its stored spelling. It starts no
+        /// machine.
+        @discardableResult
+        public func setInterop(_ name: DistroName, enabled: Bool) async throws(MawError)
+            -> DistroName
+        {
+            guard
+                case .interopSet(let stored, enabled) = try await send(
+                    .setInterop(name, enabled: enabled)
+                ).reply
+            else {
+                throw .daemonProtocolError(reason: "the reply to setInterop is not interopSet")
+            }
+            return stored
+        }
+
         /// Stops the machine of the installed distribution that `name` names, without regard to
         /// case, and ends its sessions. Returns once it has stopped.
         @discardableResult

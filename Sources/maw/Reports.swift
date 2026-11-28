@@ -79,12 +79,12 @@ enum Reports {
     /// ```
     /// The installed distributions. * marks the default, which maw opens without -d.
     ///
-    ///     NAME           STATE
-    ///   * Ubuntu-24.04   Running
-    ///     maw-test-work  Stopped
+    ///     NAME           STATE     INTEROP
+    ///   * Ubuntu-24.04   Running   on
+    ///     maw-test-work  Stopped   off
     /// ```
     ///
-    /// `STATE` appears with `verbose`. `running` keeps the distributions whose machine is not
+    /// `STATE` and `INTEROP`, the switch for running Mac programs, appear with `verbose`. `running` keeps the distributions whose machine is not
     /// stopped, and says so in one line when there is none. `quiet` prints the names only, one
     /// per line, and nothing when there is none.
     ///
@@ -104,10 +104,11 @@ enum Reports {
         if shown.isEmpty {
             return noDistributionRunning
         }
-        let header = [options.verbose ? ["  NAME", "STATE"] : ["  NAME"]]
+        let header = [options.verbose ? ["  NAME", "STATE", "INTEROP"] : ["  NAME"]]
         let rows = shown.map { entry in
             let name = (entry.name == list.defaultDistribution ? "* " : "  ") + entry.name.rawValue
-            return options.verbose ? [name, entry.state.rawValue.capitalized] : [name]
+            return options.verbose
+                ? [name, entry.state.rawValue.capitalized, entry.interop ? "on" : "off"] : [name]
         }
         let lines =
             [

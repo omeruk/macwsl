@@ -185,6 +185,20 @@
                         await sampler?.distributionsChanged()
                         log.notice("process \(processID) made \(name) the default distribution")
                         reply = .defaultSet(name)
+                    case .setInterop(let requested, let enabled):
+                        let name = try installedName(requested)
+                        try refuseDuringRemoval(name)
+                        try store?.setInterop(enabled, for: name)
+                        log.notice(
+                            "process \(processID) switched Mac programs \(enabled ? "on" : "off") "
+                                + "for \(name)")
+                        if !enabled {
+                            for running in await registry.machines()
+                            where running.status.machine == .distribution(name) {
+                                await running.handle.interopSwitchedOff()
+                            }
+                        }
+                        reply = .interopSet(name, enabled: enabled)
                     case .terminate(let requested):
                         let name = try installedName(requested)
                         try refuseDuringRemoval(name)
@@ -409,7 +423,8 @@
                 states[name] = DistributionState(machine.state)
             }
             let entries = store.installed().map {
-                DistributionEntry(name: $0.name, state: states[$0.name] ?? .stopped)
+                DistributionEntry(
+                    name: $0.name, state: states[$0.name] ?? .stopped, interop: $0.interopEnabled)
             }
             return DistributionList(
                 distributions: entries, defaultDistribution: store.defaultDistribution())

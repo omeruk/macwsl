@@ -13,13 +13,15 @@ enum Action: Equatable, Sendable {
     case list(ListMode)
     case setDefault(DistroName)
     case terminate(DistroName)
+    /// `--manage <distro> --set-interop <true|false>`: the switch for running Mac programs.
+    case setInterop(DistroName, enabled: Bool)
     case shutdown
     /// `--export <distro> <file> [--format <format>]`, with the format that `--format` or
     /// the file's name chooses (`ArchiveFormat.format(given:file:)`).
     case export(DistroName, file: String, format: ArchiveFormat)
-    /// `--import <distro> <file> [-u <user>]`. `user` is the default user, which must exist in
-    /// the archive.
-    case importDistro(DistroName, file: String, user: String?)
+    /// `--import <distro> <file> [-u <user>] [--set-interop false]`. `user` is the default
+    /// user, which must exist in the archive; `interop` is false with `--set-interop false`.
+    case importDistro(DistroName, file: String, user: String?, interop: Bool = true)
     /// `--unregister <distro> [--yes]`. `yes` skips the question.
     case unregister(DistroName, yes: Bool)
     case status
@@ -35,6 +37,7 @@ enum Action: Equatable, Sendable {
         case .list(.online): "--list --online"
         case .setDefault: "--set-default"
         case .terminate: "--terminate"
+        case .setInterop: "--manage --set-interop"
         case .shutdown: "--shutdown"
         case .export: "--export"
         case .importDistro: "--import"

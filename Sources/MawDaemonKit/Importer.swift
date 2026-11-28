@@ -235,10 +235,13 @@
                 await machine.discard()
                 throw error
             }
-            let metadata = DistroMetadata(
+            var metadata = DistroMetadata(
                 name: name, importedFrom: .init(archive: request.archive), createdAt: Date(),
                 defaultUser: choice.user, diskSize: Installer.diskSize.bytes,
                 macAddress: makeMACAddress())
+            // Written before the registration, so that the import's first start runs without
+            // interop (docs/decisions/0025-mac-commands.md).
+            if !request.interop { metadata.interop = false }
             return (metadata, choice, bytes)
         }
 

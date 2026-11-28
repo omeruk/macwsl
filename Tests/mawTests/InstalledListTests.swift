@@ -16,7 +16,7 @@ import Testing
     static let two = DistributionList(
         distributions: [
             DistributionEntry(name: name("Ubuntu-24.04"), state: .running),
-            DistributionEntry(name: name("maw-test-work"), state: .stopped),
+            DistributionEntry(name: name("maw-test-work"), state: .stopped, interop: false),
         ],
         defaultDistribution: name("Ubuntu-24.04"))
 
@@ -52,10 +52,10 @@ import Testing
     }
 
     private func expectWithinEightyColumns(
-        _ text: String, sourceLocation: SourceLocation = #_sourceLocation
+        _ text: String, columns: Int = 80, sourceLocation: SourceLocation = #_sourceLocation
     ) {
         for line in text.split(separator: "\n") {
-            #expect(line.count <= 80, "\(line.count): \(line)", sourceLocation: sourceLocation)
+            #expect(line.count <= columns, "\(line.count): \(line)", sourceLocation: sourceLocation)
         }
     }
 
@@ -82,9 +82,9 @@ import Testing
             result.output == """
                 The installed distributions. * marks the default, which maw opens without -d.
 
-                    NAME           STATE
-                  * Ubuntu-24.04   Running
-                    maw-test-work  Stopped
+                    NAME           STATE    INTEROP
+                  * Ubuntu-24.04   Running  on
+                    maw-test-work  Stopped  off
 
                 """)
         #expect(result.status == 0)
@@ -96,11 +96,11 @@ import Testing
             run(Self.everyState, ListOptions(verbose: true)).output == """
                 The installed distributions. * marks the default, which maw opens without -d.
 
-                    NAME        STATE
-                    a-running   Running
-                    b-starting  Starting
-                  * c-stopped   Stopped
-                    d-stopping  Stopping
+                    NAME        STATE     INTEROP
+                    a-running   Running   on
+                    b-starting  Starting  on
+                  * c-stopped   Stopped   on
+                    d-stopping  Stopping  on
 
                 """)
     }
@@ -123,8 +123,8 @@ import Testing
                 """
                 The running distributions. * marks the default, which maw opens without -d.
 
-                    NAME          STATE
-                  * Ubuntu-24.04  Running
+                    NAME          STATE    INTEROP
+                  * Ubuntu-24.04  Running  on
 
                 """, 0
             ))
@@ -149,15 +149,25 @@ import Testing
         #expect(!run(list, ListOptions()).output.contains("  * "))
     }
 
-    /// The longest name that maw accepts still fits in 80 columns with its state.
+    /// The longest name that maw accepts still fits in 80 columns without `--verbose`. With
+    /// it, the state and the interop switch fit in 80 columns for names of up to 55
+    /// characters, and the longest name takes 87 (docs/known-limitations.md).
     @Test func fitsTheLongestNameInEightyColumns() {
         let longest = Self.name(String(repeating: "n", count: DistroName.maximumLength))
         let list = DistributionList(
             distributions: [DistributionEntry(name: longest, state: .stopping)],
             defaultDistribution: longest)
-        for options in [ListOptions(), ListOptions(verbose: true), ListOptions(running: true)] {
+        for options in [ListOptions(), ListOptions(running: true)] {
             expectWithinEightyColumns(run(list, options).output)
         }
+        expectWithinEightyColumns(run(list, ListOptions(verbose: true)).output, columns: 87)
+        let long = Self.name(String(repeating: "n", count: 55))
+        expectWithinEightyColumns(
+            run(
+                DistributionList(
+                    distributions: [DistributionEntry(name: long, state: .stopping)],
+                    defaultDistribution: long), ListOptions(verbose: true)
+            ).output)
     }
 
     // MARK: With none running
