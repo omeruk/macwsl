@@ -185,7 +185,8 @@
             }
             self.link = link
             for await frame in link.frames {
-                guard let message = try? frame.controlMessage(), receive(message, on: link) else {
+                guard let message = try? frame.controlMessage(), await receive(message, on: link)
+                else {
                     let reason =
                         (try? frame.controlMessage()).map { message -> String in
                             if case .error(let error) = message {
@@ -213,10 +214,10 @@
         }
 
         /// Acts on one message from the agent; false for a message that breaks the protocol.
-        private func receive(_ message: ControlMessage, on link: ChannelLink) -> Bool {
+        private func receive(_ message: ControlMessage, on link: ChannelLink) async -> Bool {
             switch message {
             case .macStart(let start):
-                begin(start, on: link)
+                await begin(start, on: link)
             case .macSignal(let id, let signal):
                 programs[id]?.process?.send(signal)
             case .macResize(let id, let size):
@@ -242,16 +243,19 @@
                     machine: "\(machine)", guestUser: start.user, refusal: refusal))
         }
 
-        private func begin(_ start: MacStart, on link: ChannelLink) {
+        private func begin(_ start: MacStart, on link: ChannelLink) async {
             guard programs[start.id] == nil else {
                 refuse(start, .invalidRequest, on: link)
                 return
             }
+            // The switch is in distro.json: read on a thread of its own, never on the pool.
+            let isEnabled = environment.isEnabled
+            let enabled = await runOnDedicatedThread { () -> Bool in isEnabled() }
             let request = InteropPolicy.Request(
                 caller: start.caller, arguments: start.arguments, variables: start.environment,
                 terminalType: start.terminal?.type)
             if let refusal = policy.decide(
-                request, interopEnabled: environment.isEnabled(), machineRunning: !isStopped,
+                request, interopEnabled: enabled, machineRunning: !isStopped,
                 running: programs.count)
             {
                 refuse(start, refusal, on: link)
@@ -303,7 +307,9 @@
                 if !program.ended { refuse(program.start, .unreachable, on: program.link) }
                 return
             }
-            guard environment.programGuard.ensureRunning() else {
+            // The guard's start and its pipe's writes run on a thread of their own.
+            let programGuard = environment.programGuard
+            guard await runOnDedicatedThread({ () -> Bool in programGuard.ensureRunning() }) else {
                 for connection in connections { connection.close() }
                 programs[id] = nil
                 refuse(
@@ -421,7 +427,7 @@
                     reason: error.description, on: program.link)
                 return
             }
-            environment.programGuard.add(process)
+            _ = await runOnDedicatedThread { () -> Bool in programGuard.add(process) }
             program.process = process
             program.startedAt = .now
             if let terminal = program.terminal { process.setTerminalPrimary(terminal.rawValue) }
@@ -521,7 +527,8 @@
             let programGuard = environment.programGuard
             Task { [weak self] in
                 await process.finish(grace: grace)
-                programGuard.remove(process.pid)
+                let pid = process.pid
+                await runOnDedicatedThread { programGuard.remove(pid) }
                 await self?.reaped(id, program)
             }
         }

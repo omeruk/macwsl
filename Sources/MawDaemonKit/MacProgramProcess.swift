@@ -247,8 +247,10 @@ public final class MacProgramProcess: @unchecked Sendable {
         lock.withLock {
             guard !reaped else { return }
             reaped = true
+            // The program has exited (`waitForExit` above), so the reap never waits: WNOHANG
+            // keeps it from blocking a thread of the cooperative pool in any case.
             var status: Int32 = 0
-            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            while waitpid(pid, &status, WNOHANG) < 0 && errno == EINTR {}
         }
     }
 

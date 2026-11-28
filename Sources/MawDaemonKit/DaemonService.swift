@@ -188,7 +188,12 @@
                     case .setInterop(let requested, let enabled):
                         let name = try installedName(requested)
                         try refuseDuringRemoval(name)
-                        try store?.setInterop(enabled, for: name)
+                        // distro.json is written on a thread of its own, never on the pool.
+                        if let store {
+                            try await runOnDedicatedThread { () throws(MawError) in
+                                try store.setInterop(enabled, for: name)
+                            }
+                        }
                         log.notice(
                             "process \(processID) switched Mac programs \(enabled ? "on" : "off") "
                                 + "for \(name)")
