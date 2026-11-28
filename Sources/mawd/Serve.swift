@@ -51,6 +51,27 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("without-dns"), help: .hidden)
     var withoutDNS = false
 
+    /// For the measurements only: distribution machines open no interop channel, so that
+    /// `scripts/measure-interop.sh` can compare a cold start and the agent's idle cost with and
+    /// without Mac programs. `mawd install` neither accepts nor writes it.
+    @Flag(name: .customLong("without-interop"), help: .hidden)
+    var withoutInterop = false
+
+    /// What distribution machines need for Mac programs: the daemon's own home directory and
+    /// environment, and the guard, which is this executable run as `guard-mac-programs`.
+    static func interop() -> VirtualMachineHandle.InteropFactory? {
+        guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path else {
+            return nil
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+            .path(percentEncoded: false)
+        return VirtualMachineHandle.InteropFactory(
+            home: home.count > 1 && home.hasSuffix("/") ? String(home.dropLast()) : home,
+            daemonEnvironment: ProcessInfo.processInfo.environment,
+            programGuard: MacProgramGuardLink(
+                launch: MacProgramGuardLink.launcher(executable: executable)))
+    }
+
     func validate() throws {
         if let sampleInterval, sampleInterval < 100 {
             throw ValidationError("--sample-interval-ms must be at least 100.")
@@ -109,7 +130,8 @@ struct Serve: AsyncParsableCommand {
                 macHome: withoutMacShare ? nil : FileManager.default.homeDirectoryForCurrentUser,
                 forwardedPorts: withoutForwarding ? nil : ForwardedPortRegistry(),
                 forwardingChanged: { changesContinuation.yield() },
-                dnsResolver: withoutDNS ? nil : MacDNSResolver()),
+                dnsResolver: withoutDNS ? nil : MacDNSResolver(),
+                interop: withoutInterop ? nil : Self.interop()),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
         let sampler = FigureSampler(

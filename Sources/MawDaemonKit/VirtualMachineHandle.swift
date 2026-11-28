@@ -72,15 +72,70 @@
         /// as for the initramfs machine, in tests, and with `mawd serve --without-dns`.
         private let dnsResolver: (any SystemDNSResolving)?
         private let relay = OSAllocatedUnfairLock<DNSRelay?>(initialState: nil)
+        /// What the distribution's Mac programs need; `nil` turns them off, as for the initramfs
+        /// machine, in tests, and with `mawd serve --without-interop`.
+        private let interop: Interop?
+        private let macPrograms = OSAllocatedUnfairLock<MacProgramHost?>(initialState: nil)
+
+        /// What a distribution's machine needs for its Mac programs.
+        public struct Interop: Sendable {
+            public var home: String
+            public var daemonEnvironment: [String: String]
+            public var isEnabled: @Sendable () -> Bool
+            public var programGuard: MacProgramGuardLink
+
+            public init(
+                home: String, daemonEnvironment: [String: String],
+                isEnabled: @escaping @Sendable () -> Bool, programGuard: MacProgramGuardLink
+            ) {
+                self.home = home
+                self.daemonEnvironment = daemonEnvironment
+                self.isEnabled = isEnabled
+                self.programGuard = programGuard
+            }
+        }
+
+        /// What the factory gives every distribution's machine for its Mac programs.
+        public struct InteropFactory: Sendable {
+            public var home: String
+            public var daemonEnvironment: [String: String]
+            public var programGuard: MacProgramGuardLink
+
+            public init(
+                home: String, daemonEnvironment: [String: String],
+                programGuard: MacProgramGuardLink
+            ) {
+                self.home = home
+                self.daemonEnvironment = daemonEnvironment
+                self.programGuard = programGuard
+            }
+        }
+
+        /// The Mac programs of `machine`: only a distribution's machine has them. The initramfs
+        /// machine has none, and the provisioning machines of an installation, an export, or an
+        /// import are not built by this factory at all, so none of them gets the interop
+        /// channel (docs/security.md, "Mac programs from Linux").
+        static func interop(
+            for machine: MachineID, factory: InteropFactory?, store: DistributionStore
+        ) -> Interop? {
+            guard case .distribution(let name) = machine, let factory else { return nil }
+            return Interop(
+                home: factory.home, daemonEnvironment: factory.daemonEnvironment,
+                isEnabled: {
+                    // Read for every request, so that a change applies at once.
+                    ((try? store.metadata(for: name)) ?? nil)?.interopEnabled ?? false
+                }, programGuard: factory.programGuard)
+        }
 
         public init(
             machine: MachineID, configuration: VMConfiguration, log: DaemonLog = DaemonLog(),
             samplesWithInfo: Bool = false, forwardedPorts: ForwardedPortRegistry? = nil,
             forwardingChanged: @escaping @Sendable () -> Void = {},
-            dnsResolver: (any SystemDNSResolving)? = nil
+            dnsResolver: (any SystemDNSResolving)? = nil, interop: Interop? = nil
         ) throws(MawError) {
             self.machine = machine
             self.dnsResolver = dnsResolver
+            self.interop = interop
             self.log = log
             self.samplesWithInfo = samplesWithInfo
             self.forwardedPorts = forwardedPorts
@@ -99,7 +154,7 @@
             canRunVirtualMachines: Bool, samplesWithInfo: Bool = false,
             macHome: URL?, forwardedPorts: ForwardedPortRegistry? = nil,
             forwardingChanged: @escaping @Sendable () -> Void = {},
-            dnsResolver: (any SystemDNSResolving)? = nil
+            dnsResolver: (any SystemDNSResolving)? = nil, interop: InteropFactory? = nil
         ) -> MachineFactory {
             { (machine: MachineID) throws(MawError) -> any MachineHandle in
                 guard canRunVirtualMachines else {
@@ -123,7 +178,8 @@
                     machine: machine, configuration: configuration, log: log,
                     samplesWithInfo: samplesWithInfo, forwardedPorts: forwardedPorts,
                     forwardingChanged: forwardingChanged,
-                    dnsResolver: machine == .initramfs ? nil : dnsResolver)
+                    dnsResolver: machine == .initramfs ? nil : dnsResolver,
+                    interop: Self.interop(for: machine, factory: interop, store: store))
             }
         }
 
@@ -195,6 +251,42 @@
             }
             await startDNS()
             await startForwarding()
+            await startMacPrograms()
+        }
+
+        /// Opens the interop channel, last and on a task of its own, off the path of every
+        /// session (docs/decisions/0025-mac-commands.md).
+        private func startMacPrograms() async {
+            guard let interop, !forwardingEnded.withLock({ $0 }) else { return }
+            let virtualMachine = self.virtualMachine
+            let started = MacProgramHost(
+                machine: machine,
+                environment: MacProgramHost.Environment(
+                    openChannel: { () throws(MawError) -> OwnedDescriptor in
+                        try await virtualMachine.openSessionConnection(
+                            connectTimeout: Self.connectTimeout)
+                    }, gate: virtualMachine.interopGate, home: interop.home,
+                    daemonEnvironment: interop.daemonEnvironment, isEnabled: interop.isEnabled,
+                    programGuard: interop.programGuard),
+                log: log)
+            macPrograms.withLock { $0 = started }
+            await started.start()
+            if forwardingEnded.withLock({ $0 }) {
+                await stopMacPrograms()
+            }
+        }
+
+        /// Ends every Mac program of the machine before it stops.
+        private func stopMacPrograms() async {
+            let running = macPrograms.withLock { current in
+                defer { current = nil }
+                return current
+            }
+            await running?.stop()
+        }
+
+        public func interopSwitchedOff() async {
+            await macPrograms.withLock { $0 }?.switchedOff()
         }
 
         /// Starts the distribution's DNS through the Mac before forwarding, so that the channel
@@ -280,6 +372,7 @@
         public func stop() async -> String {
             stopRequested.withLock { $0 = true }
             await stopForwarding()
+            await stopMacPrograms()
             await stopDNS()
             let description: String
             do {
@@ -303,6 +396,7 @@
         public func forceStop(reason: String) async {
             stopRequested.withLock { $0 = true }
             await stopForwarding()
+            await stopMacPrograms()
             await stopDNS()
             await virtualMachine.forceStop(reason: reason)
             stopContinuation.finish()
@@ -324,6 +418,7 @@
                     break
                 }
                 await stopForwarding()
+                await stopMacPrograms()
                 await stopDNS()
                 if let reason, !stopRequested.withLock({ $0 }) {
                     stopContinuation.yield(reason)

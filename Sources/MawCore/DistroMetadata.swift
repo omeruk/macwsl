@@ -49,6 +49,13 @@ public struct DistroMetadata: Codable, Equatable, Sendable {
     public var macAddress: String
     /// The maw version that installed or imported it.
     public var installedBy: String
+    /// The switch on the Mac for running Mac programs from the distribution
+    /// (docs/decisions/0025-mac-commands.md): absent means on, so that installed and imported
+    /// distributions are on without any action; `false` is off.
+    public var interop: Bool?
+
+    /// Whether the distribution may run Mac programs.
+    public var interopEnabled: Bool { interop ?? true }
 
     /// A distribution installed from the catalog.
     public init(
