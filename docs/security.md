@@ -21,6 +21,13 @@ reviews it as a whole.
   phase 08, the guest's TCP servers on its wildcard and loopback addresses are reachable on
   the Mac's `127.0.0.1` and `::1` (see "`localhost` forwarding"), and the guest's DNS queries
   reach the Mac's resolver through the daemon (see "DNS through the Mac").
+- **Since phase 09, a distribution runs programs on the Mac as the owner, at once.** Root and
+  the default user of a running distribution can start any program that the owner can run,
+  through `mac` or a Mach-O file under `/mnt/mac`, not only through files that they write under
+  `/mnt/mac` for later (see "Mac programs from Linux"). Interop is on for every distribution,
+  installed and imported alike, and only the switch on the Mac, `maw --manage <name>
+  --set-interop false`, turns it off; a switch inside the distribution does not hold against
+  guest root.
 - **Downloads are not trusted** until they are verified against a value that maw pins.
 
 ## Entry points
@@ -279,8 +286,8 @@ most 10 times, and then given up for that run. It needs no privilege and gains n
 While a machine runs, `mawd` listens on the machine's vsock port 19800
 (`AgentProtocol.dialBackPort`), where the agent dials each session's connection in reply to a
 `dialBack` request ([decision record 0017](decisions/0017-dial-back-for-sessions.md),
-[docs/protocol.md](protocol.md)). It and port 19801 of `localhost` forwarding (below), which
-has the same checks, are the exceptions to the phase 05 rule that nothing on the Mac listens for
+[docs/protocol.md](protocol.md)). It, port 19801 of `localhost` forwarding, and port 19802 of
+Mac programs from Linux (below), which have the same checks, are the exceptions to the phase 05 rule that nothing on the Mac listens for
 the guest.
 
 - **Who can reach it.** Only processes in that machine's guest, through its vsock device. The
@@ -417,6 +424,19 @@ provisioning machine by `bsdtar`, as root, with `--numeric-owner`, into the new 
   archive should be imported only if its source is trusted, as a program would be run only if
   its source is trusted. Decision record 0021 explains why the share is not withheld from the
   first start.
+- **With interop on, the archive's programs run Mac programs at once.** Interop is on for an
+  imported distribution as for an installed one (decision record 0025), so from the import's
+  first start, which the import itself performs, the archive's programs, as root or as its
+  default user, can start any Mac program as the owner directly. An archive whose source is not
+  trusted is imported with interop off, which the daemon writes into `distro.json` when it
+  registers the distribution, so that the import's first start already runs without it:
+
+  ```sh
+  maw --import <name> <archive> --set-interop false
+  ```
+
+  Without the option, interop is on. `maw --manage <name> --set-interop true` turns it on
+  later, without starting the machine.
 - **The default user that `/etc/maw.conf` or `/etc/wsl.conf` names is validated** with
   `UserName`'s rules and must be a user in the archive's `/etc/passwd`; otherwise it is ignored.
   It reaches the configuration script as an argument, never inside the script's text.
@@ -625,6 +645,117 @@ docs/daemon.md).
   channel is; a guest process cannot open it. Guest root can replace the agent and send
   queries within the limits above, which any guest process can do through the agent's server.
 
+### Mac programs from Linux
+
+Since phase 09, a process in a running distribution can start a program on the Mac through
+`mac <command>` or by executing a Mach-O file under `/mnt/mac`
+([decision record 0025](decisions/0025-mac-commands.md), docs/daemon.md, docs/protocol.md).
+`mawd` starts every such program, as the owner.
+
+- **What a distribution can ask.** Root and the distribution's default user, in the
+  distribution's own namespaces, may start any program that the owner can run, with the owner's
+  rights and the privacy permissions given to `mawd`. The agent refuses every other guest user,
+  and every process whose user, mount, PID, network, cgroup, UTS, IPC, or time namespace differs
+  from its own: processes in containers, in user namespaces, in systemd services with private
+  namespaces, and snap applications. It checks the caller as soon as it accepts the connection,
+  before it reads a byte: the user ID from `SO_PEERCRED`, the namespaces through
+  `/proc/<pid>/ns`, and then, through the pidfd from `SO_PEERPIDFD`, that the process still
+  lives, so that a process ID reused in between cannot pass. `SO_PEERCRED` alone would not do:
+  a user namespace that the default user made reports user ID 1000, and a rootful container
+  reports 0 (measured in decision record 0025 with `unshare`; Docker was not available).
+- **What guest root can do that the default user cannot.** Replace the agent, and so let any
+  guest user or container ask; change the default user in `/etc/maw.conf`; remove the
+  `binfmt_misc` entries or the agent's socket. A switch inside the distribution, which phase 12
+  adds, does not hold against guest root. Only the switch on the Mac does:
+  `maw --manage <name> --set-interop false`, which works on a stopped distribution without
+  starting it, ends every running Mac program of the distribution, and makes the daemon refuse
+  every later request, whatever the agent sends.
+- **What a request cannot do**, whoever sends it:
+  - choose the Mac user: every program runs as the daemon's user;
+  - raise a privilege: maw adds no `sudo`, no authorization prompt, and no set-user-ID path, and
+    the `binfmt_misc` entries never have the `C` flag;
+  - give the Mac program a descriptor of the daemon's: pipe mode spawns with
+    `POSIX_SPAWN_CLOEXEC_DEFAULT`, and terminal mode marks every descriptor above 2
+    close-on-exec up to the descriptor limit; the program receives only its own pipes or
+    pseudo-terminal;
+  - choose an address on which the daemon listens, change the daemon's state or settings, or
+    start a machine: the channel exists only while the machine runs, and none of its messages
+    names an address, a setting, or a machine;
+  - reach a shell that it did not name: the argument vector goes to `posix_spawn` or `execve`
+    as it is.
+- **The Mac program's identity.**
+  - **User:** the owner, always.
+  - **Environment:** `HOME`, `USER`, `LOGNAME`, `SHELL`, and `TMPDIR` from the daemon; `LANG`
+    from the daemon, or `en_US.UTF-8` when it has none;
+    `PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
+    `TERM` from the guest only with a pseudo-terminal; and the variables that the guest's
+    `MAWENV` names, with the guest's values, which never replace one of the others. Nothing else
+    of the daemon's environment, such as `SSH_AUTH_SOCK`, reaches it.
+  - **Working directory:** the Mac path that the guest's directory under `/mnt/mac` shares, or
+    the home directory.
+  - **Privacy permissions.** macOS counts a Mac program started from Linux as `mawd`'s: it uses
+    the permissions that the owner gave `mawd` (Files and Folders, and any other), and a privacy
+    question that it causes names `mawd`, not the program, which the owner may take for maw
+    itself. A guest process that runs `mac cat ~/Documents/<file>` reads it with the owner's
+    answer for `mawd`. An open question blocks the program, and the guest process, until it is
+    answered.
+- **Paths and arguments.** Arguments reach the Mac program unchanged (decision record 0025).
+  Nothing that the guest sends is used as a Mac path except the working directory and the path
+  of a Mach-O file run through `binfmt_misc`, and both are computed from the daemon's own home
+  directory from a path under `/mnt/mac`, with `.`, `..`, and empty components refused.
+- **Executables that the guest writes.** A Mach-O file that the guest writes under `/mnt/mac`
+  carries no quarantine attribute and runs on the Mac without a Gatekeeper check, through the
+  `binfmt_misc` entries or `mac`. The guest could already make the owner run it through
+  `~/Library/LaunchAgents`.
+- **A locked, switched-out, or sleeping Mac.** Commands run while the owner's session is locked
+  or not on the console. Sleep is not handled before phase 12; a request made just before the
+  Mac sleeps waits until it wakes.
+- **The `binfmt_misc` entries.** `maw-macho-arm64` and `maw-macho-universal`, written by the
+  initramfs into `/run/binfmt.d/maw-macos.conf` and registered by the distribution's
+  systemd-binfmt. Their magics match thin arm64 and universal Mach-O headers only, never an ELF
+  file or a Java class file. Their flags are `P` and `F`, never `C`, so the interpreter, the
+  agent's binary as `/run/maw/mac-exec`, runs as the caller, with no privilege. Guest root can
+  remove them, which only disables the direct execution of Mach-O files on that machine; `mac`
+  keeps working. Phase 10 registers Rosetta's entry in the same way, under its own name.
+- **The agent's socket.** `/run/maw/interop.sock`, mode 0666, owned by root, so that every guest
+  user gets a precise refusal. The agent admits at most 64 clients at once and gives each
+  2 seconds for its request, so that no process can hold its places. Guest root can remove the
+  socket or put its own in its place.
+- **Port 19802.** The agent dials each stream's connection to the machine's vsock port 19802
+  (`AgentProtocol.interopStreamPort`), which a third `DialBackGate` admits with the checks of
+  port 19800 (see "The dial-back listener") and budgets of its own. The agent sends the nonce,
+  then passes the connection to the client that asked for it; the client never sees a nonce.
+- **The channel** is a connection that the agent dialed through port 19800, as the forwarding
+  and DNS channels are; a guest process cannot open it. The provisioning machine of an
+  installation, an export, or an import never gets it, as it never gets the share.
+- **Where the guest's input reaches the Mac, and how it is bounded.**
+
+  | Input | Bound and check |
+  |---|---|
+  | The request | one control message within the 1 MiB frame limit, decoded strictly; 64 programs per distribution, 100 starts per second in bursts of 200 |
+  | The argument vector | 4,096 arguments and 256 KiB in all, valid UTF-8; passed as a vector, never to a shell |
+  | The environment | only the names in `MAWENV`: 64 names of `[A-Za-z_][A-Za-z0-9_]*`, 64 KiB of values |
+  | The working directory, a Mach-O file's path | a path under `/mnt/mac` only, translated from the daemon's home directory |
+  | `TERM` | 64 bytes of `[A-Za-z0-9._+-]` |
+  | Stream bytes | framed byte streams; the daemon parses only each frame's 5-byte header; 128 KiB per direction |
+  | Signals | the protocol's signal names, to that program's process group or its terminal's foreground group only |
+  | Window sizes | 1 to 65,535 rows and columns |
+
+- **The end.** A Mac program receives SIGHUP, and SIGKILL 2 seconds later, when its guest
+  process ends, when its machine stops however it stops, when the switch is turned off, and
+  when the daemon exits. What remains of its process group when it exits ends in the same way,
+  its background children included. The daemon's exit, a crash included, is covered by a guard,
+  `mawd guard-mac-programs`: it inherits only a pipe from the daemon as its standard input and
+  `/dev/null` as its standard output and error, and no other descriptor of the daemon's; it
+  holds no right but `kill(2)` on the processes whose ID and start time the daemon recorded, and
+  it checks the start time with `proc_pidinfo` before it signals one.
+- **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
+  10 seconds: the executable's name, the last component of its path with control and format
+  characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.
+  Arguments, environment values, the working directory, the executable's full path, and the
+  streams' bytes are never logged; a unit test and an integration test check the log for each
+  of them.
+
 ## Known gaps
 
 [docs/known-limitations.md](known-limitations.md) lists every deferred item, with its phase.
@@ -632,6 +763,10 @@ docs/daemon.md).
 - The ad-hoc code signing requirement does not identify maw's builds; phase 13.
 - Guest files come from CI artifacts rather than signed releases; phase 13.
 - The password's copies in memory are not wiped (see above).
+- A Mac program's descendant that starts a session or a process group of its own outlives its
+  distribution's machine (see "Mac programs from Linux").
+- The refusal of processes in containers was shown with `unshare` only; Docker was not
+  available in the image.
 - **The agent's port while the agent restarts.**
   - **The window.** On a distribution's machine, systemd restarts the agent 100 ms after it
     exits (`Restart=always`, `RestartSec=100ms`, `Guest/initramfs/init`). Its vsock port, 19799
