@@ -92,6 +92,37 @@ int maw_spawn_program(const char *path, char *const argv[], char *const envp[],
 /// ENOSYS.
 int maw_process_start_time(pid_t pid, uint64_t *seconds, uint64_t *microseconds);
 
+/// The most descriptors that one message passes with `SCM_RIGHTS`.
+#define MAW_MAXIMUM_PASSED_DESCRIPTORS 4
+
+/// Listens on a Unix stream socket at `path` with mode `mode`, replacing a socket file left
+/// there, but nothing else. The descriptor is close-on-exec. Returns 0 or an errno value.
+int maw_unix_listen(const char *path, unsigned int mode, int backlog, int *fd);
+
+/// Connects to the Unix stream socket at `path`. Returns 0 or an errno value.
+int maw_unix_connect(const char *path, int *fd);
+
+/// Linux: the process ID and user ID of a Unix socket's peer when it connected
+/// (`SO_PEERCRED`). Returns 0 or an errno value; ENOSYS elsewhere.
+int maw_peer_credentials(int fd, pid_t *pid, uid_t *uid);
+
+/// Linux: a pidfd for a Unix socket's peer (`SO_PEERPIDFD`), or -1 with errno set.
+int maw_peer_pidfd(int fd);
+
+/// Linux: 0 while the process that `pidfd` names lives, otherwise an errno value (ESRCH).
+int maw_pidfd_is_alive(int pidfd);
+
+/// Sends `count` bytes, at least one, with up to `MAW_MAXIMUM_PASSED_DESCRIPTORS` descriptors
+/// (`SCM_RIGHTS`). Returns the bytes sent, or -1 with errno set.
+ssize_t maw_send_with_descriptors(int fd, const void *buffer, size_t count, const int *descriptors,
+                                  size_t descriptor_count);
+
+/// Receives up to `count` bytes and the descriptors that came with them, close-on-exec, into
+/// `descriptors`, which has room for `MAW_MAXIMUM_PASSED_DESCRIPTORS`. Returns the bytes
+/// received, 0 at the end, or -1 with errno set; EMSGSIZE when descriptors were lost.
+ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *descriptors,
+                                     size_t *descriptor_count);
+
 /// Opens a pseudo-terminal pair with the given window size. Both descriptors are close-on-exec,
 /// and neither becomes the caller's controlling terminal.
 int maw_open_pty(int *primary, int *secondary, uint16_t rows, uint16_t columns);

@@ -6,6 +6,7 @@
 #include "CMawSystem.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
@@ -510,6 +511,223 @@ int maw_process_start_time(pid_t pid, uint64_t *seconds, uint64_t *microseconds)
     (void)microseconds;
     return ENOSYS;
 #endif
+}
+
+// MARK: Unix sockets, peers, and descriptor passing
+
+#include <sys/stat.h>
+#include <sys/un.h>
+#if defined(__linux__)
+#ifndef SO_PEERPIDFD
+#define SO_PEERPIDFD 77
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
+#endif
+
+static int unix_address(const char *path, struct sockaddr_un *address, socklen_t *length) {
+    memset(address, 0, sizeof *address);
+    address->sun_family = AF_UNIX;
+    size_t size = strlen(path);
+    if (size == 0 || size >= sizeof address->sun_path) {
+        return ENAMETOOLONG;
+    }
+    memcpy(address->sun_path, path, size);
+    *length = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + size + 1);
+    return 0;
+}
+
+int maw_unix_listen(const char *path, unsigned int mode, int backlog, int *fd) {
+    struct sockaddr_un address;
+    socklen_t length;
+    int error = unix_address(path, &address, &length);
+    if (error != 0) {
+        return error;
+    }
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listener < 0) {
+        return errno;
+    }
+    if (set_cloexec(listener) < 0) {
+        error = errno;
+        close(listener);
+        return error;
+    }
+    // A socket file left by an earlier agent of this boot; anything else at the path stays.
+    struct stat existing;
+    if (lstat(path, &existing) == 0 && S_ISSOCK(existing.st_mode)) {
+        unlink(path);
+    }
+    if (bind(listener, (struct sockaddr *)&address, length) < 0 || chmod(path, (mode_t)mode) < 0 ||
+        listen(listener, backlog) < 0) {
+        error = errno;
+        close(listener);
+        return error;
+    }
+    *fd = listener;
+    return 0;
+}
+
+int maw_unix_connect(const char *path, int *fd) {
+    struct sockaddr_un address;
+    socklen_t length;
+    int error = unix_address(path, &address, &length);
+    if (error != 0) {
+        return error;
+    }
+    int connection = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connection < 0) {
+        return errno;
+    }
+    if (set_cloexec(connection) < 0) {
+        error = errno;
+        close(connection);
+        return error;
+    }
+    while (connect(connection, (struct sockaddr *)&address, length) < 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        error = errno;
+        close(connection);
+        return error;
+    }
+    *fd = connection;
+    return 0;
+}
+
+int maw_peer_credentials(int fd, pid_t *pid, uid_t *uid) {
+#if defined(__linux__)
+    struct ucred credentials;
+    socklen_t size = sizeof credentials;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) < 0) {
+        return errno;
+    }
+    *pid = credentials.pid;
+    *uid = credentials.uid;
+    return 0;
+#else
+    (void)fd;
+    (void)pid;
+    (void)uid;
+    return ENOSYS;
+#endif
+}
+
+int maw_peer_pidfd(int fd) {
+#if defined(__linux__)
+    int pidfd = -1;
+    socklen_t size = sizeof pidfd;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &size) < 0) {
+        return -1;
+    }
+    return pidfd;
+#else
+    (void)fd;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+int maw_pidfd_is_alive(int pidfd) {
+#if defined(__linux__)
+    return syscall(SYS_pidfd_send_signal, pidfd, 0, NULL, 0) == 0 ? 0 : errno;
+#else
+    (void)pidfd;
+    return ENOSYS;
+#endif
+}
+
+ssize_t maw_send_with_descriptors(int fd, const void *buffer, size_t count, const int *descriptors,
+                                  size_t descriptor_count) {
+    if (descriptor_count > MAW_MAXIMUM_PASSED_DESCRIPTORS || count == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct iovec vector = {(void *)buffer, count};
+    union {
+        char bytes[CMSG_SPACE(sizeof(int) * MAW_MAXIMUM_PASSED_DESCRIPTORS)];
+        struct cmsghdr alignment;
+    } control;
+    memset(&control, 0, sizeof control);
+    struct msghdr message;
+    memset(&message, 0, sizeof message);
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    if (descriptor_count > 0) {
+        message.msg_control = control.bytes;
+        message.msg_controllen = (socklen_t)CMSG_SPACE(sizeof(int) * descriptor_count);
+        struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = (socklen_t)CMSG_LEN(sizeof(int) * descriptor_count);
+        memcpy(CMSG_DATA(header), descriptors, sizeof(int) * descriptor_count);
+    }
+    ssize_t sent;
+    do {
+#if defined(__linux__)
+        sent = sendmsg(fd, &message, MSG_NOSIGNAL);
+#else
+        sent = sendmsg(fd, &message, 0);
+#endif
+    } while (sent < 0 && errno == EINTR);
+    return sent;
+}
+
+ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *descriptors,
+                                     size_t *descriptor_count) {
+    struct iovec vector = {buffer, count};
+    union {
+        char bytes[CMSG_SPACE(sizeof(int) * MAW_MAXIMUM_PASSED_DESCRIPTORS)];
+        struct cmsghdr alignment;
+    } control;
+    struct msghdr message;
+    memset(&message, 0, sizeof message);
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+    message.msg_controllen = sizeof control.bytes;
+    *descriptor_count = 0;
+    ssize_t received;
+    do {
+#if defined(__linux__)
+        received = recvmsg(fd, &message, MSG_CMSG_CLOEXEC);
+#else
+        received = recvmsg(fd, &message, 0);
+#endif
+    } while (received < 0 && errno == EINTR);
+    if (received < 0) {
+        return received;
+    }
+    for (struct cmsghdr *header = CMSG_FIRSTHDR(&message); header != NULL;
+         header = CMSG_NXTHDR(&message, header)) {
+        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+            continue;
+        }
+        size_t arrived = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        int *passed = (int *)CMSG_DATA(header);
+        for (size_t i = 0; i < arrived; i++) {
+            if (*descriptor_count < MAW_MAXIMUM_PASSED_DESCRIPTORS) {
+#if !defined(__linux__)
+                set_cloexec(passed[i]);
+#endif
+                descriptors[(*descriptor_count)++] = passed[i];
+            } else {
+                close(passed[i]);
+            }
+        }
+    }
+    // A truncated control message lost descriptors; the caller treats that as an error.
+    if (message.msg_flags & MSG_CTRUNC) {
+        for (size_t i = 0; i < *descriptor_count; i++) {
+            close(descriptors[i]);
+        }
+        *descriptor_count = 0;
+        errno = EMSGSIZE;
+        return -1;
+    }
+    return received;
 }
 
 // MARK: Child exit
