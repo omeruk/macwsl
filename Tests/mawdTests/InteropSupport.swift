@@ -13,9 +13,12 @@ extension MawIntegration {
         "\(Int(Date().timeIntervalSince1970))\(UInt32.random(in: 100_000...999_999))"
     }
 
-    /// The Mac processes whose argument vector contains `token`, from the kernel's process table
-    /// (`KERN_PROCARGS2`). It starts no program.
-    static func macProcesses(containing token: String) -> [pid_t] {
+    /// The Mac processes of `executable` whose argument vector contains `token`, from the
+    /// kernel's process table (`KERN_PROCARGS2`). It starts no program. Only `executable`
+    /// counts: the `maw` that started the guest's command carries the token too.
+    static func macProcesses(containing token: String, executable: String = "/bin/sleep")
+        -> [pid_t]
+    {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
@@ -28,8 +31,11 @@ extension MawIntegration {
             guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 0 else { return false }
             var buffer = [UInt8](repeating: 0, count: size)
             guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0 else { return false }
-            return String(decoding: buffer.prefix(size).map { $0 == 0 ? 0x20 : $0 }, as: UTF8.self)
-                .contains(token)
+            // argc, then the executable's path, NUL-terminated, then the arguments.
+            let text = buffer.prefix(size).dropFirst(MemoryLayout<Int32>.size)
+            let path = String(decoding: text.prefix { $0 != 0 }, as: UTF8.self)
+            return path == executable
+                && String(decoding: text.map { $0 == 0 ? 0x20 : $0 }, as: UTF8.self).contains(token)
         }
     }
 

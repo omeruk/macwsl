@@ -186,6 +186,29 @@ enum MacProgramHostTests {
             #expect(try agent.next() == .macRefused(id: 2, refusal: .switchedOff, reason: nil))
         }
 
+        /// The interop channel ends, as when the agent restarts: every program of the machine
+        /// ends.
+        @Test func endsEveryProgramWhenTheChannelEnds() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            try agent.send(.macStart(Self.start(["/bin/sleep", "30"])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            try #require(agent.waitForChannel()).descriptor.close()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while await host.programCount > 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(await host.programCount == 0)
+            for stream in streams { stream.close() }
+        }
+
         @Test func endsTheProgramWhenTheGuestProcessEnds() async throws {
             let agent = FakeAgent()
             let host = Self.host(agent)

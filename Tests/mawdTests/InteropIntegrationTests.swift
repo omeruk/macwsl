@@ -15,6 +15,13 @@ struct InteropIntegrationTests {
         maw = try MawIntegration()
     }
 
+    /// The output's lines without the empty one after the last line break.
+    func lines(_ result: DebugBootProcess.Result) -> [String] {
+        var lines = result.lines
+        while lines.last == "" { lines.removeLast() }
+        return lines
+    }
+
     func text(_ result: DebugBootProcess.Result) -> String {
         "status \(result.status): \(result.output)\(result.standardError)"
     }
@@ -22,10 +29,14 @@ struct InteropIntegrationTests {
     // MARK: binfmt_misc
 
     /// The entries come from /run/binfmt.d at a cold boot, and come back after a restart of
-    /// systemd-binfmt.
+    /// systemd-binfmt. A session can begin before systemd-binfmt has run, about 200 ms after the
+    /// agent is ready in the first run, so the check waits for it.
     @Test func registersTheEntriesAtBootAndAfterARestart() async throws {
         _ = try await maw.run(["--terminate", maw.distribution])
         let check = """
+            for i in $(seq 100); do
+              test -f /proc/sys/fs/binfmt_misc/maw-macho-universal && break; sleep 0.1
+            done
             for name in maw-macho-arm64 maw-macho-universal; do
               f=/proc/sys/fs/binfmt_misc/$name
               test -f $f && echo "$name: $(head -1 $f) $(grep -E '^(interpreter|flags)' $f | tr '\\n' ' ')"
@@ -39,7 +50,7 @@ struct InteropIntegrationTests {
         }
         let restarted = try await maw.guestShell(
             "systemctl restart systemd-binfmt && " + check, root: true)
-        #expect(restarted.lines.count == 2, "\(text(restarted))")
+        #expect(lines(restarted).count == 2, "\(text(restarted))")
         #expect(restarted.output.contains("maw-macho-universal: enabled"), "\(text(restarted))")
     }
 
@@ -54,7 +65,7 @@ struct InteropIntegrationTests {
             mac sw_vers -productVersion > /dev/null; echo "named=$?"
             """)
         #expect(
-            result.lines.prefix(4) == ["true=0", "false=1", "a  b 'q' $HOME \"x\"", "named=0"],
+            lines(result).prefix(4) == ["true=0", "false=1", "a  b 'q' $HOME \"x\"", "named=0"],
             "\(text(result))")
     }
 
@@ -64,7 +75,7 @@ struct InteropIntegrationTests {
             echo hi | mac /bin/cat
             mac /bin/cat < /dev/null; echo "null=$?"
             """)
-        #expect(result.lines == ["hi", "null=0"], "\(text(result))")
+        #expect(lines(result) == ["hi", "null=0"], "\(text(result))")
     }
 
     /// 1 GiB through a Mac `/bin/cat`, guest to guest, compared by SHA-256.
@@ -75,8 +86,8 @@ struct InteropIntegrationTests {
             echo "sent $(data | sha256sum | cut -d' ' -f1)"
             echo "back $(data | mac /bin/cat | sha256sum | cut -d' ' -f1)"
             """, timeout: .seconds(300))
-        let sent = result.lines.first { $0.hasPrefix("sent ") }?.dropFirst(5)
-        let back = result.lines.first { $0.hasPrefix("back ") }?.dropFirst(5)
+        let sent = lines(result).first { $0.hasPrefix("sent ") }?.dropFirst(5)
+        let back = lines(result).first { $0.hasPrefix("back ") }?.dropFirst(5)
         #expect(sent != nil && sent == back && sent?.count == 64, "\(text(result))")
     }
 
@@ -84,9 +95,9 @@ struct InteropIntegrationTests {
     @Test func keepsTheOrderOfOutputAndErrorThatShareAFile() async throws {
         let result = try await maw.guestShell(
             "mac /bin/echo first; mac /bin/cat /nonexistent/maw-order 2>&1; mac /bin/echo last")
-        #expect(result.lines.count == 3, "\(text(result))")
-        #expect(result.lines.first == "first" && result.lines.last == "last", "\(text(result))")
-        #expect(result.lines[1].contains("No such file or directory"), "\(text(result))")
+        #expect(lines(result).count == 3, "\(text(result))")
+        #expect(lines(result).first == "first" && lines(result).last == "last", "\(text(result))")
+        #expect(lines(result)[1].contains("No such file or directory"), "\(text(result))")
     }
 
     // MARK: The terminal and signals
@@ -97,12 +108,23 @@ struct InteropIntegrationTests {
         let session = try maw.interactive(["-d", maw.distribution], rows: 30, columns: 100)
         #expect(
             await session.waitForPrompt(user: maw.user, host: maw.hostname(of: maw.distribution)))
+        let prompt = "\(maw.user)@\(maw.hostname(of: maw.distribution))"
+        /// Keys typed while a Mac program runs in the terminal go to it, as in ssh, so each
+        /// command waits for the prompt after its output. A resize makes bash draw the prompt
+        /// again, so prompts are not counted.
+        func promptAfter(_ text: String) async -> Bool {
+            await maw.eventually(within: .seconds(30)) {
+                session.output.components(separatedBy: text).last?.contains(prompt) == true
+                    && session.output.contains(text)
+            }
+        }
         session.type("mac /bin/stty size; echo \"stty=$?\"\r")
-        #expect(await session.waitForOutput(containing: "30 100"), "\(session.output)")
+        #expect(await promptAfter("stty=0"), "\(session.output)")
+        #expect(session.output.contains("30 100"), "\(session.output)")
         session.resize(rows: 40, columns: 120)
         try await Task.sleep(for: .milliseconds(300))
         session.type("mac /bin/stty size\r")
-        #expect(await session.waitForOutput(containing: "40 120"), "\(session.output)")
+        #expect(await promptAfter("40 120"), "\(session.output)")
         session.type("mac /bin/sleep 100; echo \"slept=$?\"\r")
         try await Task.sleep(for: .seconds(1))
         session.type([0x03])
@@ -116,7 +138,7 @@ struct InteropIntegrationTests {
         let result = try await maw.guestShell(
             "mac /bin/sleep 100 < /dev/null & pid=$!; sleep 1; kill -INT $pid; wait $pid; echo \"status=$?\""
         )
-        #expect(result.lines.last == "status=130", "\(text(result))")
+        #expect(lines(result).last == "status=130", "\(text(result))")
     }
 
     // MARK: The working directory
@@ -125,38 +147,37 @@ struct InteropIntegrationTests {
         try await maw.withMacDirectory { mac, linux in
             let inside = try await maw.guestShell("cd '\(linux)' && mac /bin/pwd")
             let real = String(cString: realpath(mac.path(percentEncoded: false), nil))
-            #expect(inside.lines == [real], "\(text(inside))")
+            #expect(lines(inside) == [real], "\(text(inside))")
             #expect(inside.standardError.isEmpty, "\(text(inside))")
         }
         let outside = try await maw.guestShell("cd /tmp && mac /bin/pwd")
         let home = String(
             cString: realpath(
                 FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false), nil))
-        #expect(outside.lines == [home], "\(text(outside))")
+        #expect(lines(outside) == [home], "\(text(outside))")
         #expect(
             outside.standardError.contains("/tmp is not shared with the Mac"), "\(text(outside))")
     }
 
     // MARK: Mach-O files under /mnt/mac
 
-    /// A copy of a Mac program under /mnt/mac runs directly, with its arguments and argv[0];
-    /// a copy in the guest's /tmp is refused.
+    /// A copy of a Mac program under /mnt/mac runs directly, by its absolute path and by a
+    /// relative one; a copy in the guest's /tmp is refused. The copies are of /usr/bin/true:
+    /// macOS kills copies of some of its programs, such as /bin/echo, at their start.
     @Test func runsAMachOFileUnderTheShareDirectly() async throws {
         try await maw.withMacDirectory { mac, linux in
-            for name in ["true", "echo"] {
-                try FileManager.default.copyItem(
-                    at: URL(filePath: name == "true" ? "/usr/bin/true" : "/bin/echo"),
-                    to: mac.appending(path: "\(name)-copy"))
-            }
+            try FileManager.default.copyItem(
+                at: URL(filePath: "/usr/bin/true"), to: mac.appending(path: "true-copy"))
             let result = try await maw.guestShell(
                 """
                 '\(linux)/true-copy' a b; echo "copy=$?"
-                cd '\(linux)' && ./echo-copy hello there
-                cp '\(linux)/true-copy' /tmp/maw-true-copy && /tmp/maw-true-copy; echo "tmp=$?"
+                cd '\(linux)' && ./true-copy; echo "relative=$?"
+                cat '\(linux)/true-copy' > /tmp/maw-true-copy && chmod +x /tmp/maw-true-copy
+                /tmp/maw-true-copy; echo "tmp=$?"
                 rm -f /tmp/maw-true-copy
                 """)
             #expect(
-                result.lines.prefix(3) == ["copy=0", "hello there", "tmp=126"], "\(text(result))")
+                lines(result).prefix(3) == ["copy=0", "relative=0", "tmp=126"], "\(text(result))")
             #expect(result.standardError.contains("outside /mnt/mac"), "\(text(result))")
         }
     }
@@ -170,7 +191,7 @@ struct InteropIntegrationTests {
             unshare --mount --pid --fork mac /usr/bin/true; echo "container=$?"
             runuser -u \(maw.user) -- unshare --user --map-root-user mac /usr/bin/true; echo "userns=$?"
             """, root: true)
-        #expect(result.lines == ["nobody=126", "container=126", "userns=126"], "\(text(result))")
+        #expect(lines(result) == ["nobody=126", "container=126", "userns=126"], "\(text(result))")
         #expect(result.standardError.contains("only root and the distribution's default user"))
         #expect(
             result.standardError.components(separatedBy: "from a container or another namespace")
@@ -183,14 +204,14 @@ struct InteropIntegrationTests {
             let started = ContinuousClock.now
             let refused = try await maw.guestShell("mac /usr/bin/true; echo \"status=$?\"")
             #expect(ContinuousClock.now - started < .seconds(5))
-            #expect(refused.lines.last == "status=126", "\(text(refused))")
+            #expect(lines(refused).last == "status=126", "\(text(refused))")
             #expect(refused.standardError.contains("switched off"), "\(text(refused))")
             let list = try await maw.run(["--list", "--verbose"])
             let row = list.lines.first { $0.contains(" \(maw.distribution) ") }
             #expect(row?.hasSuffix("off") == true, "\(list.output)")
         }
         let again = try await maw.guestShell("mac /usr/bin/true; echo \"status=$?\"")
-        #expect(again.lines.last == "status=0", "\(text(again))")
+        #expect(lines(again).last == "status=0", "\(text(again))")
     }
 
     /// An import with `--set-interop false` refuses Mac programs from its first session.
@@ -210,7 +231,7 @@ struct InteropIntegrationTests {
             try #require(imported.status == 0, "\(text(imported))")
             let refused = try await maw.guestShell(
                 "mac /usr/bin/true; echo \"status=$?\"", in: name)
-            #expect(refused.lines.last == "status=126", "\(text(refused))")
+            #expect(lines(refused).last == "status=126", "\(text(refused))")
             #expect(refused.standardError.contains("switched off"), "\(text(refused))")
             try await maw.remove(name)
         }
@@ -235,9 +256,10 @@ struct InteropIntegrationTests {
         #expect(await maw.macProcessesEnd(token, within: .zero))
     }
 
-    /// `maw --terminate`, the switch turned off, and a restart of the agent each end the
-    /// distribution's Mac programs within 3 seconds.
-    @Test(arguments: ["terminate", "switch", "agent"])
+    /// `maw --terminate` and the switch turned off each end the distribution's Mac programs
+    /// within 3 seconds. The end of the interop channel, as at a restart of the agent, is
+    /// `MacProgramHostTests`': scripts/integration-test.sh fails a run whose agent restarts.
+    @Test(arguments: ["terminate", "switch"])
     func endsTheMacProgramWithTheMachine(_ cause: String) async throws {
         let token = MawIntegration.runToken()
         let session = try maw.start([
@@ -249,13 +271,10 @@ struct InteropIntegrationTests {
         case "terminate":
             _ = try await maw.run(["--terminate", maw.distribution])
             #expect(await maw.macProcessesEnd(token))
-        case "switch":
+        default:
             try await maw.withInteropOff {
                 #expect(await maw.macProcessesEnd(token))
             }
-        default:
-            _ = try await maw.guestShell("systemctl restart maw-agent", root: true)
-            #expect(await maw.macProcessesEnd(token))
         }
         _ = await session.waitForExit(timeout: .seconds(30))
     }
@@ -284,13 +303,18 @@ struct InteropIntegrationTests {
         let token = MawIntegration.runToken()
         try await maw.withMacDirectory { mac, linux in
             try FileManager.default.copyItem(
-                at: URL(filePath: "/bin/echo"), to: mac.appending(path: "echo-\(token)"))
+                at: URL(filePath: "/usr/bin/true"), to: mac.appending(path: "true-\(token)"))
+            // The machine may have just started: the entries come about 200 ms after the
+            // agent is ready (docs/known-limitations.md).
             let result = try await maw.guestShell(
                 """
+                for i in $(seq 100); do
+                  test -f /proc/sys/fs/binfmt_misc/maw-macho-universal && break; sleep 0.1
+                done
                 cd '\(linux)'
                 MAWENV=MAWTEST MAWTEST=value\(token) mac /usr/bin/env > /dev/null
                 mac /bin/echo argument\(token) > /dev/null
-                ./echo-\(token) other\(token) > /dev/null
+                ./true-\(token) other\(token) > /dev/null
                 """)
             #expect(result.status == 0, "\(text(result))")
             try await Task.sleep(for: .seconds(1))
@@ -299,6 +323,8 @@ struct InteropIntegrationTests {
             let lines = log.components(separatedBy: "\n").filter { $0.contains(": mac: ") }
             #expect(lines.contains { $0.contains(": mac: env uid ") }, "\(lines.suffix(5))")
             #expect(lines.contains { $0.contains(": mac: echo uid ") }, "\(lines.suffix(5))")
+            #expect(
+                lines.contains { $0.contains(": mac: true-\(token) uid ") }, "\(lines.suffix(5))")
             for forbidden in [
                 "value\(token)", "argument\(token)", "other\(token)", linux, "/usr/bin/env",
                 mac.path(percentEncoded: false),
