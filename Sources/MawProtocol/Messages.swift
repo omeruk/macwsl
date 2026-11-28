@@ -34,6 +34,32 @@ public enum ControlMessage: Equatable, Sendable {
     /// machine's DNS channel, which carries `dnsQuery` and `dnsAnswer` frames
     /// (docs/protocol.md, "DNS").
     case dns
+    /// Makes a connection that the agent dialed the machine's interop channel, which carries
+    /// requests to run Mac programs (docs/protocol.md, "Interop").
+    case interop
+    /// Interop: a request to run a Mac program; from the client to the agent, and from the
+    /// agent to the host.
+    case macStart(MacStart)
+    /// Interop, host to guest: the request may start; one nonce per stream, in the order of
+    /// `MacStart.streams`, for the agent to dial `AgentProtocol.interopStreamPort` with.
+    case macAccepted(id: UInt32, nonces: [DialBackNonce])
+    /// Interop: the request was refused, or the program did not start. `reason` is the Mac's
+    /// reason for a failed spawn, at most 256 bytes, and nothing else.
+    case macRefused(id: UInt32, refusal: MacRefusal, reason: String?)
+    /// Interop, guest-local, agent to client: `count` stream connections come with this frame,
+    /// as descriptors (`SCM_RIGHTS`), in the order of `MacStart.streams`.
+    case macStreams(count: UInt8)
+    /// Interop, host to guest: the program has started.
+    case macStarted(id: UInt32)
+    /// Interop, host to guest: the program has ended; the last message about it.
+    case macExited(id: UInt32, exit: MacExit)
+    /// Interop, guest to host: a signal that the client received, for the program.
+    case macSignal(id: UInt32, signal: Signal)
+    /// Interop, guest to host: the client's terminal has a new size.
+    case macResize(id: UInt32, size: TerminalSize)
+    /// Interop, guest to host: the client has ended; the program receives SIGHUP, and SIGKILL
+    /// 2 seconds later.
+    case macEnd(id: UInt32)
 
     // During an exec session, host to guest.
 
@@ -99,6 +125,16 @@ public enum ControlMessage: Equatable, Sendable {
         case .sampled: "sampled"
         case .forwarding: "forwarding"
         case .dns: "dns"
+        case .interop: "interop"
+        case .macStart: "macStart"
+        case .macAccepted: "macAccepted"
+        case .macRefused: "macRefused"
+        case .macStreams: "macStreams"
+        case .macStarted: "macStarted"
+        case .macExited: "macExited"
+        case .macSignal: "macSignal"
+        case .macResize: "macResize"
+        case .macEnd: "macEnd"
         case .connect: "connect"
         case .listeners: "listeners"
         case .connectFailed: "connectFailed"
@@ -601,6 +637,62 @@ extension ControlMessage: Codable {
         var reason: String
     }
 
+    private struct MacProgramFields: Codable {
+        var named: String?
+        var shared: String?
+    }
+
+    private struct MacStartFields: Codable {
+        var id: UInt32
+        var caller: MacCaller?
+        var user: UInt32?
+        var program: MacProgramFields
+        var arguments: [String]
+        var environment: [String: String]
+        var workingDirectory: String
+        var terminal: MacTerminal?
+        var sharedOutput: Bool?
+    }
+
+    private struct MacAcceptedFields: Codable {
+        var id: UInt32
+        var nonces: [String]
+    }
+
+    private struct MacRefusedFields: Codable {
+        var id: UInt32
+        var refusal: MacRefusal
+        var reason: String?
+    }
+
+    private struct MacStreamsFields: Codable {
+        var count: UInt8
+    }
+
+    private struct MacIDFields: Codable {
+        var id: UInt32
+    }
+
+    private struct MacExitedFields: Codable {
+        var id: UInt32
+        var code: Int32?
+        var signal: Signal?
+    }
+
+    private struct MacSignalFields: Codable {
+        var id: UInt32
+        var name: Signal
+    }
+
+    private struct MacResizeFields: Codable {
+        var id: UInt32
+        var rows: UInt16
+        var columns: UInt16
+    }
+
+    /// The most bytes of a `macRefused` reason, the Mac's `strerror`.
+    public static let maximumMacReasonSize = 256
+
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: Key.self)
         let key = Key(name)
@@ -608,8 +700,39 @@ extension ControlMessage: Codable {
         case .exec(let request):
             try container.encode(request, forKey: key)
         case .info, .shutdown, .sample, .stdinEOF, .shutdownAcknowledged, .dialedBack,
-            .forwarding, .dns:
+            .forwarding, .dns, .interop:
             try container.encode(Empty(), forKey: key)
+        case .macStart(let start):
+            let program: MacProgramFields
+            switch start.program {
+            case .named(let name): program = MacProgramFields(named: name)
+            case .shared(let path): program = MacProgramFields(shared: path)
+            }
+            try container.encode(
+                MacStartFields(
+                    id: start.id, caller: start.caller, user: start.user, program: program,
+                    arguments: start.arguments, environment: start.environment,
+                    workingDirectory: start.workingDirectory, terminal: start.terminal,
+                    sharedOutput: start.sharedOutput ? true : nil), forKey: key)
+        case .macAccepted(let id, let nonces):
+            try container.encode(
+                MacAcceptedFields(id: id, nonces: nonces.map(\.hexadecimal)), forKey: key)
+        case .macRefused(let id, let refusal, let reason):
+            try container.encode(
+                MacRefusedFields(id: id, refusal: refusal, reason: reason), forKey: key)
+        case .macStreams(let count):
+            try container.encode(MacStreamsFields(count: count), forKey: key)
+        case .macStarted(let id), .macEnd(let id):
+            try container.encode(MacIDFields(id: id), forKey: key)
+        case .macExited(let id, .code(let code)):
+            try container.encode(MacExitedFields(id: id, code: code), forKey: key)
+        case .macExited(let id, .signal(let signal)):
+            try container.encode(MacExitedFields(id: id, signal: signal), forKey: key)
+        case .macSignal(let id, let signal):
+            try container.encode(MacSignalFields(id: id, name: signal), forKey: key)
+        case .macResize(let id, let size):
+            try container.encode(
+                MacResizeFields(id: id, rows: size.rows, columns: size.columns), forKey: key)
         case .dialBack(let nonce):
             try container.encode(DialBackFields(nonce: nonce.hexadecimal), forKey: key)
         case .signal(let signal):
@@ -741,6 +864,52 @@ extension ControlMessage: Codable {
         case "dns":
             _ = try container.decode(Empty.self, forKey: key)
             self = .dns
+        case "interop":
+            _ = try container.decode(Empty.self, forKey: key)
+            self = .interop
+        case "macStart":
+            self = .macStart(try Self.macStart(container.decode(MacStartFields.self, forKey: key)))
+        case "macAccepted":
+            let fields = try container.decode(MacAcceptedFields.self, forKey: key)
+            let nonces = fields.nonces.compactMap(DialBackNonce.init(hexadecimal:))
+            guard nonces.count == fields.nonces.count, (1...3).contains(nonces.count) else {
+                throw Self.corrupted("macAccepted needs 1 to 3 nonces of 64 hexadecimal digits")
+            }
+            self = .macAccepted(id: fields.id, nonces: nonces)
+        case "macRefused":
+            let fields = try container.decode(MacRefusedFields.self, forKey: key)
+            guard (fields.reason?.utf8.count ?? 0) <= Self.maximumMacReasonSize else {
+                throw Self.corrupted(
+                    "macRefused has a reason longer than \(Self.maximumMacReasonSize) bytes")
+            }
+            self = .macRefused(id: fields.id, refusal: fields.refusal, reason: fields.reason)
+        case "macStreams":
+            let count = try container.decode(MacStreamsFields.self, forKey: key).count
+            guard (1...3).contains(count) else {
+                throw Self.corrupted("macStreams needs 1 to 3 streams")
+            }
+            self = .macStreams(count: count)
+        case "macStarted":
+            self = .macStarted(id: try container.decode(MacIDFields.self, forKey: key).id)
+        case "macEnd":
+            self = .macEnd(id: try container.decode(MacIDFields.self, forKey: key).id)
+        case "macExited":
+            let fields = try container.decode(MacExitedFields.self, forKey: key)
+            switch (fields.code, fields.signal) {
+            case (let code?, nil): self = .macExited(id: fields.id, exit: .code(code))
+            case (nil, let signal?): self = .macExited(id: fields.id, exit: .signal(signal))
+            default: throw Self.corrupted("macExited needs exactly one of code and signal")
+            }
+        case "macSignal":
+            let fields = try container.decode(MacSignalFields.self, forKey: key)
+            self = .macSignal(id: fields.id, signal: fields.name)
+        case "macResize":
+            let fields = try container.decode(MacResizeFields.self, forKey: key)
+            guard fields.rows > 0, fields.columns > 0 else {
+                throw Self.corrupted("macResize needs 1 to 65535 rows and columns")
+            }
+            self = .macResize(
+                id: fields.id, size: TerminalSize(rows: fields.rows, columns: fields.columns))
         case "connect":
             let fields = try container.decode(ConnectFields.self, forKey: key)
             guard fields.port != 0, let nonce = DialBackNonce(hexadecimal: fields.nonce) else {
@@ -786,6 +955,32 @@ extension ControlMessage: Codable {
                     codingPath: decoder.codingPath,
                     debugDescription: "unknown control message '\(key.stringValue)'"))
         }
+    }
+
+    private static func corrupted(_ description: String) -> DecodingError {
+        .dataCorrupted(.init(codingPath: [], debugDescription: description))
+    }
+
+    /// Checks a `macStart` request, which comes from the guest: exactly one program, a
+    /// non-empty argument vector, an absolute working directory, and a terminal with a size.
+    private static func macStart(_ fields: MacStartFields) throws -> MacStart {
+        let program: MacProgram
+        switch (fields.program.named, fields.program.shared) {
+        case (let name?, nil) where !name.isEmpty: program = .named(name)
+        case (nil, let path?) where path.hasPrefix("/"): program = .shared(path)
+        default: throw corrupted("macStart needs exactly one program, named or shared")
+        }
+        guard !fields.arguments.isEmpty, fields.workingDirectory.hasPrefix("/") else {
+            throw corrupted("macStart needs arguments and an absolute working directory")
+        }
+        if let terminal = fields.terminal, terminal.rows == 0 || terminal.columns == 0 {
+            throw corrupted("macStart's terminal needs 1 to 65535 rows and columns")
+        }
+        return MacStart(
+            id: fields.id, caller: fields.caller, user: fields.user, program: program,
+            arguments: fields.arguments, environment: fields.environment,
+            workingDirectory: fields.workingDirectory, terminal: fields.terminal,
+            sharedOutput: fields.sharedOutput ?? false)
     }
 
     /// Checks a `sampled` reply, which comes from the guest: available memory within the total,

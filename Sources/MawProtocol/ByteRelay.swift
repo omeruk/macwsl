@@ -68,9 +68,9 @@ public final class ByteRelay: @unchecked Sendable {
             case inherited
         }
 
-        let reader: OwnedDescriptor?
-        let writer: OwnedDescriptor?
-        let kind: Kind
+        public let reader: OwnedDescriptor?
+        public let writer: OwnedDescriptor?
+        public let kind: Kind
 
         /// A stream socket, read and written.
         public static func socket(_ socket: OwnedDescriptor) -> Plain {
@@ -129,6 +129,8 @@ public final class ByteRelay: @unchecked Sendable {
     private let finished: @Sendable (Ending) -> Void
     private var running = 2
     private var aborted = false
+    /// Set by `finishSending()`: an inherited reader stops and sends its end.
+    private var finishRequested = false
     private var unacknowledged: Ending?
     /// Set, under `lock`, once the plain socket's end is read, before the `streamEnd` frame is
     /// written: from then on, the host may close the connection at any moment.
@@ -229,6 +231,13 @@ public final class ByteRelay: @unchecked Sendable {
 
     private var isAborted: Bool { lock.withLock { aborted } }
 
+    /// Ends the direction from an inherited reader with its `streamEnd` frame, without reading
+    /// more, as when the Mac program has exited and its input has no reader any longer. It
+    /// applies to `Plain.Kind.inherited` only, within one inherited poll interval.
+    public func finishSending() {
+        lock.withLock { finishRequested = true }
+    }
+
     // MARK: Plain to stream
 
     /// Frames what the plain socket sends, then its end.
@@ -245,6 +254,10 @@ public final class ByteRelay: @unchecked Sendable {
         while true {
             if plainKind == .inherited {
                 guard waitForInheritedInput(reader) else { break }
+                if lock.withLock({ finishRequested }) {
+                    sendEnd()
+                    break
+                }
             }
             let count = read(reader.rawValue, buffer + Frame.headerSize, bufferSize)
             if count > 0 {
@@ -289,10 +302,12 @@ public final class ByteRelay: @unchecked Sendable {
         }
     }
 
-    /// Waits until an inherited reader has input or its end; returns false once the relay has
-    /// aborted, so that no input is taken from the shell after the relay's end.
+    /// Waits until an inherited reader has input or its end, or `finishSending()` was called;
+    /// returns false once the relay has aborted, so that no input is taken from the shell after
+    /// the relay's end.
     private func waitForInheritedInput(_ reader: OwnedDescriptor) -> Bool {
         while !isAborted {
+            if lock.withLock({ finishRequested }) { return true }
             var request = pollfd(fd: reader.rawValue, events: Int16(POLLIN), revents: 0)
             let ready = poll(&request, 1, Self.inheritedPollIntervalMilliseconds)
             if ready > 0 { return !isAborted }

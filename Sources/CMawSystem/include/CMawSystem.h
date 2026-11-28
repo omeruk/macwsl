@@ -123,6 +123,9 @@ ssize_t maw_send_with_descriptors(int fd, const void *buffer, size_t count, cons
 ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *descriptors,
                                      size_t *descriptor_count);
 
+/// The process's environment, `NAME=value` strings ending with NULL.
+char *const *maw_environment(void);
+
 /// Opens a pseudo-terminal pair with the given window size. Both descriptors are close-on-exec,
 /// and neither becomes the caller's controlling terminal.
 int maw_open_pty(int *primary, int *secondary, uint16_t rows, uint16_t columns);

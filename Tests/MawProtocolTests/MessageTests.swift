@@ -218,7 +218,14 @@ import Testing
     /// DNS channel: `dns`, `dnsQuery`, and `dnsAnswer`; version 10 carries forwarded
     /// connections as framed byte streams: `streamData` and `streamEnd`.
     @Test func speaksVersion10() {
-        #expect(ProtocolVersion.current == 10)
+        #expect(ProtocolVersion.current >= 10)
+    }
+
+    /// Version 11 adds the interop channel: `interop`, the `mac…` messages, and vsock port
+    /// 19802 (docs/decisions/0025-mac-commands.md).
+    @Test func speaksVersion11() {
+        #expect(ProtocolVersion.current == 11)
+        #expect(AgentProtocol.interopStreamPort == 0x4D5A)
     }
 
     @Test func writesTheFallbackOnlyWhenItIsAllowed() throws {

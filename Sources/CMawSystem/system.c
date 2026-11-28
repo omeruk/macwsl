@@ -730,6 +730,12 @@ ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *de
     return received;
 }
 
+extern char **environ;
+
+char *const *maw_environment(void) {
+    return environ;
+}
+
 // MARK: Child exit
 
 int maw_open_exit_watch(pid_t pid) {
