@@ -748,7 +748,8 @@ Since phase 09, a process in a running distribution can start a program on the M
   `mawd guard-mac-programs`: it inherits only a pipe from the daemon as its standard input and
   `/dev/null` as its standard output and error, and no other descriptor of the daemon's; it
   holds no right but `kill(2)` on the processes whose ID and start time the daemon recorded, and
-  it checks the start time with `proc_pidinfo` before it signals one.
+  it checks the start time in the kernel's process table (`sysctl` `KERN_PROC_PID`) before it
+  signals one.
 - **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
   10 seconds: the executable's name, the last component of its path with control and format
   characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.

@@ -261,10 +261,10 @@ belong to pull request B and are recorded in decision record 0026.
    with a `WSLENV` flag (`/p`, `/l`, `/u`, `/w`) is refused, because paths are never translated.
    Nothing else of the daemon's environment passes.
 
-10. **The working directory** (`SharedPathTranslation`, `MawCore`, shared with `mawpath`): the
-    client sends its `getcwd()`; a path under `/mnt/mac` becomes the same path under the
-    daemon's own home directory, and any other path the home directory, with a notice on
-    standard error. `.`, `..`, empty components, and NUL are refused; names are passed as
+10. **The working directory** (`MacPath.macPath(forGuestPath:)`, `MawCore`, the type that
+    `mawpath` uses): the client sends its `getcwd()`; a path under `/mnt/mac` becomes the same
+    path under the daemon's own home directory, and any other path the home directory, with a
+    notice on standard error. `.`, `..`, empty components, and NUL are refused; names are passed as
     their bytes, without Unicode normalization.
 
 11. **Signals and the exit status.** In pipe mode, the client forwards HUP, INT, QUIT, TERM,
@@ -298,8 +298,9 @@ belong to pull request B and are recorded in decision record 0026.
       error, and no other descriptor of the daemon's. The daemon writes to the pipe the process
       ID, the process group, and the start time of each Mac program as it starts and ends. When
       the pipe reaches its end, because the daemon exited in any way, the guard checks each
-      recorded process's start time with `proc_pidinfo`, sends SIGHUP to its process group, and
-      SIGKILL 2 seconds later, then exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends
+      recorded process's start time in the kernel's process table (`sysctl`
+      `KERN_PROC_PID`), sends SIGHUP to its process group, and SIGKILL 2 seconds later, then
+      exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends
       while the daemon runs, the daemon starts it again and sends the list again.
     - A Mac descendant that starts a session or a process group of its own escapes all of
       this, as one does on Linux with `setsid`.
