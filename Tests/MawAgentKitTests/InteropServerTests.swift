@@ -14,319 +14,324 @@ import Testing
 
 /// The agent's interop socket and channel, and the client against them; the test plays the
 /// host on the channel and on each stream's connection.
-@Suite(.serialized, .timeLimit(.minutes(2))) struct InteropServerTests {
-    static let patience = Duration.seconds(20)
+/// In a suite named `Load` (decision record 0018): its tests wait in blocking reads on the
+/// cooperative pool, so they run one at a time, never beside the general group.
+enum InteropServerTests {
+    @Suite(.serialized, .timeLimit(.minutes(2))) struct Load {
+        static let patience = Duration.seconds(20)
 
-    final class Host: @unchecked Sendable {
-        let lock = ConditionLock()
-        var dialed: [OwnedDescriptor] = []
+        final class Host: @unchecked Sendable {
+            let lock = ConditionLock()
+            var dialed: [OwnedDescriptor] = []
 
-        func takeDialed() -> OwnedDescriptor? {
-            let deadline = ContinuousClock.now + InteropServerTests.patience
-            while ContinuousClock.now < deadline {
-                if let next = lock.withLock({ dialed.isEmpty ? nil : dialed.removeFirst() }) {
-                    return next
+            func takeDialed() -> OwnedDescriptor? {
+                let deadline = ContinuousClock.now + InteropServerTests.Load.patience
+                while ContinuousClock.now < deadline {
+                    if let next = lock.withLock({ dialed.isEmpty ? nil : dialed.removeFirst() }) {
+                        return next
+                    }
+                    usleep(2_000)
                 }
-                usleep(2_000)
+                return nil
             }
-            return nil
         }
-    }
 
-    struct Fixture {
-        let server: InteropServer
-        let path: String
-        let host: Host
-        let channel: FrameConnection?
-    }
+        struct Fixture {
+            let server: InteropServer
+            let path: String
+            let host: Host
+            let channel: FrameConnection?
+        }
 
-    /// A server on a socket of its own, a caller that `caller` decides, and, with `channel`, an
-    /// open interop channel whose host side the fixture holds.
-    static func fixture(
-        caller: Result<MacCaller, MacRefusal> = .success(.defaultUser), channel: Bool = true
-    ) throws -> Fixture {
-        let host = Host()
-        let check = InteropCallerCheck(
-            system: .init(
-                peer: { _ in
-                    switch caller {
-                    case .success(.root): (pid: 1, uid: 0)
-                    case .success(.defaultUser): (pid: 1, uid: 1000)
-                    case .failure: (pid: 1, uid: 65534)
+        /// A server on a socket of its own, a caller that `caller` decides, and, with `channel`, an
+        /// open interop channel whose host side the fixture holds.
+        static func fixture(
+            caller: Result<MacCaller, MacRefusal> = .success(.defaultUser), channel: Bool = true
+        ) throws -> Fixture {
+            let host = Host()
+            let check = InteropCallerCheck(
+                system: .init(
+                    peer: { _ in
+                        switch caller {
+                        case .success(.root): (pid: 1, uid: 0)
+                        case .success(.defaultUser): (pid: 1, uid: 1000)
+                        case .failure: (pid: 1, uid: 65534)
+                        }
+                    },
+                    peerStillLives: { _ in
+                        if case .failure(.otherNamespace) = caller { return false }
+                        return true
+                    },
+                    namespace: { _, name in name }, defaultUserID: { 1000 }))
+            let server = InteropServer(
+                environment: .init(
+                    callerCheck: check,
+                    dialHost: { () throws(DialBackError) -> OwnedDescriptor in
+                        var fds: [Int32] = [-1, -1]
+                        guard maw_socketpair(&fds) == 0 else {
+                            throw .connectFailed(SystemError("socketpair", code: EMFILE))
+                        }
+                        host.lock.withLock { host.dialed.append(OwnedDescriptor(fds[1])) }
+                        return OwnedDescriptor(fds[0])
+                    }, requestTimeout: .milliseconds(300), channelWait: .milliseconds(300)))
+            let path = FileManager.default.temporaryDirectory.appending(
+                path: "maw-\(UInt32.random(in: 0...UInt32.max)).sock"
+            ).path(percentEncoded: false)
+            let listener = try InteropServer.listen(at: path)
+            #expect(startDetachedThread { server.acceptClients(on: listener) })
+            var hostChannel: FrameConnection?
+            if channel {
+                var fds: [Int32] = [-1, -1]
+                try #require(maw_socketpair(&fds) == 0)
+                let agentSide = try FrameConnection(OwnedDescriptor(fds[1]))
+                #expect(startDetachedThread { try? server.attach(agentSide) })
+                hostChannel = try FrameConnection(OwnedDescriptor(fds[0]))
+                usleep(50_000)
+            }
+            return Fixture(server: server, path: path, host: host, channel: hostChannel)
+        }
+
+        static func connect(_ path: String) throws -> OwnedDescriptor {
+            var descriptor: Int32 = -1
+            try #require(maw_unix_connect(path, &descriptor) == 0)
+            return OwnedDescriptor(descriptor)
+        }
+
+        /// A client's connection to the agent: it keeps what one read brings beyond a frame, as the
+        /// client does, and never waits beyond `patience`.
+        final class Reader {
+            let descriptor: OwnedDescriptor
+            private var decoder = FrameDecoder()
+            private var passed: [Int32] = []
+
+            init(_ descriptor: OwnedDescriptor) {
+                self.descriptor = descriptor
+            }
+
+            /// The next control message, with the descriptors that have come so far.
+            func next() throws -> (ControlMessage, [Int32]) {
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                var fds = [Int32](repeating: -1, count: Int(MAW_MAXIMUM_PASSED_DESCRIPTORS))
+                let deadline = ContinuousClock.now + InteropServerTests.Load.patience
+                while true {
+                    if let frame = try decoder.nextFrame() {
+                        defer { passed = [] }
+                        return (try frame.controlMessage(), passed)
                     }
-                },
-                peerStillLives: { _ in
-                    if case .failure(.otherNamespace) = caller { return false }
-                    return true
-                },
-                namespace: { _, name in name }, defaultUserID: { 1000 }))
-        let server = InteropServer(
-            environment: .init(
-                callerCheck: check,
-                dialHost: { () throws(DialBackError) -> OwnedDescriptor in
-                    var fds: [Int32] = [-1, -1]
-                    guard maw_socketpair(&fds) == 0 else {
-                        throw .connectFailed(SystemError("socketpair", code: EMFILE))
+                    var request = pollfd(fd: descriptor.rawValue, events: Int16(POLLIN), revents: 0)
+                    guard poll(&request, 1, 100) > 0 else {
+                        try #require(ContinuousClock.now < deadline, "no message from the agent")
+                        continue
                     }
-                    host.lock.withLock { host.dialed.append(OwnedDescriptor(fds[1])) }
-                    return OwnedDescriptor(fds[0])
-                }, requestTimeout: .milliseconds(300), channelWait: .milliseconds(300)))
-        let path = FileManager.default.temporaryDirectory.appending(
-            path: "maw-\(UInt32.random(in: 0...UInt32.max)).sock"
-        ).path(percentEncoded: false)
-        let listener = try InteropServer.listen(at: path)
-        #expect(startDetachedThread { server.acceptClients(on: listener) })
-        var hostChannel: FrameConnection?
-        if channel {
-            var fds: [Int32] = [-1, -1]
-            try #require(maw_socketpair(&fds) == 0)
-            let agentSide = try FrameConnection(OwnedDescriptor(fds[1]))
-            #expect(startDetachedThread { try? server.attach(agentSide) })
-            hostChannel = try FrameConnection(OwnedDescriptor(fds[0]))
-            usleep(50_000)
-        }
-        return Fixture(server: server, path: path, host: host, channel: hostChannel)
-    }
-
-    static func connect(_ path: String) throws -> OwnedDescriptor {
-        var descriptor: Int32 = -1
-        try #require(maw_unix_connect(path, &descriptor) == 0)
-        return OwnedDescriptor(descriptor)
-    }
-
-    /// A client's connection to the agent: it keeps what one read brings beyond a frame, as the
-    /// client does, and never waits beyond `patience`.
-    final class Reader {
-        let descriptor: OwnedDescriptor
-        private var decoder = FrameDecoder()
-        private var passed: [Int32] = []
-
-        init(_ descriptor: OwnedDescriptor) {
-            self.descriptor = descriptor
-        }
-
-        /// The next control message, with the descriptors that have come so far.
-        func next() throws -> (ControlMessage, [Int32]) {
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            var fds = [Int32](repeating: -1, count: Int(MAW_MAXIMUM_PASSED_DESCRIPTORS))
-            let deadline = ContinuousClock.now + InteropServerTests.patience
-            while true {
-                if let frame = try decoder.nextFrame() {
-                    defer { passed = [] }
-                    return (try frame.controlMessage(), passed)
+                    var count = 0
+                    let received = buffer.withUnsafeMutableBytes { bytes in
+                        fds.withUnsafeMutableBufferPointer {
+                            maw_receive_with_descriptors(
+                                descriptor.rawValue, bytes.baseAddress, bytes.count, $0.baseAddress,
+                                &count)
+                        }
+                    }
+                    try #require(received > 0, "the agent closed the connection")
+                    passed += fds.prefix(count)
+                    decoder.append(buffer[..<received])
                 }
-                var request = pollfd(fd: descriptor.rawValue, events: Int16(POLLIN), revents: 0)
+            }
+        }
+
+        /// The next control message on `descriptor`, for a connection that receives one.
+        static func receive(_ descriptor: OwnedDescriptor) throws -> (ControlMessage, [Int32]) {
+            try Reader(descriptor).next()
+        }
+
+        static func send(_ message: ControlMessage, to descriptor: OwnedDescriptor) throws {
+            try writeAll(Frame.control(message).encoded, to: descriptor.rawValue)
+        }
+
+        static let request = MacStart(
+            program: .named("/usr/bin/true"), arguments: ["/usr/bin/true"],
+            workingDirectory: "/mnt/mac")
+
+        @Test func refusesACallerBeforeReadingAByte() throws {
+            for refusal in [MacRefusal.otherNamespace, .userNotAllowed] {
+                let fixture = try Self.fixture(caller: .failure(refusal))
+                let client = try Self.connect(fixture.path)
+                let (message, _) = try Self.receive(client)
+                #expect(message == .macRefused(id: 0, refusal: refusal, reason: nil))
+            }
+        }
+
+        @Test func refusesWithoutAChannelAndWithoutARequest() throws {
+            let fixture = try Self.fixture(channel: false)
+            let waiting = try Self.connect(fixture.path)
+            try Self.send(.macStart(Self.request), to: waiting)
+            #expect(
+                try Self.receive(waiting).0
+                    == .macRefused(id: 0, refusal: .unreachable, reason: nil))
+            // An admitted client that sends nothing is closed after the request's time limit.
+            let silent = try Self.connect(fixture.path)
+            #expect(
+                try Self.receive(silent).0
+                    == .macRefused(id: 0, refusal: .invalidRequest, reason: nil))
+        }
+
+        @Test func passesTheRequestOnAndHandsTheStreamsToTheClient() throws {
+            let fixture = try Self.fixture()
+            let channel = try #require(fixture.channel)
+            let client = try Self.connect(fixture.path)
+            try Self.send(.macStart(Self.request), to: client)
+            guard
+                case .macStart(let start) = try channel.receiveControl(
+                    until: .now + Self.patience, expecting: "macStart")
+            else {
+                Issue.record("expected macStart")
+                return
+            }
+            #expect(start.id != 0 && start.caller == .defaultUser && start.user == 1000)
+            let nonce = DialBackNonce.random()
+            channel.enqueue(.control(.macAccepted(id: start.id, nonces: [nonce])))
+            try channel.flush(until: .now + Self.patience)
+            let dialed = try FrameConnection(try #require(fixture.host.takeDialed()))
+            #expect(try dialed.receiveFrame(until: .now + Self.patience).dialBackNonce() == nonce)
+            let reader = Reader(client)
+            let (streams, descriptors) = try reader.next()
+            #expect(streams == .macStreams(count: 1))
+            #expect(descriptors.count == 1)
+            for descriptor in descriptors { close(descriptor) }
+            channel.enqueue(.control(.macStarted(id: start.id)))
+            channel.enqueue(.control(.macExited(id: start.id, exit: .code(3))))
+            try channel.flush(until: .now + Self.patience)
+            #expect(try reader.next().0 == .macStarted(id: 0))
+            #expect(try reader.next().0 == .macExited(id: 0, exit: .code(3)))
+        }
+
+        @Test func endsTheProgramWhenTheClientEndsFirst() throws {
+            let fixture = try Self.fixture()
+            let channel = try #require(fixture.channel)
+            let client = try Self.connect(fixture.path)
+            try Self.send(.macStart(Self.request), to: client)
+            guard
+                case .macStart(let start) = try channel.receiveControl(
+                    until: .now + Self.patience, expecting: "macStart")
+            else {
+                Issue.record("expected macStart")
+                return
+            }
+            try Self.send(.macSignal(id: 0, signal: .int), to: client)
+            #expect(
+                try channel.receiveControl(until: .now + Self.patience, expecting: "macSignal")
+                    == .macSignal(id: start.id, signal: .int))
+            client.close()
+            #expect(
+                try channel.receiveControl(until: .now + Self.patience, expecting: "macEnd")
+                    == .macEnd(id: start.id))
+        }
+
+        /// `MacClient.run` against the agent: its standard input reaches the Mac side, the Mac
+        /// side's output reaches its standard output, and it returns the program's status.
+        @Test func runsAClientThroughTheAgent() throws {
+            let fixture = try Self.fixture()
+            let channel = try #require(fixture.channel)
+            func pipePair() -> (Int32, Int32) {
+                var fds: [Int32] = [-1, -1]
+                #expect(maw_pipe(&fds) == 0)
+                return (fds[0], fds[1])
+            }
+            let input = pipePair()
+            let output = pipePair()
+            let error = pipePair()
+            try writeAll(Array("to the Mac".utf8), to: input.1)
+            close(input.1)
+            final class Outcome: @unchecked Sendable {
+                let lock = ConditionLock()
+                var status: Int32?
+            }
+            let outcome = Outcome()
+            let streams = MacClient.Streams(input: input.0, output: output.1, error: error.1)
+            let start = MacStart(
+                program: .named("cat"), arguments: ["cat"], workingDirectory: "/mnt/mac")
+            #expect(
+                startDetachedThread {
+                    let code = MacClient.run(
+                        start, notices: [], socketPath: fixture.path, streams: streams,
+                        handlesSignals: false)
+                    outcome.lock.withLock { outcome.status = code }
+                })
+            guard
+                case .macStart(let request) = try channel.receiveControl(
+                    until: .now + Self.patience, expecting: "macStart")
+            else {
+                Issue.record("expected macStart")
+                return
+            }
+            let nonces = (0..<3).map { _ in DialBackNonce.random() }
+            channel.enqueue(.control(.macAccepted(id: request.id, nonces: nonces)))
+            try channel.flush(until: .now + Self.patience)
+            var connections: [OwnedDescriptor] = []
+            for nonce in nonces {
+                let dialed = try #require(fixture.host.takeDialed())
+                // Exactly the nonce frame, so that nothing after it is taken from the stream.
+                var frame = [UInt8](repeating: 0, count: Frame.headerSize + 32)
+                var offset = 0
+                while offset < frame.count {
+                    var request = pollfd(fd: dialed.rawValue, events: Int16(POLLIN), revents: 0)
+                    try #require(poll(&request, 1, 5_000) > 0, "no nonce frame")
+                    let count = frame.withUnsafeMutableBytes {
+                        read(dialed.rawValue, $0.baseAddress! + offset, $0.count - offset)
+                    }
+                    try #require(count > 0)
+                    offset += count
+                }
+                #expect(Array(frame.suffix(32)) == Frame.dialBackNonce(nonce).payload)
+                connections.append(dialed)
+            }
+            channel.enqueue(.control(.macStarted(id: request.id)))
+            try channel.flush(until: .now + Self.patience)
+            // Input: the host reads the client's bytes and end, and ends its own direction.
+            try writeAll(FramedStream.endFrame, to: connections[0].rawValue)
+            var decoder = FrameDecoder()
+            var received: [UInt8] = []
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            let inputDeadline = ContinuousClock.now + .seconds(10)
+            reading: while true {
+                while let frame = try decoder.nextFrame() {
+                    if frame.type == .streamEnd { break reading }
+                    received += frame.payload
+                }
+                // FrameConnection made the descriptor nonblocking.
+                var request = pollfd(fd: connections[0].rawValue, events: Int16(POLLIN), revents: 0)
                 guard poll(&request, 1, 100) > 0 else {
-                    try #require(ContinuousClock.now < deadline, "no message from the agent")
+                    try #require(ContinuousClock.now < inputDeadline, "no end of the input")
                     continue
                 }
-                var count = 0
-                let received = buffer.withUnsafeMutableBytes { bytes in
-                    fds.withUnsafeMutableBufferPointer {
-                        maw_receive_with_descriptors(
-                            descriptor.rawValue, bytes.baseAddress, bytes.count, $0.baseAddress,
-                            &count)
-                    }
-                }
-                try #require(received > 0, "the agent closed the connection")
-                passed += fds.prefix(count)
-                decoder.append(buffer[..<received])
-            }
-        }
-    }
-
-    /// The next control message on `descriptor`, for a connection that receives one.
-    static func receive(_ descriptor: OwnedDescriptor) throws -> (ControlMessage, [Int32]) {
-        try Reader(descriptor).next()
-    }
-
-    static func send(_ message: ControlMessage, to descriptor: OwnedDescriptor) throws {
-        try writeAll(Frame.control(message).encoded, to: descriptor.rawValue)
-    }
-
-    static let request = MacStart(
-        program: .named("/usr/bin/true"), arguments: ["/usr/bin/true"],
-        workingDirectory: "/mnt/mac")
-
-    @Test func refusesACallerBeforeReadingAByte() throws {
-        for refusal in [MacRefusal.otherNamespace, .userNotAllowed] {
-            let fixture = try Self.fixture(caller: .failure(refusal))
-            let client = try Self.connect(fixture.path)
-            let (message, _) = try Self.receive(client)
-            #expect(message == .macRefused(id: 0, refusal: refusal, reason: nil))
-        }
-    }
-
-    @Test func refusesWithoutAChannelAndWithoutARequest() throws {
-        let fixture = try Self.fixture(channel: false)
-        let waiting = try Self.connect(fixture.path)
-        try Self.send(.macStart(Self.request), to: waiting)
-        #expect(
-            try Self.receive(waiting).0 == .macRefused(id: 0, refusal: .unreachable, reason: nil))
-        // An admitted client that sends nothing is closed after the request's time limit.
-        let silent = try Self.connect(fixture.path)
-        #expect(
-            try Self.receive(silent).0
-                == .macRefused(id: 0, refusal: .invalidRequest, reason: nil))
-    }
-
-    @Test func passesTheRequestOnAndHandsTheStreamsToTheClient() throws {
-        let fixture = try Self.fixture()
-        let channel = try #require(fixture.channel)
-        let client = try Self.connect(fixture.path)
-        try Self.send(.macStart(Self.request), to: client)
-        guard
-            case .macStart(let start) = try channel.receiveControl(
-                until: .now + Self.patience, expecting: "macStart")
-        else {
-            Issue.record("expected macStart")
-            return
-        }
-        #expect(start.id != 0 && start.caller == .defaultUser && start.user == 1000)
-        let nonce = DialBackNonce.random()
-        channel.enqueue(.control(.macAccepted(id: start.id, nonces: [nonce])))
-        try channel.flush(until: .now + Self.patience)
-        let dialed = try FrameConnection(try #require(fixture.host.takeDialed()))
-        #expect(try dialed.receiveFrame(until: .now + Self.patience).dialBackNonce() == nonce)
-        let reader = Reader(client)
-        let (streams, descriptors) = try reader.next()
-        #expect(streams == .macStreams(count: 1))
-        #expect(descriptors.count == 1)
-        for descriptor in descriptors { close(descriptor) }
-        channel.enqueue(.control(.macStarted(id: start.id)))
-        channel.enqueue(.control(.macExited(id: start.id, exit: .code(3))))
-        try channel.flush(until: .now + Self.patience)
-        #expect(try reader.next().0 == .macStarted(id: 0))
-        #expect(try reader.next().0 == .macExited(id: 0, exit: .code(3)))
-    }
-
-    @Test func endsTheProgramWhenTheClientEndsFirst() throws {
-        let fixture = try Self.fixture()
-        let channel = try #require(fixture.channel)
-        let client = try Self.connect(fixture.path)
-        try Self.send(.macStart(Self.request), to: client)
-        guard
-            case .macStart(let start) = try channel.receiveControl(
-                until: .now + Self.patience, expecting: "macStart")
-        else {
-            Issue.record("expected macStart")
-            return
-        }
-        try Self.send(.macSignal(id: 0, signal: .int), to: client)
-        #expect(
-            try channel.receiveControl(until: .now + Self.patience, expecting: "macSignal")
-                == .macSignal(id: start.id, signal: .int))
-        client.close()
-        #expect(
-            try channel.receiveControl(until: .now + Self.patience, expecting: "macEnd")
-                == .macEnd(id: start.id))
-    }
-
-    /// `MacClient.run` against the agent: its standard input reaches the Mac side, the Mac
-    /// side's output reaches its standard output, and it returns the program's status.
-    @Test func runsAClientThroughTheAgent() throws {
-        let fixture = try Self.fixture()
-        let channel = try #require(fixture.channel)
-        func pipePair() -> (Int32, Int32) {
-            var fds: [Int32] = [-1, -1]
-            #expect(maw_pipe(&fds) == 0)
-            return (fds[0], fds[1])
-        }
-        let input = pipePair()
-        let output = pipePair()
-        let error = pipePair()
-        try writeAll(Array("to the Mac".utf8), to: input.1)
-        close(input.1)
-        final class Outcome: @unchecked Sendable {
-            let lock = ConditionLock()
-            var status: Int32?
-        }
-        let outcome = Outcome()
-        let streams = MacClient.Streams(input: input.0, output: output.1, error: error.1)
-        let start = MacStart(
-            program: .named("cat"), arguments: ["cat"], workingDirectory: "/mnt/mac")
-        #expect(
-            startDetachedThread {
-                let code = MacClient.run(
-                    start, notices: [], socketPath: fixture.path, streams: streams,
-                    handlesSignals: false)
-                outcome.lock.withLock { outcome.status = code }
-            })
-        guard
-            case .macStart(let request) = try channel.receiveControl(
-                until: .now + Self.patience, expecting: "macStart")
-        else {
-            Issue.record("expected macStart")
-            return
-        }
-        let nonces = (0..<3).map { _ in DialBackNonce.random() }
-        channel.enqueue(.control(.macAccepted(id: request.id, nonces: nonces)))
-        try channel.flush(until: .now + Self.patience)
-        var connections: [OwnedDescriptor] = []
-        for nonce in nonces {
-            let dialed = try #require(fixture.host.takeDialed())
-            // Exactly the nonce frame, so that nothing after it is taken from the stream.
-            var frame = [UInt8](repeating: 0, count: Frame.headerSize + 32)
-            var offset = 0
-            while offset < frame.count {
-                var request = pollfd(fd: dialed.rawValue, events: Int16(POLLIN), revents: 0)
-                try #require(poll(&request, 1, 5_000) > 0, "no nonce frame")
-                let count = frame.withUnsafeMutableBytes {
-                    read(dialed.rawValue, $0.baseAddress! + offset, $0.count - offset)
-                }
+                let count = read(connections[0].rawValue, &buffer, buffer.count)
+                if count < 0, errno == EAGAIN { continue }
                 try #require(count > 0)
-                offset += count
+                decoder.append(buffer[..<count])
             }
-            #expect(Array(frame.suffix(32)) == Frame.dialBackNonce(nonce).payload)
-            connections.append(dialed)
-        }
-        channel.enqueue(.control(.macStarted(id: request.id)))
-        try channel.flush(until: .now + Self.patience)
-        // Input: the host reads the client's bytes and end, and ends its own direction.
-        try writeAll(FramedStream.endFrame, to: connections[0].rawValue)
-        var decoder = FrameDecoder()
-        var received: [UInt8] = []
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let inputDeadline = ContinuousClock.now + .seconds(10)
-        reading: while true {
-            while let frame = try decoder.nextFrame() {
-                if frame.type == .streamEnd { break reading }
-                received += frame.payload
+            #expect(String(decoding: received, as: UTF8.self) == "to the Mac")
+            // Output and error: the host's bytes and end.
+            try writeAll(
+                Frame(type: .streamData, payload: Array("from the Mac".utf8)).encoded
+                    + FramedStream.endFrame, to: connections[1].rawValue)
+            try writeAll(FramedStream.endFrame, to: connections[2].rawValue)
+            channel.enqueue(.control(.macExited(id: request.id, exit: .code(3))))
+            try channel.flush(until: .now + Self.patience)
+            // The host closes each stream once both ends have passed.
+            usleep(200_000)
+            for connection in connections { connection.close() }
+            let deadline = ContinuousClock.now + Self.patience
+            while outcome.lock.withLock({ outcome.status }) == nil, ContinuousClock.now < deadline {
+                usleep(10_000)
             }
-            // FrameConnection made the descriptor nonblocking.
-            var request = pollfd(fd: connections[0].rawValue, events: Int16(POLLIN), revents: 0)
-            guard poll(&request, 1, 100) > 0 else {
-                try #require(ContinuousClock.now < inputDeadline, "no end of the input")
-                continue
-            }
-            let count = read(connections[0].rawValue, &buffer, buffer.count)
-            if count < 0, errno == EAGAIN { continue }
-            try #require(count > 0)
-            decoder.append(buffer[..<count])
+            #expect(outcome.lock.withLock { outcome.status } == 3)
+            close(output.1)
+            var bytes = [UInt8](repeating: 0, count: 256)
+            var ready = pollfd(fd: output.0, events: Int16(POLLIN), revents: 0)
+            try #require(poll(&ready, 1, 5_000) > 0, "no output")
+            let count = read(output.0, &bytes, bytes.count)
+            #expect(String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self) == "from the Mac")
+            for descriptor in [input.0, output.0, error.0, error.1] { close(descriptor) }
         }
-        #expect(String(decoding: received, as: UTF8.self) == "to the Mac")
-        // Output and error: the host's bytes and end.
-        try writeAll(
-            Frame(type: .streamData, payload: Array("from the Mac".utf8)).encoded
-                + FramedStream.endFrame, to: connections[1].rawValue)
-        try writeAll(FramedStream.endFrame, to: connections[2].rawValue)
-        channel.enqueue(.control(.macExited(id: request.id, exit: .code(3))))
-        try channel.flush(until: .now + Self.patience)
-        // The host closes each stream once both ends have passed.
-        usleep(200_000)
-        for connection in connections { connection.close() }
-        let deadline = ContinuousClock.now + Self.patience
-        while outcome.lock.withLock({ outcome.status }) == nil, ContinuousClock.now < deadline {
-            usleep(10_000)
-        }
-        #expect(outcome.lock.withLock { outcome.status } == 3)
-        close(output.1)
-        var bytes = [UInt8](repeating: 0, count: 256)
-        var ready = pollfd(fd: output.0, events: Int16(POLLIN), revents: 0)
-        try #require(poll(&ready, 1, 5_000) > 0, "no output")
-        let count = read(output.0, &bytes, bytes.count)
-        #expect(String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self) == "from the Mac")
-        for descriptor in [input.0, output.0, error.0, error.1] { close(descriptor) }
     }
 }
 
