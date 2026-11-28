@@ -1,0 +1,411 @@
+# 0025: A process in a distribution runs programs on the Mac through the agent and mawd
+
+- Status: Accepted
+- Date: 2026-11-28
+
+## Context
+
+Phase 09 ([prompt](../../prompts/09-interop.md)) lets a Linux process run a Mac program, as WSL
+lets a Linux process run `notepad.exe`. Pull request A, which this record describes, adds Mac
+commands: the launcher `mac <command>` and Mach-O executables under `/mnt/mac`, with their
+standard streams, terminal, signals, and exit status, and a switch per distribution on the Mac.
+Pull request B adds the clipboard and `open`, in decision record 0026.
+
+The owner decided before the work began:
+
+1. Interop is on for every distribution, installed or imported, with no action of the owner's.
+2. A switch per distribution on the Mac, stored in `distro.json`, set through `maw`, and shown
+   by `maw --list --verbose`. Phase 12 adds a global default in `.mawconfig` and the guest-side
+   preference `[interop] enabled` in `/etc/maw.conf`; a switch inside the distribution is not a
+   boundary, because guest root can change it.
+3. Only guest root and the distribution's default user may ask. Processes in containers or in
+   other user namespaces are refused.
+4. A request may start any program on the Mac that the owner can run.
+5. A Mac program is named in Linux through `mac <command>`, and Mach-O executables under
+   `/mnt/mac` run directly through a `binfmt_misc` entry whose name begins with `maw-`. There
+   is no share of the Mac's system directories, and the Mac's `PATH` is not appended to the
+   guest's.
+6. `mawd` starts every Mac program.
+7. The Mac program's user is the owner. Its environment is fixed: `HOME`, `USER`, `LOGNAME`,
+   `SHELL`, `TMPDIR`, and `LANG` from the daemon's environment, and
+   `PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
+   `TERM` from the guest only with a pseudo-terminal. Variables that the guest names in `MAWENV`
+   are passed on unchanged, within the limits, and never replace one of the fixed set. After
+   Part 1 the owner added: **when the daemon has no `LANG`, the fixed environment sets
+   `LANG=en_US.UTF-8`.**
+8. A guest working directory under `/mnt/mac` becomes the Mac path that it shares; one outside
+   it becomes the Mac home directory, with a one-line notice.
+9. Arguments reach the Mac program unchanged; `mawpath -m` translates a path by hand.
+10. While the owner's session is locked or not on the console, clipboard and `open` requests
+    are refused, and commands still run. Sleep belongs to phase 12.
+11. `mawd.log` records one line per Mac program, rate-limited: the executable's name, the
+    guest user ID, the process ID, the duration, and the exit status, and nothing else.
+
+## What the platform does
+
+Part 1 of the phase measured the platform on the owner's Mac (MacBook Pro, M1 Pro, macOS 27.0.1
+`26A434`) on 2026-11-27 and 2026-11-28, with a throwaway build through the test daemon, on
+test distributions from the cached image (Ubuntu 24.04, guest files of `main` at `eed86ea`).
+
+- **The name `mac`.** No package in the image and no command on the default user's `PATH` is
+  named `mac` (`dpkg -S`, `dpkg -l`, `apt-cache`, `command -v`, `compgen -c`; the image has no
+  `apt-file`).
+- **`binfmt_misc` today.** The image registers only `python3.12`, from
+  `/usr/lib/binfmt.d/python3.12.conf`; it has no `WSLInterop.conf` and no `binfmt-support`.
+  `systemd-binfmt.service` runs at boot (`ConditionDirectoryNotEmpty=|/run/binfmt.d` among
+  others). An entry written to `register` directly was removed by `systemctl restart
+  systemd-binfmt`; `systemctl stop` removed every entry; an entry from a file under
+  `/run/binfmt.d` came back with every `start`. Whether such a file is applied at boot was not
+  tested in Part 1, because the initramfs was not changed.
+- **Recognizing Mach-O files.** The entry `:…:M::\xcf\xfa\xed\xfe\x0c\x00\x00\x01::…` matches
+  a thin arm64 copy of `/usr/bin/true`. For universal files, the magic `ca fe ba be 00 00 00 00`
+  with the mask `ff ff ff ff ff ff ff e0` admits architecture counts 0 to 31 and refuses a Java
+  class file, whose next four bytes are its version, 45 or more (`Exec format error`). With the
+  flags `P` and `F`, the interpreter receives `interpreter, <path>, <argv[0]>, <arguments>`;
+  with `F` alone, `argv[0]` is lost. The path is passed as the caller gave it, relative or
+  through a link. A Mach-O file copied to the guest's `/tmp` matches as well. Files under
+  `/mnt/mac` keep their execute bit (the mount has `nosuid,nodev`). From `execve` to the
+  interpreter: 127 µs for a guest ELF program, 251 µs for a Mach-O file under `/mnt/mac`,
+  137 µs for one in `/tmp` (medians of five batches of 200).
+- **Callers.** On a Unix socket, `SO_PEERCRED` reported user ID 1000 for a process in a user
+  namespace that the default user made (`unshare --user --map-root-user`, root inside), and 0
+  for a container-like process of root in the initial user namespace. Comparing every
+  namespace of `/proc/<pid>/ns` (`user`, `mnt`, `pid`, `net`, `cgroup`, `uts`, `ipc`) with the
+  agent's separated every case; `SO_PEERPIDFD` returned a pidfd in every case. The image has no
+  Docker, podman, lxc, or systemd-nspawn; containers were made with `unshare` only.
+- **The daemon's environment.** A LaunchAgent has `HOME`, `USER`, `LOGNAME`, `SHELL`,
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `TMPDIR`, `__CF_USER_TEXT_ENCODING`, `SSH_AUTH_SOCK`,
+  `XPC_FLAGS`, `XPC_SERVICE_NAME`, `OSLogRateLimit`, and no `LANG` or `LC_*`. Without `LANG`,
+  `/usr/bin/pbcopy` stores valid UTF-8 as Mac OS Roman, so `echo ğ | mac pbcopy` would corrupt
+  the clipboard; other locale-dependent programs see the C locale.
+- **Spawning.** `posix_spawn` of `/usr/bin/true` to its exit took a median of 2 ms, at most
+  3 ms, in 20 runs. A missing program gave `ENOENT`, a file without an execute bit `EACCES`. A
+  pseudo-terminal on the Mac gave the program `isatty` and its window size, before and after a
+  resize.
+- **Signals.** The daemon ignores SIGTERM, SIGINT, and SIGHUP (`SignalMonitor`). A program
+  spawned with `POSIX_SPAWN_SETSIGDEF` but no signal set inherited those ignored dispositions,
+  and SIGTERM did not end it.
+- **Lifetime.** Mac programs that the daemon started, in its process group or in a session of
+  their own, outlived `maw --terminate` and the daemon's exit, reparented to launchd.
+- **Bytes.** A connection that the agent dials, given to a Mac program, is a socket to it
+  (`isatty` false). 1 GiB from the guest to a Mac `/bin/cat` through the agent's relay, with the
+  Mac side half-closed and the guest closing at once after its last write, lost its last
+  212,992 to 237,568 bytes in 5 of 5 runs; waiting 1 s, waiting for the Mac's byte count
+  (510.8 MB/s), or dialing directly (590.7 and 656.1 MB/s) delivered everything. 1 GiB from a
+  Mac `/bin/cat` to the guest arrived intact, as the program's standard output directly
+  (313.7 MB/s) and through a copy in the daemon (319.1 MB/s). `maw -e cat` carried 1 GiB at a
+  median of 226.4 MB/s. The cause of the loss was verified on the branch `fix/forwarding-close`
+  ([0023](0023-localhost-forwarding.md), "Correction of 2026-11-28"): Virtualization.framework
+  drops a guest's half-close once data waits for the host, and discards data when the guest
+  closes after the host has half-closed.
+- **Dial-back setup** through the forwarding path, under load (battery, one-minute load average
+  11.53): one connection, a median of 5 ms (slowest 22 ms); four at once, a median of 10 ms
+  (slowest 20 ms).
+- **Privacy questions.** When a Mac program that the daemon started (`/bin/cat ~/Documents`)
+  read a protected folder, macOS named the daemon: the responsible process was `dev.maw.mawd`,
+  and `cat` only the accessing process. With a new ad-hoc signed build, macOS asked again
+  ("“mawd” would like to access files in your Documents folder."); with the build that the
+  owner's answer belonged to, it applied the answer to the Mac program without a question. The
+  open question blocked the program for more than 13 minutes, and stayed after the program and
+  the daemon had gone.
+
+Part 1's results for the clipboard, `open`, the screen lock, and the guest's tools for `open`
+belong to pull request B and are recorded in decision record 0026.
+
+## Decision
+
+1. **The guest side is the agent's binary.** It is recognized by the last component of
+   `argv[0]`, as `mawpath` is ([0022](0022-working-directory-and-logind.md)): `mac`, linked as
+   `/usr/local/bin/mac` → `/run/maw/maw-agent` by the agent at its start in the way that it
+   links `mawpath`, and `mac-exec`, the link `/run/maw/mac-exec` → `maw-agent` that the
+   initramfs makes, as the `binfmt_misc` interpreter. It runs as the calling user and holds no
+   privilege. No new guest executable is shipped. It is called the client below.
+
+2. **The request's path.**
+
+   ```
+   client ──Unix socket /run/maw/interop.sock──▶ maw-agent ──interop channel──▶ mawd
+      ▲                                               │                           │
+      │  SCM_RIGHTS: one connection per stream        │ dials vsock 19802         │ InteropPolicy,
+      └───────────────────────────────────────────────┘  with the daemon's nonces │ MacProgramHost
+   ```
+
+   - The client connects to the agent's Unix socket `/run/maw/interop.sock` (mode 0666,
+     owned by root, under `/run/maw`). The agent checks the caller (decision 3) as soon as it
+     accepts the connection, before it reads a byte, and refuses at once with a code.
+   - The agent passes the request on the **interop channel**: a connection that the agent
+     dialed, which the daemon opens through the dial-back of
+     [0017](0017-dial-back-for-sessions.md) with the request `interop`, as the forwarding and
+     DNS channels are opened ([0023](0023-localhost-forwarding.md),
+     [0024](0024-dns-through-the-mac.md)). It carries only control messages, does not take one
+     of the agent's 64 session slots, and is opened again 1 second after it ends while the
+     machine runs.
+   - The daemon decides (decision 6), registers one nonce per stream with a third
+     `DialBackGate`, on vsock port **19802** (`AgentProtocol.interopStreamPort`, `0x4D5A`),
+     with budgets of its own, and answers with the nonces.
+   - The agent dials 19802 once per stream from a source port below 1024, sends the nonce
+     frame first, and passes each connection to the client with `SCM_RIGHTS`.
+   - The client relays its own standard input, output, and error; the daemon relays each
+     stream to a pipe or a pseudo-terminal of the Mac program's. The daemon starts the program
+     once every stream has arrived, and reports its start and its end on the channel.
+
+   Every connection that carries a Mac program's bytes is one that the agent dialed; the
+   daemon opens none (0017). The agent copies no byte: the client, which runs as the calling
+   user, does, so that the work is the caller's and the agent stays small. One connection per
+   stream, rather than one per program, lets each stream's transport block only that stream: a
+   Mac program whose standard output the guest does not read blocks only itself, and standard
+   error, signals, and other programs go on. Carrying all three on one connection would need a
+   window per stream, as [0016](0016-input-window.md) built for input.
+
+3. **The bytes are framed byte streams** (docs/protocol.md, "Framed byte streams"; 0023,
+   "Correction of 2026-11-28"). After the nonce frame, each direction of a stream's connection
+   carries `streamData` frames and one `streamEnd` frame; the connection's own half-close is
+   never used; the daemon closes the connection once both ends have passed, and the guest
+   waits for that close for as long as its send queue shrinks. A direction that a stream does
+   not use, such as the Mac-to-guest direction of standard input, carries its `streamEnd` at
+   once. A connection that ends before its `streamEnd` is a failure that the receiver reports,
+   never a complete end. The daemon copies both directions, between the stream and a pipe or a
+   pseudo-terminal that it owns, rather than giving the Mac program the connection: the guest's
+   input needs the copy for its in-band end, the copy cost nothing measurable for output
+   (319.1 against 313.7 MB/s), one mechanism serves both directions, and the Mac program sees
+   pipes, as a Linux program in a pipeline does, rather than a socket. `ByteRelay` gains a plain
+   side for pipes and for descriptors that the client inherited: the end of a direction closes
+   the pipe's end instead of `shutdown(2)`, and the client never sets `O_NONBLOCK` on an
+   inherited descriptor, which the shell shares.
+
+4. **Terminal mode and pipe mode.**
+   - **Terminal mode** when the guest's standard input and standard output are both
+     terminals: the Mac program gets one pseudo-terminal on the Mac as its standard input and
+     output, and as its standard error when the guest's standard error is a terminal too,
+     otherwise a stream of its own. The client puts its terminal into raw mode, restores it at
+     its exit and before it stops, sends the window size at the start and on SIGWINCH, and sends
+     `TERM`. Ctrl-C, Ctrl-Z, and Ctrl-\ are bytes that the Mac's terminal turns into signals for
+     its foreground process group, as in ssh and `maw`. Interactive programs such as
+     `/usr/bin/top` and `/usr/bin/vim` work.
+   - **Pipe mode** otherwise: each standard stream is a stream of its own, except that standard
+     output and standard error share one when they are the same open file (the same device and
+     inode), so that `2>&1` keeps their order. The guest's terminal is left as it is, so Ctrl-C
+     there still reaches every process of a Linux pipeline; the client forwards the signals that
+     it receives.
+   - This is ssh's rule for interactive sessions. **The cost:** a Mac program sees a terminal
+     only in terminal mode, so `echo x | mac ls` lists one name per line, as `ls | cat` does,
+     although the guest's standard output is a terminal.
+
+5. **The `binfmt_misc` entries.** The initramfs runs `maw-agent binfmt-entries
+   /sysroot/run/binfmt.d` before `switch_root`, which writes `maw-macos.conf`:
+
+   ```
+   :maw-macho-arm64:M::\xcf\xfa\xed\xfe\x0c\x00\x00\x01::/run/maw/mac-exec:PF
+   :maw-macho-universal:M::\xca\xfe\xba\xbe\x00\x00\x00\x00:\xff\xff\xff\xff\xff\xff\xff\xe0:/run/maw/mac-exec:PF
+   ```
+
+   The distribution's systemd-binfmt registers them at boot and again at every start, so a
+   restart keeps them; `systemctl stop systemd-binfmt` removes them until the next start, and
+   `mac` does not depend on them. maw never writes to `register` or `status`, never writes `-1`
+   to an entry, and never sets `C`, so the interpreter runs with the caller's credentials. `P`
+   keeps the caller's `argv[0]`, and `F` opens the interpreter at registration, so that the
+   entries match in other mount namespaces too, whose callers the agent then refuses. The
+   client resolves the path that it receives with `realpath`; a file outside `/mnt/mac`, or
+   while the share is not mounted, is refused with a message, because it has no Mac path. Thin
+   x86_64 Mach-O files and 64-bit fat headers (`0xcafebabf`) are not recognized; `mac` runs
+   them by their Mac path.
+
+   **For phase 10.** Rosetta's entry for x86_64 ELF executables is registered in the same
+   place: an entry of its own in the list that `maw-agent binfmt-entries` writes
+   (`BinfmtEntry` in `MawCore`), in a file of its own under `/run/binfmt.d`, written at the
+   same point of `Guest/initramfs/init`, with its own name and flags (Apple's uses `C`, `P`,
+   and `F`). ELF and Mach-O magics cannot overlap; a unit test checks that no maw entry matches
+   an ELF header.
+
+6. **The policy.** `InteropPolicy` (`MawDaemonKit`), a pure type, decides each request from
+   the distribution's switch, the caller's class that the agent reports (root or the default
+   user), the machine's state, and the limits below. The agent refuses early what only it can
+   see, the caller's user ID and namespaces; the daemon decides everything else, and checks the
+   reported class again.
+
+7. **The caller.** The agent admits user ID 0 and the default user's ID (`[user] default` in
+   `/etc/maw.conf`, as sessions use it), and only if every namespace of the caller is the
+   agent's: `user`, `mnt`, `pid`, `net`, `cgroup`, `uts`, `ipc`, and `time`. It reads them for
+   the process ID from `SO_PEERCRED`, then checks through the pidfd from `SO_PEERPIDFD` that
+   the process still lives, so that a process ID reused in between cannot pass. An admitted
+   client has 2 seconds to send its request, and the socket admits at most 64 clients at once,
+   so that no process can hold its places.
+
+8. **Starting a Mac program.** `MacProgramHost` (`MawDaemonKit`), an actor, one per
+   distribution's machine, created once the agent answers `info` and ended before the machine
+   stops, however it stops. The initramfs machine and the provisioning machine of an
+   installation, an export, or an import never get the interop channel or a host, as they never
+   get the share.
+   - **Pipe mode:** `posix_spawn` with `POSIX_SPAWN_SETSIGDEF` and a full signal set
+     (`sigfillset`), `POSIX_SPAWN_SETSIGMASK` with an empty mask, `POSIX_SPAWN_SETPGROUP` with
+     0, `POSIX_SPAWN_CLOEXEC_DEFAULT`, and `posix_spawn_file_actions_addchdir_np`.
+   - **Terminal mode:** `posix_spawn` cannot give a program a controlling terminal on macOS: it
+     runs its file actions before `POSIX_SPAWN_SETSID` and cannot call `TIOCSCTTY` (measured in
+     phase 11b, docs/security.md). The daemon therefore uses `maw_spawn` (`CMawSystem`), whose
+     child resets every signal disposition and clears the mask, starts a session, makes the
+     pseudo-terminal its controlling terminal, and marks every descriptor above 2 close-on-exec,
+     up to the soft `RLIMIT_NOFILE` capped at `kern.maxfilesperproc`.
+   - The spawn call runs on a thread of its own: macOS can hold it while a privacy question is
+     open, and then only that program waits.
+   - `ENOENT` gives 127 in the guest, and `EACCES` and every other spawn error 126, with the
+     Mac's reason.
+   - A name without `/` is searched for in the fixed `PATH` by the daemon, as `execvp` does.
+     The arguments, `argv[0]` included, are passed unchanged as a vector; no shell interprets
+     them unless the program is a shell.
+
+9. **The environment** (`MacEnvironment`, `MawCore`): `HOME`, `USER`, `LOGNAME`, `SHELL`, and
+   `TMPDIR` from the daemon; `LANG` from the daemon, or `en_US.UTF-8` when it has none; the
+   fixed `PATH`; `TERM` from the guest in terminal mode only; then the variables that the
+   guest's `MAWENV` names (colon-separated names, as in `WSLENV`), with their guest values. A
+   name of the fixed set or `TERM` in `MAWENV` is ignored, with a line on standard error; a name
+   with a `WSLENV` flag (`/p`, `/l`, `/u`, `/w`) is refused, because paths are never translated.
+   Nothing else of the daemon's environment passes.
+
+10. **The working directory** (`SharedPathTranslation`, `MawCore`, shared with `mawpath`): the
+    client sends its `getcwd()`; a path under `/mnt/mac` becomes the same path under the
+    daemon's own home directory, and any other path the home directory, with a notice on
+    standard error. `.`, `..`, empty components, and NUL are refused; names are passed as
+    their bytes, without Unicode normalization.
+
+11. **Signals and the exit status.** In pipe mode, the client forwards HUP, INT, QUIT, TERM,
+    USR1, USR2, and ALRM by name; TSTP is forwarded and the client then stops itself, and CONT
+    is forwarded when it continues. WINCH becomes a window size. The client ignores SIGPIPE: a
+    write that fails ends that stream, and the Mac program then receives EPIPE or SIGPIPE on its
+    pipe. The daemon signals the program's process group in pipe mode and the terminal's
+    foreground process group in terminal mode. The exit status is the Mac program's code, or
+    128 plus the Linux number of the signal that ended it, which the daemon sends by name.
+
+12. **The end of a Mac program.**
+    - **Its exit.** The daemon keeps the leader unreaped once it exits (`waitid` with
+      `WNOWAIT`), so that its process ID, and the process group's, cannot be reused. It waits
+      for the program's output to end, or 250 ms after the exit if a descendant keeps it open,
+      as the agent does for exec sessions; ends the streams; reports the exit; sends SIGHUP to
+      what remains of the process group and SIGKILL 2 seconds later; and then reaps the
+      leader. **This also ends the Mac program's background children** that stayed in its
+      process group, such as those of `mac sh -c 'sleep 100 &'`, unlike on Linux, where they
+      would go on.
+    - **The guest process's end**, when the client ends or its connection to the agent
+      closes: the agent sends `macEnd`, and the daemon sends SIGHUP to the process group, and
+      in terminal mode to the terminal's foreground process group, and SIGKILL 2 seconds
+      later.
+    - **The machine's stop**, however it stops, the agent's restart, and the end of the
+      channel: the same, for every Mac program of that machine. The stop does not wait for the
+      2 seconds.
+    - **The switch turned off:** the same, for every Mac program of that distribution.
+    - **The daemon's exit, clean or a crash.** Before the first Mac program of its run, the
+      daemon starts a guard, `mawd guard-mac-programs`, the same signed binary, in a session of
+      its own, with a pipe as its standard input and `/dev/null` as its standard output and
+      error, and no other descriptor of the daemon's. The daemon writes to the pipe the process
+      ID, the process group, and the start time of each Mac program as it starts and ends. When
+      the pipe reaches its end, because the daemon exited in any way, the guard checks each
+      recorded process's start time with `proc_pidinfo`, sends SIGHUP to its process group, and
+      SIGKILL 2 seconds later, then exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends
+      while the daemon runs, the daemon starts it again and sends the list again.
+    - A Mac descendant that starts a session or a process group of its own escapes all of
+      this, as one does on Linux with `setsid`.
+
+13. **The switch.** `maw --manage <Distro> --set-interop <true|false>`, after WSL's `wsl
+    --manage <Distro> --set-sparse`, stores `interop` in `distro.json` (absent means on,
+    decision 1; the schema version stays 2). It works on a stopped distribution without
+    starting its machine. A change applies at once to new requests, ends every running Mac
+    program of that distribution, and needs no restart. `maw --list --verbose` shows an
+    `INTEROP` column.
+
+    An import starts the new distribution itself, right after registering it, so a switch
+    afterwards would come after the archive's programs had run with interop on. `maw --import
+    <name> <archive> --set-interop false` therefore has the daemon write `interop: false` into
+    `distro.json` at the registration, and the import's first start already runs without
+    interop. Without the option, interop is on (decision 1).
+
+14. **Logging.** At the end of each Mac program, `mawd.log` records one line, such as
+    `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`: the last component of
+    the executable's path with control and format characters replaced, the guest user ID, the
+    Mac process ID, the duration, and the exit code or the signal's name. A refusal records its
+    code and the guest user ID. At most 20 lines per distribution per 10 seconds; beyond them,
+    the count. Arguments, the environment, the working directory, the executable's full path,
+    and the streams' bytes are never logged.
+
+15. **The protocol and the interface.** The guest protocol becomes version 11: the request
+    `interop`, the messages on its channel, and port 19802 ([docs/protocol.md](../protocol.md),
+    "Interop"). The daemon interface becomes version 10: the request `setInterop`, its reply,
+    and the `interop` field of each distribution in `listDistributions`
+    ([docs/daemon.md](../daemon.md)). `mawd serve --without-interop`, a hidden option for the
+    measurements, opens no interop channel; `mawd install` neither accepts nor writes it.
+
+## Limits
+
+| Limit | Value | Beyond it |
+|---|---|---|
+| Mac programs running per distribution | 64 | Refused: 126 |
+| Starts per distribution, in the daemon | 100 per second, bursts of 200 | Refused: 126 |
+| Starts waiting for their streams | the 19802 gate's 64 nonces, 1 to 3 per start | Refused: 126 (`busy`) |
+| Clients of the agent's socket | 64 at once, beside the 64 session slots; 2 s for the request | Refused, or closed |
+| The argument vector | 4,096 arguments and 256 KiB in all, valid UTF-8 | Refused: 126; nothing is cut |
+| `MAWENV` | 64 names of `[A-Za-z_][A-Za-z0-9_]*`, 64 KiB of values | Refused: 126 |
+| `TERM` | 64 bytes of `[A-Za-z0-9._+-]` | Refused: 126 |
+| A window size | 1 to 65,535 rows and columns | A protocol violation closes the channel |
+| A control message | the frame limit, 1 MiB | The client refuses before sending: 126 |
+| Bytes held per stream | 128 KiB per direction in the daemon and in the client | The reading side waits |
+| Signals | the protocol's names; one of each name pending per program | Another name: a protocol violation |
+| Lines in `mawd.log` | 20 per distribution per 10 seconds | Counted, and the count logged |
+
+## The security model
+
+1. **The boundary is the Mac, not the distribution.** With interop on, every process that may
+   ask (decision 7) runs any program that the owner can run (decision 4), as the owner, at
+   once. A distribution was already as trusted as a program that the owner runs on the Mac
+   ([0021](0021-mac-share.md): `/mnt/mac`, `~/Library/LaunchAgents`); interop removes the
+   delay, not a barrier. The only control that holds against guest root is the switch on the
+   Mac.
+2. **Who may ask.** Only the agent sees the caller. A user namespace made by the default user
+   reports user ID 1000, and a rootful container 0 (Part 1); both are refused by the namespace
+   comparison. Systemd services with private namespaces (`PrivateTmp=`, `ProtectSystem=`) and
+   snap applications are refused as well. A default user's process that hands its connection to
+   another process lends it the right to ask, which that user already has. Containers were made
+   with `unshare` only; Docker was not available.
+3. **The daemon decides.** Guest root can replace the agent and let any guest process, or a
+   container, ask; it cannot pass the switch or the limits.
+4. **What a request cannot do.** Choose the Mac user; raise a privilege (maw adds no `sudo`, no
+   authorization prompt, and no set-user-ID path, and never sets `C`); give the Mac program a
+   descriptor of the daemon's; choose an address on which the daemon listens; change the
+   daemon's state or settings; start a machine (the channel exists only while the machine
+   runs); or reach a shell that it did not name.
+5. **The Mac program's identity.** The owner, decision 9's environment, and decision 10's
+   working directory. macOS counts the program as `mawd`'s: it uses the privacy permissions
+   that the owner gave `mawd` (Files and Folders and any other), and a question that it causes
+   names `mawd`, which the owner may take for maw itself. An open question blocks the program,
+   and the guest process, until it is answered.
+6. **Paths.** Only the working directory and `mac-exec`'s path are used as Mac paths, and both
+   are computed from the daemon's own home directory from a path under `/mnt/mac`. No Mac path
+   that the guest supplies is used.
+7. **Executables that the guest writes** under `/mnt/mac` carry no quarantine attribute and run
+   without a Gatekeeper check, through the entries or `mac`. The guest could already make the
+   owner run them through `~/Library/LaunchAgents`.
+8. **A locked, switched-out, or sleeping Mac.** Commands run while the owner's session is
+   locked or switched out (decision 10). Sleep was not measured. A request made just before the
+   Mac sleeps is expected to wait until it wakes, and a running Mac program to go on afterwards
+   (phase 12, [docs/known-limitations.md](../known-limitations.md)).
+9. **The end.** No Mac program outlives the guest process that started it, its machine, or the
+   daemon, except a descendant that leaves its process group.
+10. **The tests' Mac programs.** The integration tests start only the programs that Part 1
+    named, `/usr/bin/true`, `/bin/echo`, `/bin/cat`, `/usr/bin/env`, `/bin/pwd`, `/bin/sleep`,
+    and `/usr/bin/sw_vers`, copies of them in the run's own directory, and, added with the
+    owner's approval for pull request A, `/bin/stty size`, which only reads the terminal's
+    window size. They never read a protected folder and never cause a privacy question.
+
+## Consequences
+
+- A distribution's processes can run Mac programs as the owner from its first boot, an
+  imported archive's included, unless it is imported with `--set-interop false`
+  ([docs/security.md](../security.md)).
+- `mac`, the entries, and the agent's socket exist only while the machine runs; the link
+  `/usr/local/bin/mac` stays on the disk and dangles while the distribution does not run, as
+  `mawpath` does.
+- A Mac program sees a terminal only in terminal mode (decision 4).
+- A Mac program's background children in its process group end when it does (decision 12).
+- An unsigned arm64 Mach-O file, which macOS kills at its start, ends with status 137 (128 plus
+  SIGKILL's Linux number).
+- Every rebuild of `mawd` with ad-hoc signing makes macOS ask again for the folders that a Mac
+  program reads, as for `/mnt/mac` ([0021](0021-mac-share.md)).
+- The behavior relied on was measured on macOS 27.0.1 on one M1 Pro; macOS 14 to 26 are
+  untested.
