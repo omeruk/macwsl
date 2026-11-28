@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 /// Mac programs from Linux (docs/decisions/0025-mac-commands.md) on the test distribution. The
-/// Mac programs are only `/usr/bin/true`, `/bin/echo`, `/bin/cat`, `/usr/bin/env`, `/bin/pwd`,
+/// Mac programs are only `/usr/bin/true`, `/usr/bin/false`, `/bin/echo`, `/bin/cat`, `/usr/bin/env`, `/bin/pwd`,
 /// `/bin/sleep`, `/usr/bin/sw_vers`, copies of them in the run's own directory under
 /// `~/Library/Caches/maw`, and `/bin/stty size`, which only reads the terminal (decision record
 /// 0025, "The security model", item 10). None reads a protected folder.
@@ -49,12 +49,12 @@ struct InteropIntegrationTests {
         let result = try await maw.guestShell(
             """
             mac /usr/bin/true; echo "true=$?"
-            mac /bin/cat /nonexistent/maw-test 2>/dev/null; echo "missing=$?"
+            mac /usr/bin/false; echo "false=$?"
             mac /bin/echo 'a  b' "'q'" '$HOME' '"x"'
             mac sw_vers -productVersion > /dev/null; echo "named=$?"
             """)
         #expect(
-            result.lines.prefix(4) == ["true=0", "missing=1", "a  b 'q' $HOME \"x\"", "named=0"],
+            result.lines.prefix(4) == ["true=0", "false=1", "a  b 'q' $HOME \"x\"", "named=0"],
             "\(text(result))")
     }
 

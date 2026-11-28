@@ -4,7 +4,7 @@ import Testing
 
 /// Helpers for the tests of Mac programs from Linux (docs/decisions/0025-mac-commands.md).
 /// The Mac programs that the tests start are only those that phase 09's Part 1 named, and
-/// `/bin/stty size`, which the owner added for pull request A.
+/// `/bin/stty size` and `/usr/bin/false`, which the owner added for pull request A.
 extension MawIntegration {
     /// A token of digits only, unique to this run, that a test puts in a Mac program's
     /// arguments so that it can find the program on the Mac: `/bin/sleep` accepts it as

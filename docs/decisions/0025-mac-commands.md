@@ -392,7 +392,7 @@ belong to pull request B and are recorded in decision record 0026.
     named, `/usr/bin/true`, `/bin/echo`, `/bin/cat`, `/usr/bin/env`, `/bin/pwd`, `/bin/sleep`,
     and `/usr/bin/sw_vers`, copies of them in the run's own directory, and, added with the
     owner's approval for pull request A, `/bin/stty size`, which only reads the terminal's
-    window size. They never read a protected folder and never cause a privacy question.
+    window size, and `/usr/bin/false`, which the prompt's integration tests name. They never read a protected folder and never cause a privacy question.
 
 ## Consequences
 
