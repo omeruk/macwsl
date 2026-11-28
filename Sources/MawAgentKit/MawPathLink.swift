@@ -31,7 +31,7 @@ public enum MawPathLink {
     }
 
     /// Makes the link under `root`, `/` in a distribution.
-    public static func install(root: String = "/") -> Outcome {
+    public static func install(root: String = "/", name: String = MawPathCommand.name) -> Outcome {
         var rootDescriptor: Int32 = -1
         let error = maw_openat(AT_FDCWD, root, O_RDONLY | O_DIRECTORY | O_CLOEXEC, &rootDescriptor)
         guard error == 0 else {
@@ -65,7 +65,6 @@ public enum MawPathLink {
             current = OwnedDescriptor(next)
         }
 
-        let name = MawPathCommand.name
         let linkPath = "\(directory)/\(name)"
         var status = stat()
         if fstatat(current.rawValue, name, &status, AT_SYMLINK_NOFOLLOW) == 0 {
@@ -86,9 +85,11 @@ public enum MawPathLink {
     }
 
     /// The console line for `outcome`, or `nil` when there is nothing to say.
-    public static func consoleLine(_ outcome: Outcome) -> String? {
+    public static func consoleLine(_ outcome: Outcome, name: String = MawPathCommand.name)
+        -> String?
+    {
         guard case .refused(let reason) = outcome else { return nil }
-        return "maw-agent: mawpath is not on PATH: "
+        return "maw-agent: \(name) is not on PATH: "
             + DisplayableText.make(reason, replacement: "?", byteLimit: 256)
     }
 

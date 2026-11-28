@@ -124,6 +124,11 @@ public enum MawPathCommand {
 
 /// What the agent's binary does, from its name and arguments.
 public enum AgentCommand: Equatable, Sendable {
+    /// The launcher's name, linked as `/usr/local/bin/mac`.
+    public static let macName = "mac"
+    /// The interpreter's name, linked as `/run/maw/mac-exec` (`BinfmtEntry.macInterpreter`).
+    public static let macInterpreterName = "mac-exec"
+
     case serve
     case selfTest
     case mountMacShare(root: String, tag: String)
@@ -134,6 +139,12 @@ public enum AgentCommand: Equatable, Sendable {
     case loginShell([String])
     /// The binary was started as `mawpath`, by a link of that name.
     case mawpath([String])
+    /// The binary was started as `mac` or as `mac-exec`, the `binfmt_misc` interpreter of
+    /// Mach-O files (`MacClient`).
+    case mac(MacClient.Mode)
+    /// `binfmt-entries <directory>`: writes maw's `binfmt_misc` entries there, from the
+    /// initramfs before systemd starts (`BinfmtEntry`).
+    case binfmtEntries(directory: String)
     case version
     case usage(status: Int32)
 
@@ -147,6 +158,14 @@ public enum AgentCommand: Equatable, Sendable {
             self = .mawpath(arguments)
             return
         }
+        if name == Self.macName {
+            self = .mac(.launcher)
+            return
+        }
+        if name == Self.macInterpreterName {
+            self = .mac(.binfmt)
+            return
+        }
         switch arguments.first {
         case nil: self = .serve
         case "--version": self = .version
@@ -158,6 +177,9 @@ public enum AgentCommand: Equatable, Sendable {
                 ? .mountMacShare(root: operands.first!, tag: operands.last!) : .usage(status: 64)
         case "network-dns":
             self = arguments.count == 1 ? .networkDNS : .usage(status: 64)
+        case "binfmt-entries":
+            self =
+                arguments.count == 2 ? .binfmtEntries(directory: arguments[1]) : .usage(status: 64)
         case LoginShellHelper.subcommand:
             self = .loginShell(Array(arguments.dropFirst()))
         default:

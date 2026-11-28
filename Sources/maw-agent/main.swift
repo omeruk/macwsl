@@ -93,6 +93,33 @@ case .mawpath(let arguments):
     writeAll(outcome.error, to: STDERR_FILENO)
     exit(outcome.status)
 
+case .mac(let mode):
+    #if os(Linux)
+        switch MacClient.plan(mode: mode, context: MacClient.current()) {
+        case .fail(let status, let message):
+            writeAll(message, to: status == 2 ? STDOUT_FILENO : STDERR_FILENO)
+            exit(status)
+        case .request(let start, let notices):
+            exit(MacClient.run(start, notices: notices))
+        }
+    #else
+        writeLine("mac: Mac programs run from a distribution only")
+        exit(126)
+    #endif
+
+case .binfmtEntries(let directory):
+    // From the initramfs, before systemd-binfmt reads the directory (decision record 0025).
+    mkdir(directory, 0o755)
+    let path = "\(directory)/\(BinfmtEntry.fileName)"
+    let descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o644)
+    guard descriptor >= 0 else {
+        writeLine("maw-agent: cannot write \(path): \(String(cString: strerror(errno)))")
+        exit(1)
+    }
+    writeAll(BinfmtEntry.fileContents, to: descriptor)
+    close(descriptor)
+    exit(0)
+
 case .loginShell(let operands):
     exit(LoginShellHelper.run(operands))
 
@@ -127,6 +154,14 @@ case .serve:
             String(decoding: executable[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
                 == MawPathLink.target,
             let line = MawPathLink.consoleLine(MawPathLink.install())
+        {
+            writeLine(line)
+        }
+        if length > 0,
+            String(decoding: executable[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                == MawPathLink.target,
+            let line = MawPathLink.consoleLine(
+                MawPathLink.install(name: AgentCommand.macName), name: AgentCommand.macName)
         {
             writeLine(line)
         }
@@ -174,6 +209,7 @@ case .networkDNS:
 case .usage(let status):
     writeLine(
         "usage: maw-agent [self-test | mount-mac-share <root> <tag> | network-dns"
+            + " | binfmt-entries <directory>"
             + " | login-shell <directory> fall-back|exact <shell> | --version]")
     exit(status)
 }

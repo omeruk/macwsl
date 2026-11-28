@@ -1,0 +1,352 @@
+import CMawSystem
+import Logging
+import MawCore
+import MawProtocol
+
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
+
+/// The agent's side of Mac programs (docs/decisions/0025-mac-commands.md, docs/protocol.md,
+/// "Interop"): it serves the guest's clients, `mac` and Mach-O files under `/mnt/mac`, on a
+/// Unix socket, checks each caller before it reads a byte, passes each request on the interop
+/// channel, dials one connection per stream to the host's `AgentProtocol.interopStreamPort`,
+/// and hands those connections to the client. It copies no byte of a program's streams.
+public final class InteropServer: @unchecked Sendable {
+    public struct Environment: Sendable {
+        public var callerCheck: InteropCallerCheck
+        /// Dials the host's `AgentProtocol.interopStreamPort`.
+        public var dialHost: @Sendable () throws(DialBackError) -> OwnedDescriptor
+        public var maximumClients: Int
+        public var requestTimeout: Duration
+        public var channelWait: Duration
+
+        public init(
+            callerCheck: InteropCallerCheck,
+            dialHost: @escaping @Sendable () throws(DialBackError) -> OwnedDescriptor = {
+                () throws(DialBackError) -> OwnedDescriptor in
+                try DialBackDialer(port: AgentProtocol.interopStreamPort).dial()
+            },
+            maximumClients: Int = AgentProtocol.maximumInteropClients,
+            requestTimeout: Duration = AgentProtocol.interopRequestTimeout,
+            channelWait: Duration = AgentProtocol.interopChannelWait
+        ) {
+            self.callerCheck = callerCheck
+            self.dialHost = dialHost
+            self.maximumClients = maximumClients
+            self.requestTimeout = requestTimeout
+            self.channelWait = channelWait
+        }
+    }
+
+    /// A client whose request has gone to the host.
+    private final class Client: @unchecked Sendable {
+        let connection: OwnedDescriptor
+        let writeLock = ConditionLock()
+        var started = false
+        var finished = false
+
+        init(connection: OwnedDescriptor) {
+            self.connection = connection
+        }
+
+        /// Sends `message` to the client, with `descriptors` if any. Errors are the client's
+        /// end, which its own thread sees.
+        func send(_ message: ControlMessage, descriptors: [Int32] = []) {
+            let bytes = Frame.control(message).encoded
+            writeLock.withLock {
+                if descriptors.isEmpty {
+                    try? writeAll(bytes, to: connection.rawValue)
+                } else {
+                    // The descriptors travel with the frame's first bytes; the rest follows.
+                    let sent = bytes.withUnsafeBytes { buffer in
+                        descriptors.withUnsafeBufferPointer { fds in
+                            maw_send_with_descriptors(
+                                connection.rawValue, buffer.baseAddress, buffer.count,
+                                fds.baseAddress, fds.count)
+                        }
+                    }
+                    if sent > 0, sent < bytes.count {
+                        try? writeAll(bytes[sent...], to: connection.rawValue)
+                    }
+                }
+            }
+        }
+    }
+
+    public let environment: Environment
+    private let logger: Logger
+    private let lock = ConditionLock()
+    private let channelWriteLock = ConditionLock()
+    private var channel: Int32 = -1
+    private var clients: [UInt32: Client] = [:]
+    private var nextID: UInt32 = 1
+    private var activeClients = 0
+
+    public init(environment: Environment, logger: Logger = Logger(label: "dev.maw.agent.interop")) {
+        self.environment = environment
+        self.logger = logger
+    }
+
+    /// The clients served now; for tests.
+    var clientCount: Int { lock.withLock { activeClients } }
+
+    /// Listens on the Unix socket at `path`, mode 0666, so that every guest user's client gets
+    /// a precise refusal.
+    public static func listen(at path: String = AgentProtocol.interopSocketPath)
+        throws(SystemError) -> OwnedDescriptor
+    {
+        var descriptor: Int32 = -1
+        let code = maw_unix_listen(path, 0o666, 64, &descriptor)
+        guard code == 0 else { throw SystemError("listen on \(path)", code: code) }
+        return OwnedDescriptor(descriptor)
+    }
+
+    /// Accepts clients until accepting fails for a reason other than a transient one.
+    public func acceptClients(on listener: OwnedDescriptor) {
+        while true {
+            let descriptor = accept(listener.rawValue, nil, nil)
+            if descriptor < 0 {
+                if errno == EINTR || errno == ECONNABORTED || errno == EMFILE || errno == ENFILE {
+                    if errno != EINTR { usleep(100_000) }
+                    continue
+                }
+                logger.warning("the interop socket failed: \(SystemError("accept"))")
+                return
+            }
+            _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+            let connection = OwnedDescriptor(descriptor)
+            let admitted = lock.withLock {
+                guard activeClients < environment.maximumClients else { return false }
+                activeClients += 1
+                return true
+            }
+            guard admitted else {
+                Client(connection: connection).send(.macRefused(id: 0, refusal: .busy, reason: nil))
+                connection.close()
+                continue
+            }
+            let started = startDetachedThread { [self] in
+                serve(connection)
+                lock.withLock { activeClients -= 1 }
+            }
+            if !started {
+                lock.withLock { activeClients -= 1 }
+                connection.close()
+            }
+        }
+    }
+
+    // MARK: A client
+
+    func serve(_ connection: OwnedDescriptor) {
+        defer { connection.close() }
+        let client = Client(connection: connection)
+        // Before a byte is read: who asks (decision record 0025, decision 7).
+        let (user, checked) = environment.callerCheck.check(connection.rawValue)
+        let caller: MacCaller
+        switch checked {
+        case .success(let value): caller = value
+        case .failure(let refusal):
+            client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
+            return
+        }
+        guard var start = readRequest(from: connection) else {
+            client.send(.macRefused(id: 0, refusal: .invalidRequest, reason: nil))
+            return
+        }
+        guard let id = register(client) else {
+            client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
+            return
+        }
+        defer { lock.withLock { clients[id] = nil } }
+        start.id = id
+        start.caller = caller
+        start.user = user
+        guard sendOnChannel(.macStart(start)) else {
+            client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
+            return
+        }
+        relayClientMessages(from: client, id: id)
+        let finished = client.writeLock.withLock { client.finished }
+        if !finished {
+            _ = sendOnChannel(.macEnd(id: id))
+        }
+    }
+
+    /// The client's request, within `requestTimeout`, or `nil`.
+    private func readRequest(from connection: OwnedDescriptor) -> MacStart? {
+        let deadline = ContinuousClock.now + environment.requestTimeout
+        var decoder = FrameDecoder()
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while ContinuousClock.now < deadline {
+            do {
+                if let frame = try decoder.nextFrame() {
+                    guard case .macStart(let start) = try frame.controlMessage() else { return nil }
+                    return start
+                }
+            } catch {
+                return nil
+            }
+            var request = pollfd(fd: connection.rawValue, events: Int16(POLLIN), revents: 0)
+            guard poll(&request, 1, pollTimeout(until: deadline)) > 0 else { continue }
+            let count = read(connection.rawValue, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return nil }
+            decoder.append(buffer[..<count])
+        }
+        return nil
+    }
+
+    /// Waits up to `channelWait` for the interop channel and gives the client its number.
+    private func register(_ client: Client) -> UInt32? {
+        let deadline = ContinuousClock.now + environment.channelWait
+        while true {
+            let id = lock.withLock { () -> UInt32? in
+                guard channel >= 0 else { return nil }
+                let id = nextID
+                nextID = nextID == UInt32.max ? 1 : nextID + 1
+                clients[id] = client
+                return id
+            }
+            if let id { return id }
+            guard ContinuousClock.now < deadline else { return nil }
+            usleep(10_000)
+        }
+    }
+
+    /// Passes the client's signals and window sizes on until the client ends.
+    private func relayClientMessages(from client: Client, id: UInt32) {
+        var decoder = FrameDecoder()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(client.connection.rawValue, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return }
+            decoder.append(buffer[..<count])
+            while let frame = try? decoder.nextFrame() {
+                switch try? frame.controlMessage() {
+                case .macSignal(_, let signal):
+                    _ = sendOnChannel(.macSignal(id: id, signal: signal))
+                case .macResize(_, let size):
+                    _ = sendOnChannel(.macResize(id: id, size: size))
+                default:
+                    return
+                }
+            }
+        }
+    }
+
+    private func sendOnChannel(_ message: ControlMessage) -> Bool {
+        let descriptor = lock.withLock { channel }
+        guard descriptor >= 0 else { return false }
+        return channelWriteLock.withLock {
+            (try? writeAll(Frame.control(message).encoded, to: descriptor)) != nil
+        }
+    }
+
+    // MARK: The channel
+
+    /// Serves the machine's interop channel until it ends. One channel at a time.
+    public func attach(_ connection: FrameConnection) throws(ConnectionError) {
+        let opened = lock.withLock {
+            guard channel < 0 else { return false }
+            channel = connection.rawDescriptor
+            return true
+        }
+        guard opened else {
+            connection.enqueue(
+                .control(.error(AgentError(.busy, "an interop channel is already open"))))
+            try connection.flush(until: .now + .seconds(2))
+            return
+        }
+        _ = maw_set_blocking(connection.rawDescriptor)
+        defer { channelEnded() }
+        while true {
+            var request = pollfd(fd: connection.rawDescriptor, events: Int16(POLLIN), revents: 0)
+            guard poll(&request, 1, -1) >= 0 || errno == EINTR else { return }
+            try connection.receive()
+            while let frame = try connection.nextFrame() {
+                let message: ControlMessage
+                do {
+                    message = try frame.controlMessage()
+                } catch {
+                    throw .frame(error)
+                }
+                try handle(message)
+            }
+            if connection.isAtEndOfInput { return }
+        }
+    }
+
+    private func handle(_ message: ControlMessage) throws(ConnectionError) {
+        switch message {
+        case .macAccepted(let id, let nonces):
+            guard let client = lock.withLock({ clients[id] }) else { return }
+            guard startDetachedThread({ [self] in dial(nonces, for: client, id: id) }) else {
+                client.send(.macRefused(id: 0, refusal: .busy, reason: nil))
+                _ = sendOnChannel(.macEnd(id: id))
+                return
+            }
+        case .macRefused(let id, let refusal, let reason):
+            guard let client = lock.withLock({ clients[id] }) else { return }
+            client.writeLock.withLock { client.finished = true }
+            client.send(.macRefused(id: 0, refusal: refusal, reason: reason))
+            _ = shutdown(client.connection.rawValue, Int32(SHUT_RDWR))
+        case .macStarted(let id):
+            guard let client = lock.withLock({ clients[id] }) else { return }
+            client.writeLock.withLock { client.started = true }
+            client.send(.macStarted(id: 0))
+        case .macExited(let id, let exit):
+            guard let client = lock.withLock({ clients[id] }) else { return }
+            client.writeLock.withLock { client.finished = true }
+            client.send(.macExited(id: 0, exit: exit))
+        default:
+            throw .unexpectedMessage("unexpected \(message.name) on the interop channel")
+        }
+    }
+
+    /// Dials one connection per nonce and hands them to the client.
+    private func dial(_ nonces: [DialBackNonce], for client: Client, id: UInt32) {
+        var connections: [OwnedDescriptor] = []
+        for nonce in nonces {
+            do {
+                let host = try environment.dialHost()
+                _ = maw_set_blocking(host.rawValue)
+                try writeAll(Frame.dialBackNonce(nonce).encoded, to: host.rawValue)
+                connections.append(host)
+            } catch {
+                logger.warning("cannot dial the host for a Mac program's stream: \(error)")
+                for connection in connections { connection.close() }
+                client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
+                _ = sendOnChannel(.macEnd(id: id))
+                return
+            }
+        }
+        client.send(
+            .macStreams(count: UInt8(connections.count)),
+            descriptors: connections.map(\.rawValue))
+        for connection in connections { connection.close() }
+    }
+
+    /// The channel ended: clients whose program had not started are refused, and the others
+    /// see their connection end, which they report as lost.
+    private func channelEnded() {
+        let ended = lock.withLock { () -> [Client] in
+            channel = -1
+            defer { clients = [:] }
+            return Array(clients.values)
+        }
+        for client in ended {
+            let started = client.writeLock.withLock { client.started || client.finished }
+            if !started {
+                client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
+            }
+            _ = shutdown(client.connection.rawValue, Int32(SHUT_RDWR))
+        }
+    }
+}

@@ -37,6 +37,9 @@ public struct AgentConfiguration: Sendable {
     /// The agent's DNS server, which the DNS channel serves, or `nil` where the agent answers
     /// no DNS, as in the initramfs machine and some tests: `dns` is then refused.
     public var dns: DNSServer?
+    /// The agent's side of Mac programs, which the interop channel serves, or `nil` where the
+    /// agent runs none, as in the initramfs machine and some tests: `interop` is then refused.
+    public var interop: InteropServer?
 
     public init(
         maximumConnections: Int = AgentProtocol.maximumConnections,
@@ -50,10 +53,12 @@ public struct AgentConfiguration: Sendable {
         processDirectory: String = "/proc",
         forwarding: ForwardingEnvironment? = nil,
         dns: DNSServer? = nil,
+        interop: InteropServer? = nil,
         powerOff: @escaping @Sendable () throws(SystemError) -> Void
     ) {
         self.forwarding = forwarding
         self.dns = dns
+        self.interop = interop
         self.maximumConnections = maximumConnections
         self.requestTimeout = requestTimeout
         self.system = system
@@ -78,6 +83,8 @@ public final class AgentServer: @unchecked Sendable {
     private var forwardingChannelOpen = false
     /// Whether a DNS channel is open. It does not count against `maximumConnections` either.
     private var dnsChannelOpen = false
+    /// Whether an interop channel is open; it does not count against `maximumConnections`.
+    private var interopChannelOpen = false
 
     public init(configuration: AgentConfiguration) {
         self.configuration = configuration
@@ -250,6 +257,14 @@ public final class AgentServer: @unchecked Sendable {
             }
             try serveDNS(on: connection)
             return nil
+        case .interop:
+            // On a dialed connection for the same reason as forwarding.
+            guard dialed else {
+                throw .unexpectedMessage(
+                    "interop is valid only on a connection that the agent dialed")
+            }
+            try serveInterop(on: connection)
+            return nil
         default:
             throw .unexpectedMessage(
                 "expected a request (exec, info, sample, shutdown, dialBack, forwarding, or "
@@ -326,6 +341,38 @@ public final class AgentServer: @unchecked Sendable {
         logger.info("the DNS channel is open")
         try server.attach(connection)
         logger.info("the DNS channel closed")
+    }
+
+    /// Serves the machine's one interop channel until it ends. While it is open, its
+    /// connection leaves its slot of `maximumConnections` to sessions.
+    private func serveInterop(on connection: FrameConnection) throws(ConnectionError) {
+        guard let server = configuration.interop else {
+            connection.enqueue(
+                .control(.error(AgentError(.busy, "this agent runs no Mac programs"))))
+            try connection.flush(until: .now + configuration.requestTimeout)
+            return
+        }
+        let opened = lock.withLock {
+            guard !interopChannelOpen else { return false }
+            interopChannelOpen = true
+            activeConnections -= 1
+            return true
+        }
+        guard opened else {
+            connection.enqueue(
+                .control(.error(AgentError(.busy, "an interop channel is already open"))))
+            try connection.flush(until: .now + configuration.requestTimeout)
+            return
+        }
+        defer {
+            lock.withLock {
+                interopChannelOpen = false
+                activeConnections += 1
+            }
+        }
+        logger.info("the interop channel is open")
+        try server.attach(connection)
+        logger.info("the interop channel closed")
     }
 
     private struct StartedSession {
