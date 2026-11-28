@@ -1,0 +1,248 @@
+import CMawSystem
+import Darwin
+import Foundation
+import MawCore
+import MawProtocol
+import MawVirtualization
+import Testing
+
+@testable import MawDaemonKit
+
+/// The daemon's side of Mac programs with a real `DialBackGate` and real Mac programs, those
+/// that phase 09's Part 1 named; the test plays the guest agent and the client.
+@Suite(.serialized, .timeLimit(.minutes(2))) struct MacProgramHostTests {
+    static let patience = Duration.seconds(20)
+
+    /// The agent's side of the interop channel.
+    final class FakeAgent: @unchecked Sendable {
+        let gate = DialBackGate { _ in }
+        let lock = ConditionLock()
+        var channel: FrameConnection?
+
+        var openChannel: @Sendable () async throws(MawError) -> OwnedDescriptor {
+            { () throws(MawError) -> OwnedDescriptor in
+                var fds: [Int32] = [-1, -1]
+                guard maw_socketpair(&fds) == 0 else {
+                    throw .guestAgentUnavailable(reason: "socketpair")
+                }
+                let agentSide = OwnedDescriptor(fds[1])
+                _ = startDetachedThread { self.accept(agentSide) }
+                return OwnedDescriptor(fds[0])
+            }
+        }
+
+        private func accept(_ descriptor: OwnedDescriptor) {
+            guard let connection = try? FrameConnection(descriptor),
+                (try? connection.exchangeVersions(until: .now + MacProgramHostTests.patience))
+                    != nil,
+                (try? connection.receiveControl(
+                    until: .now + MacProgramHostTests.patience, expecting: "")) == .interop
+            else { return }
+            lock.withLock { channel = connection }
+        }
+
+        func waitForChannel() -> FrameConnection? {
+            let deadline = ContinuousClock.now + MacProgramHostTests.patience
+            while ContinuousClock.now < deadline {
+                if let channel = lock.withLock({ channel }) { return channel }
+                usleep(5_000)
+            }
+            return nil
+        }
+
+        func send(_ message: ControlMessage) throws {
+            let channel = try #require(waitForChannel())
+            channel.enqueue(.control(message))
+            try channel.flush(until: .now + MacProgramHostTests.patience)
+        }
+
+        func next() throws -> ControlMessage {
+            let channel = try #require(waitForChannel())
+            return try channel.receiveControl(
+                until: .now + MacProgramHostTests.patience, expecting: "a message")
+        }
+
+        /// Dials one connection per nonce through the gate, as the agent does, and returns the
+        /// guest's ends, positioned after the nonce.
+        func dial(_ nonces: [DialBackNonce]) throws -> [OwnedDescriptor] {
+            try nonces.map { nonce in
+                var fds: [Int32] = [-1, -1]
+                try #require(maw_socketpair(&fds) == 0)
+                let host = OwnedDescriptor(fds[0])
+                let guest = OwnedDescriptor(fds[1])
+                try writeAll(Frame.dialBackNonce(nonce).encoded, to: guest.rawValue)
+                try #require(gate.admit(sourcePort: 1023) == nil)
+                _ = startDetachedThread { [gate] in _ = gate.authenticate(host) }
+                return guest
+            }
+        }
+    }
+
+    final class Switch: @unchecked Sendable {
+        let lock = ConditionLock()
+        var on = true
+        var isOn: Bool { lock.withLock { on } }
+    }
+
+    static func host(_ agent: FakeAgent, enabled: Switch = Switch()) -> MacProgramHost {
+        MacProgramHost(
+            machine: .distribution(try! DistroName("Test")),
+            environment: MacProgramHost.Environment(
+                openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
+                daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
+                programGuard: MacProgramGuardLink(launch: MacProgramGuardTests.inProcessGuard),
+                endGrace: .milliseconds(500)),
+            log: DaemonLog())
+    }
+
+    static func start(_ arguments: [String], id: UInt32 = 1) -> MacStart {
+        MacStart(
+            id: id, caller: .defaultUser, user: 1000, program: .named(arguments[0]),
+            arguments: arguments, workingDirectory: "/tmp")
+    }
+
+    /// The bytes of a framed stream until its end, and sends this side's end.
+    static func drain(_ descriptor: OwnedDescriptor) throws -> [UInt8] {
+        try writeAll(FramedStream.endFrame, to: descriptor.rawValue)
+        var decoder = FrameDecoder()
+        var bytes: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        let deadline = ContinuousClock.now + patience
+        while ContinuousClock.now < deadline {
+            while let frame = try decoder.nextFrame() {
+                if frame.type == .streamEnd { return bytes }
+                bytes += frame.payload
+            }
+            var request = pollfd(fd: descriptor.rawValue, events: Int16(POLLIN), revents: 0)
+            guard poll(&request, 1, 100) > 0 else { continue }
+            let count = read(descriptor.rawValue, &buffer, buffer.count)
+            try #require(count > 0, "the stream ended before its end")
+            decoder.append(buffer[..<count])
+        }
+        Issue.record("no end within \(patience)")
+        return bytes
+    }
+
+    @Test func runsAProgramAndReportsItsOutputAndExit() async throws {
+        let agent = FakeAgent()
+        let host = Self.host(agent)
+        await host.start()
+        defer { Task { await host.stop() } }
+        try agent.send(.macStart(Self.start(["/bin/echo", "a b", "$HOME"])))
+        guard case .macAccepted(1, let nonces) = try agent.next() else {
+            Issue.record("expected macAccepted")
+            return
+        }
+        #expect(nonces.count == 3)
+        let streams = try agent.dial(nonces)
+        #expect(try agent.next() == .macStarted(id: 1))
+        try writeAll(FramedStream.endFrame, to: streams[0].rawValue)
+        #expect(String(decoding: try Self.drain(streams[1]), as: UTF8.self) == "a b $HOME\n")
+        #expect(try Self.drain(streams[2]).isEmpty)
+        #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+    }
+
+    @Test func reportsAProgramThatDoesNotExist() async throws {
+        let agent = FakeAgent()
+        let host = Self.host(agent)
+        await host.start()
+        defer { Task { await host.stop() } }
+        try agent.send(.macStart(Self.start(["maw-no-such-program"])))
+        guard case .macAccepted(1, let nonces) = try agent.next() else {
+            Issue.record("expected macAccepted")
+            return
+        }
+        _ = try agent.dial(nonces)
+        guard case .macRefused(1, .notFound, _) = try agent.next() else {
+            Issue.record("expected notFound")
+            return
+        }
+    }
+
+    @Test func refusesWhileSwitchedOffAndEndsWhatRuns() async throws {
+        let agent = FakeAgent()
+        let enabled = Switch()
+        let host = Self.host(agent, enabled: enabled)
+        await host.start()
+        defer { Task { await host.stop() } }
+        try agent.send(.macStart(Self.start(["/bin/sleep", "30"])))
+        guard case .macAccepted(1, let nonces) = try agent.next() else {
+            Issue.record("expected macAccepted")
+            return
+        }
+        let streams = try agent.dial(nonces)
+        #expect(try agent.next() == .macStarted(id: 1))
+        enabled.lock.withLock { enabled.on = false }
+        await host.switchedOff()
+        try writeAll(FramedStream.endFrame, to: streams[0].rawValue)
+        _ = try Self.drain(streams[1])
+        _ = try Self.drain(streams[2])
+        #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+        try agent.send(.macStart(Self.start(["/usr/bin/true"], id: 2)))
+        #expect(try agent.next() == .macRefused(id: 2, refusal: .switchedOff, reason: nil))
+    }
+
+    @Test func endsTheProgramWhenTheGuestProcessEnds() async throws {
+        let agent = FakeAgent()
+        let host = Self.host(agent)
+        await host.start()
+        defer { Task { await host.stop() } }
+        let token = "30.\(UInt32.random(in: 100_000...999_999))"
+        try agent.send(.macStart(Self.start(["/bin/sleep", token])))
+        guard case .macAccepted(1, let nonces) = try agent.next() else {
+            Issue.record("expected macAccepted")
+            return
+        }
+        let streams = try agent.dial(nonces)
+        #expect(try agent.next() == .macStarted(id: 1))
+        try agent.send(.macEnd(id: 1))
+        for stream in streams { stream.close() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await host.programCount > 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await host.programCount == 0)
+    }
+
+    @Test func refusesAProgramWithoutACaller() async throws {
+        let agent = FakeAgent()
+        let host = Self.host(agent)
+        await host.start()
+        defer { Task { await host.stop() } }
+        var start = Self.start(["/usr/bin/true"])
+        start.caller = nil
+        try agent.send(.macStart(start))
+        #expect(try agent.next() == .macRefused(id: 1, refusal: .userNotAllowed, reason: nil))
+    }
+
+    @Test func refusesAMachOPathOutsideTheShare() async throws {
+        let agent = FakeAgent()
+        let host = Self.host(agent)
+        await host.start()
+        defer { Task { await host.stop() } }
+        var start = Self.start(["/tmp/tool"])
+        start.program = .shared("/tmp/tool")
+        try agent.send(.macStart(start))
+        #expect(try agent.next() == .macRefused(id: 1, refusal: .notShared, reason: nil))
+    }
+
+    /// Only a distribution's machine gets Mac programs: the initramfs machine none, and the
+    /// provisioning machines are not built by the handle's factory at all.
+    @Test func givesOnlyDistributionMachinesTheInteropChannel() throws {
+        let paths = MawPaths(
+            homeDirectory: FileManager.default.temporaryDirectory.appending(
+                path: "maw-interop-\(UUID())"))
+        let store = DistributionStore(paths: paths, daemonLabel: try DaemonLabel("test"))
+        let factory = VirtualMachineHandle.InteropFactory(
+            home: NSHomeDirectory(), daemonEnvironment: [:],
+            programGuard: MacProgramGuardLink(launch: { nil }))
+        #expect(
+            VirtualMachineHandle.interop(for: .initramfs, factory: factory, store: store) == nil)
+        #expect(
+            VirtualMachineHandle.interop(
+                for: .distribution(try DistroName("A")), factory: factory, store: store) != nil)
+        #expect(
+            VirtualMachineHandle.interop(
+                for: .distribution(try DistroName("A")), factory: nil, store: store) == nil)
+    }
+}
