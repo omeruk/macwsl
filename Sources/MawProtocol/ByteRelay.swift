@@ -119,6 +119,11 @@ public final class ByteRelay: @unchecked Sendable {
     /// included, is raised to it. Short enough for tests.
     public static let minimumCloseWaitLimit = Duration.milliseconds(100)
 
+    /// The limit in force for a configured `limit`: at least `minimumCloseWaitLimit`.
+    public static func closeWaitLimit(_ limit: Duration) -> Duration {
+        max(limit, minimumCloseWaitLimit)
+    }
+
     private let lock = ConditionLock()
     private let reader: OwnedDescriptor?
     private let writer: OwnedDescriptor?
@@ -139,6 +144,9 @@ public final class ByteRelay: @unchecked Sendable {
     /// the host's close starts only then, so that a write that the host holds back is never
     /// taken for a host that does not close.
     private var endWritten = false
+    /// Under `lock`: the bytes written to the stream's connection so far, the progress of the
+    /// guest's wait for its own end once the host has ended the connection.
+    private var bytesSentToStream = 0
     /// Set, under `lock`, before both descriptors are closed: `abort()` must not shut down a
     /// number that may already belong to another socket.
     private var closing = false
@@ -186,8 +194,8 @@ public final class ByteRelay: @unchecked Sendable {
             _ = maw_suppress_sigpipe(descriptor.rawValue)
         }
         var role = role
-        if case .guest(let limit) = role, limit < minimumCloseWaitLimit {
-            role = .guest(closeWaitLimit: minimumCloseWaitLimit)
+        if case .guest(let limit) = role {
+            role = .guest(closeWaitLimit: closeWaitLimit(limit))
         }
         let relay = ByteRelay(
             plain: plain, stream: stream, role: role,
@@ -221,6 +229,14 @@ public final class ByteRelay: @unchecked Sendable {
             aborted = true
             lock.broadcast()
             guard !closing else { return }
+            // After the host's own end, nothing may follow; one byte makes the guest read the
+            // abort as invalid stream bytes and so as a reset. Without it, a guest that already
+            // waits for the host's close would read the shutdown below as that close and report
+            // a complete end.
+            if role == .host, endWritten {
+                var byte: UInt8 = 0
+                _ = maw_send(stream.rawValue, &byte, 1)
+            }
             if plainKind == .socket, let reader {
                 _ = maw_set_reset_on_close(reader.rawValue)
                 _ = shutdown(reader.rawValue, Int32(SHUT_RD))
@@ -409,12 +425,51 @@ public final class ByteRelay: @unchecked Sendable {
     /// it fails, and the direction calls `abort()`; or another thread calls `abort()`, which
     /// the waiting write sees within one poll interval. A write to a connection whose peer
     /// has ended, as here, fails rather than waits. Internal for tests.
+    ///
+    /// The host has ended the connection by then, so a write that makes no progress for the
+    /// guest's close-wait limit never will: the relay then aborts, rather than wait without end
+    /// for a host that half-closed and stopped reading, which docs/protocol.md does not allow.
     func sendingDirectionWroteItsEnd() -> Bool {
-        lock.withLock {
-            while !endWritten && !aborted {
-                lock.wait()
+        let limit: Duration
+        if case .guest(let configured) = role {
+            limit = configured
+        } else {
+            limit = AgentProtocol.streamCloseWaitLimit
+        }
+        var wait = EndWriteWait(limit: limit, bytesSent: lock.withLock { bytesSentToStream })
+        while true {
+            let (written, isAborted, sent) = lock.withLock {
+                (endWritten, aborted, bytesSentToStream)
             }
-            return endWritten
+            if written { return true }
+            if isAborted { return false }
+            if wait.hasExpired(bytesSent: sent) {
+                abort()
+                return false
+            }
+            usleep(10_000)
+        }
+    }
+
+    /// How long the guest waits for its own end to be written once the host has ended the
+    /// connection: `limit` without a write's progress.
+    struct EndWriteWait {
+        let limit: Duration
+        private var lastProgress: ContinuousClock.Instant
+        private var lastBytesSent: Int
+
+        init(limit: Duration, bytesSent: Int, now: ContinuousClock.Instant = .now) {
+            self.limit = limit
+            lastBytesSent = bytesSent
+            lastProgress = now
+        }
+
+        mutating func hasExpired(bytesSent: Int, now: ContinuousClock.Instant = .now) -> Bool {
+            if bytesSent != lastBytesSent {
+                lastBytesSent = bytesSent
+                lastProgress = now
+            }
+            return now - lastProgress >= limit
         }
     }
     private var hasWrittenEnd: Bool { lock.withLock { endWritten } }
@@ -424,6 +479,7 @@ public final class ByteRelay: @unchecked Sendable {
         let limit: Duration
         private var lastProgress = ContinuousClock.now
         private var unsent = Int32.max
+        private var sawEndWritten = false
         /// Whether `SIOCOUTQ` could be read at least once.
         private(set) var sendQueueVisible = false
 
@@ -431,11 +487,18 @@ public final class ByteRelay: @unchecked Sendable {
 
         /// Waits up to one poll interval for the connection's end; returns whether the limit
         /// has passed without progress. Until the guest's own `streamEnd` frame is written in
-        /// full, its sending direction is still writing, and the limit does not run.
+        /// full, its sending direction is still writing, and the limit does not run. It runs
+        /// from the moment that the end is seen written, never earlier: a wait of up to one
+        /// poll interval may have begun while the end was still being written.
         mutating func waitForClose(of stream: OwnedDescriptor, endWritten: Bool) -> Bool {
             let now = ContinuousClock.now
             let queued = maw_unsent_bytes(stream.rawValue)
-            if !endWritten || (queued >= 0 && queued < unsent) {
+            var progressed = !endWritten || (queued >= 0 && queued < unsent)
+            if endWritten && !sawEndWritten {
+                sawEndWritten = true
+                progressed = true
+            }
+            if progressed {
                 lastProgress = now
             }
             if queued >= 0 {
@@ -474,6 +537,9 @@ public final class ByteRelay: @unchecked Sendable {
             let written = maw_send(destination.rawValue, pointer + offset, count - offset)
             if written > 0 {
                 offset += written
+                if destination === stream {
+                    lock.withLock { bytesSentToStream += written }
+                }
             } else if written < 0 && Self.mustWait(errno) {
                 // A peer that does not read would otherwise hold an aborted relay forever.
                 if isAborted { return false }
