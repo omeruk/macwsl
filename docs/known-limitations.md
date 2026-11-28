@@ -962,6 +962,16 @@ from `main`.
   - **Evidence:** [docs/daemon.md, "Known limitations"](daemon.md#known-limitations).
   - **Phase:** None yet.
 
+- **A Mach-O file run right after a cold boot fails with `Exec format error`.**
+  - **Seen:** Sessions do not wait for the boot. The distribution's systemd-binfmt registers
+    the `binfmt_misc` entries for Mach-O files from `/run/binfmt.d` about 200 ms after the agent
+    accepts the first session, so a Mach-O file under `/mnt/mac` executed in that moment, as
+    the first command of a stopped distribution, is not recognized. `mac` is not affected.
+  - **Evidence:** The first integration run of phase 09 A, 2026-11-29: the entries were
+    registered after 2 polls of 100 ms; a test that ran a Mach-O file in the first session
+    after the test daemon was killed failed with status 126.
+  - **Phase:** 12, with the boot's ordering: holding sessions until systemd-binfmt has run, or
+    the agent registering the entries itself before it is ready, both unmeasured.
 - **Mac programs from containers were refused only in `unshare`'s namespaces.**
   - **Seen:** The image has no Docker, podman, lxc, or systemd-nspawn; the namespace comparison
     that refuses containers was measured with `unshare` only.

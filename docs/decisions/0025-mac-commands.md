@@ -405,7 +405,9 @@ belong to pull request B and are recorded in decision record 0026.
 - A Mac program sees a terminal only in terminal mode (decision 4).
 - A Mac program's background children in its process group end when it does (decision 12).
 - An unsigned arm64 Mach-O file, which macOS kills at its start, ends with status 137 (128 plus
-  SIGKILL's Linux number).
+  SIGKILL's Linux number), and so does a copy of some of macOS's own programs, such as
+  `/bin/echo`, which macOS refuses to run from another place; a copy of `/usr/bin/true` runs
+  (first integration run, 2026-11-29).
 - Every rebuild of `mawd` with ad-hoc signing makes macOS ask again for the folders that a Mac
   program reads, as for `/mnt/mac` ([0021](0021-mac-share.md)).
 - The behavior relied on was measured on macOS 27.0.1 on one M1 Pro; macOS 14 to 26 are
