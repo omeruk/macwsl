@@ -171,7 +171,16 @@ belong to pull request B and are recorded in decision record 0026.
    pipes, as a Linux program in a pipeline does, rather than a socket. `ByteRelay` gains a plain
    side for pipes and for descriptors that the client inherited: the end of a direction closes
    the pipe's end instead of `shutdown(2)`, and the client never sets `O_NONBLOCK` on an
-   inherited descriptor, which the shell shares.
+   inherited descriptor, which the shell shares. **The client's reader of an inherited
+   descriptor waits in `poll(2)` on it and on a wake pipe**, which the client writes when the
+   Mac program has ended (`finishSending()`) and when the relay aborts. A terminal's input has
+   no end of its own, so that reader must be told to stop after every program. The first
+   version only set a flag and let the reader see it at its next 100 ms poll timeout, which the
+   guest delivered 10 to 20 ms late: a warm `mac /usr/bin/true` typed into a shell took about
+   120 ms in terminal mode, and in pipe mode with standard input the terminal, against 4.3 ms
+   with standard input from /dev/null, while the daemon logged 2 to 4 ms for each run. In the
+   same guest, `sleep 0.1` took a median of 109 ms and a 100 ms `poll(2)` about 30 ms more than
+   asked, while waits that an event ends were not late.
 
 4. **Terminal mode and pipe mode.**
    - **Terminal mode** when the guest's standard input and standard output are both

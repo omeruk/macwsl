@@ -117,6 +117,39 @@ import Testing
         #expect(host.wait() == .completed)
     }
 
+    /// `finishSending()` sends an inherited reader's end at once, while the reader has no input:
+    /// a terminal's input has no end of its own, and the client finishes it after every Mac
+    /// program. Waiting for the reader's poll interval instead cost up to 100 ms.
+    @Test func finishesInheritedInputAtOnceWithoutInput() throws {
+        let guestInput = try Self.pipePair()
+        let (guestStream, peer) = try Helpers.pair()
+        let guest = Helpers.Ending()
+        let relay = try #require(
+            ByteRelay.start(
+                .inherited(reader: OwnedDescriptor(dup(guestInput.read.rawValue)), writer: nil),
+                stream: guestStream, role: .guest(closeWaitLimit: .seconds(60)),
+                finished: guest.report))
+        // The reader is in its poll by now.
+        usleep(10_000)
+        let finished = ContinuousClock.now
+        relay.finishSending()
+        var received: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 64)
+        while received.count < FramedStream.endFrame.count {
+            var request = pollfd(fd: peer.rawValue, events: Int16(POLLIN), revents: 0)
+            try #require(poll(&request, 1, 5_000) > 0, "no end")
+            let count = read(peer.rawValue, &buffer, buffer.count)
+            try #require(count > 0)
+            received += buffer[..<count]
+        }
+        let elapsed = ContinuousClock.now - finished
+        #expect(received == FramedStream.endFrame)
+        #expect(elapsed < .milliseconds(50), "the end came after \(elapsed)")
+        relay.abort()
+        _ = guest.wait()
+        peer.close()
+    }
+
     @Test func stopsTakingInheritedInputOnceItAborts() throws {
         let guestInput = try Self.pipePair()
         let (guestStream, peer) = try Helpers.pair()

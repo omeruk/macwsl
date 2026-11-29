@@ -112,8 +112,8 @@ public final class ByteRelay: @unchecked Sendable {
     public static let defaultBufferSize = AgentProtocol.streamChunkSize
     /// The longest a direction waits in `poll(2)` before it reads or writes again.
     static let pollIntervalMilliseconds: Int32 = 1_000
-    /// The longest an inherited reader waits in `poll(2)` before it checks for an abort, so that
-    /// it stops taking the shell's input soon after the relay ends.
+    /// The longest an inherited reader waits in `poll(2)` before it checks again for an abort or
+    /// a finish, should its wake pipe be missing; with the pipe, both end the wait at once.
     static let inheritedPollIntervalMilliseconds: Int32 = 100
     /// The shortest `closeWaitLimit` the guest role uses; a shorter one, zero or less
     /// included, is raised to it. Short enough for tests.
@@ -138,6 +138,12 @@ public final class ByteRelay: @unchecked Sendable {
     private var aborted = false
     /// Set by `finishSending()`: an inherited reader stops and sends its end.
     private var finishRequested = false
+    /// An inherited reader's wake pipe, polled with the reader, so that `finishSending()` and
+    /// `abort()` end its wait at once instead of after its poll interval. A Mac program's
+    /// terminal input has no end of its own, and that interval was the client's wait after
+    /// every program in terminal mode. Either end is absent when the pipe cannot be made.
+    private let wakeReader: OwnedDescriptor?
+    private let wakeWriter: OwnedDescriptor?
     private var unacknowledged: Ending?
     /// Set, under `lock`, once the plain socket's end is read, before the `streamEnd` frame is
     /// written: from then on, the host may close the connection at any moment.
@@ -158,6 +164,15 @@ public final class ByteRelay: @unchecked Sendable {
         sentEnd: (@Sendable () -> Void)?, finished: @escaping @Sendable (Ending) -> Void
     ) {
         self.sentEnd = sentEnd
+        var wake: [Int32] = [-1, -1]
+        if plain.kind == .inherited, plain.reader != nil, maw_pipe(&wake) == 0 {
+            _ = maw_set_nonblocking(wake[1])
+            wakeReader = OwnedDescriptor(wake[0])
+            wakeWriter = OwnedDescriptor(wake[1])
+        } else {
+            wakeReader = nil
+            wakeWriter = nil
+        }
         reader = plain.reader
         writer = plain.writer
         plainKind = plain.kind
@@ -248,6 +263,7 @@ public final class ByteRelay: @unchecked Sendable {
             }
             _ = shutdown(stream.rawValue, Int32(SHUT_RDWR))
         }
+        wakeInheritedReader()
     }
 
     private var isAborted: Bool { lock.withLock { aborted } }
@@ -257,6 +273,15 @@ public final class ByteRelay: @unchecked Sendable {
     /// applies to `Plain.Kind.inherited` only, within one inherited poll interval.
     public func finishSending() {
         lock.withLock { finishRequested = true }
+        wakeInheritedReader()
+    }
+
+    /// Ends an inherited reader's wait in `poll(2)`. The byte stays in the pipe, so that every
+    /// later wait ends at once too.
+    private func wakeInheritedReader() {
+        guard let wakeWriter else { return }
+        var byte: UInt8 = 0
+        _ = write(wakeWriter.rawValue, &byte, 1)
     }
 
     // MARK: Plain to stream
@@ -330,8 +355,14 @@ public final class ByteRelay: @unchecked Sendable {
     private func waitForInheritedInput(_ reader: OwnedDescriptor) -> Bool {
         while !isAborted {
             if lock.withLock({ finishRequested }) { return true }
-            var request = pollfd(fd: reader.rawValue, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&request, 1, Self.inheritedPollIntervalMilliseconds)
+            var requests = [pollfd(fd: reader.rawValue, events: Int16(POLLIN), revents: 0)]
+            if let wakeReader {
+                requests.append(pollfd(fd: wakeReader.rawValue, events: Int16(POLLIN), revents: 0))
+            }
+            let ready = poll(
+                &requests, nfds_t(requests.count), Self.inheritedPollIntervalMilliseconds)
+            // The wake pipe: the loop checks again for the abort or the finish.
+            if ready > 0, requests[0].revents == 0 { continue }
             if ready > 0 { return !isAborted }
             if ready < 0, errno != EINTR { return !isAborted }
         }
