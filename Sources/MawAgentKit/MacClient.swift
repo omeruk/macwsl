@@ -455,9 +455,13 @@ extension MacClient {
                 let plain: ByteRelay.Plain
                 switch stream {
                 case .terminal:
+                    // A Linux program in a background job never reads; this one would stop by
+                    // SIGTTIN at the shell's input, which poll(2) reports in the background too.
+                    let input = streams.input
                     plain = .inherited(
                         reader: MacClient.copy(of: streams.input, writing: false),
-                        writer: MacClient.copy(of: streams.output, writing: true))
+                        writer: MacClient.copy(of: streams.output, writing: true),
+                        readsWhen: { tcgetpgrp(input) == getpgrp() })
                 case .input:
                     plain = .inherited(
                         reader: MacClient.copy(of: streams.input, writing: false), writer: nil)

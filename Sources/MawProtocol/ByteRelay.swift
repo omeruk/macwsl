@@ -71,6 +71,8 @@ public final class ByteRelay: @unchecked Sendable {
         public let reader: OwnedDescriptor?
         public let writer: OwnedDescriptor?
         public let kind: Kind
+        /// An inherited reader is read only while this holds, if given.
+        public var readsWhen: (@Sendable () -> Bool)? = nil
 
         /// A stream socket, read and written.
         public static func socket(_ socket: OwnedDescriptor) -> Plain {
@@ -88,9 +90,13 @@ public final class ByteRelay: @unchecked Sendable {
             Plain(reader: primary, writer: primary, kind: .terminal)
         }
 
-        /// Copies (`dup`) of inherited descriptors; either may be absent.
-        public static func inherited(reader: OwnedDescriptor?, writer: OwnedDescriptor?) -> Plain {
-            Plain(reader: reader, writer: writer, kind: .inherited)
+        /// Copies (`dup`) of inherited descriptors; either may be absent. `reader` is not
+        /// even polled while `readsWhen` is false, as for a terminal in a background job.
+        public static func inherited(
+            reader: OwnedDescriptor?, writer: OwnedDescriptor?,
+            readsWhen: (@Sendable () -> Bool)? = nil
+        ) -> Plain {
+            Plain(reader: reader, writer: writer, kind: .inherited, readsWhen: readsWhen)
         }
     }
 
@@ -128,6 +134,7 @@ public final class ByteRelay: @unchecked Sendable {
     private let reader: OwnedDescriptor?
     private let writer: OwnedDescriptor?
     private let plainKind: Plain.Kind
+    private let readsWhen: (@Sendable () -> Bool)?
     private let stream: OwnedDescriptor
     private let role: Role
     private let bufferSize: Int
@@ -176,6 +183,7 @@ public final class ByteRelay: @unchecked Sendable {
         reader = plain.reader
         writer = plain.writer
         plainKind = plain.kind
+        readsWhen = plain.readsWhen
         self.stream = stream
         self.role = role
         self.bufferSize = bufferSize
@@ -355,14 +363,17 @@ public final class ByteRelay: @unchecked Sendable {
     private func waitForInheritedInput(_ reader: OwnedDescriptor) -> Bool {
         while !isAborted {
             if lock.withLock({ finishRequested }) { return true }
-            var requests = [pollfd(fd: reader.rawValue, events: Int16(POLLIN), revents: 0)]
+            let reads = readsWhen?() ?? true
+            var requests = [
+                pollfd(fd: reads ? reader.rawValue : -1, events: Int16(POLLIN), revents: 0)
+            ]
             if let wakeReader {
                 requests.append(pollfd(fd: wakeReader.rawValue, events: Int16(POLLIN), revents: 0))
             }
             let ready = poll(
                 &requests, nfds_t(requests.count), Self.inheritedPollIntervalMilliseconds)
             // The wake pipe: the loop checks again for the abort or the finish.
-            if ready > 0, requests[0].revents == 0 { continue }
+            if ready > 0, requests[0].revents == 0 || !(readsWhen?() ?? true) { continue }
             if ready > 0 { return !isAborted }
             if ready < 0, errno != EINTR { return !isAborted }
         }
