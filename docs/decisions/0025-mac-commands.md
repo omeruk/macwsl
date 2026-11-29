@@ -342,9 +342,10 @@ belong to pull request B and are recorded in decision record 0026.
 14. **Logging.** At the end of each Mac program, `mawd.log` records one line, such as
     `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`: the last component of
     the executable's path with control and format characters replaced, the guest user ID, the
-    Mac process ID, the duration, and the exit code or the signal's name. A refusal records its
-    code and the guest user ID. At most 20 lines per distribution per 10 seconds; beyond them,
-    the count. Arguments, the environment, the working directory, the executable's full path,
+    Mac process ID, the duration, and the exit code or the signal's name; a user that the agent
+    did not name is `unknown`, never taken for root. A refusal records its code and the guest
+    user ID. At most 20 lines per distribution per 10 seconds; beyond them, the count, logged
+    when the window ends. Arguments, the environment, the working directory, the executable's full path,
     and the streams' bytes are never logged.
 
 15. **The protocol and the interface.** The guest protocol becomes version 11: the request

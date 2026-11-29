@@ -187,14 +187,18 @@ their security in docs/security.md, "Mac programs from Linux").
   the DNS relay and the forwarder, and ends it before the machine stops, however it stops. The
   initramfs machine and the provisioning machines have none (`VirtualMachineHandle.interop`).
 - **The channel.** It opens the interop channel through the dial-back, on a task of its own, and
-  opens it again 1 second after it ends while the machine runs. When the channel ends, every Mac
-  program of the machine ends.
+  opens it again 1 second after it ends while the machine runs. A channel that ends within
+  10 seconds of its start, as one that the agent refuses does, is opened again ever more slowly,
+  doubling up to 1 minute, and an ending is logged once, with a count when another follows. When
+  the channel ends, every Mac program of the machine ends.
 - **A request.** `InteropPolicy` decides from the switch, which the host reads from
   `distro.json` for every request, the machine's state, and the limits of decision record 0025.
   The host registers one nonce per stream with the 19802 gate, and once every connection has
   arrived it makes the program's pipes or pseudo-terminal, starts it
   (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, on a thread of
-  its own), and relays each stream with `ByteRelay` (`host` role). It reports the exit once the
+  its own), records it with the guard, and relays each stream with `ByteRelay` (`host` role); a
+  program that the guard cannot record is killed and refused. A request that read the switch just
+  before it was turned off is refused. It reports the exit once the
   program's output has ended, that is once each output stream's `streamEnd` is written, or
   250 ms after the exit.
 - **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
@@ -211,8 +215,8 @@ their security in docs/security.md, "Mac programs from Linux").
   daemon starts it again if it ends while the daemon runs.
 - **The log.** One line per Mac program in `mawd.log`, such as
   `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`, and one per refusal with its
-  code, at most 20 per distribution per 10 seconds, then the count (decision record 0025,
-  decision 14).
+  code, at most 20 per distribution per 10 seconds, then the count, which is also logged when the
+  window ends and when the machine stops (decision record 0025, decision 14).
 
 ### Terminating one distribution
 

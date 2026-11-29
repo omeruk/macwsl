@@ -179,4 +179,27 @@ import Testing
         let next = window.admit("after", now: start + .seconds(10), prefix: "d")
         #expect(next == ["d: 5 more lines about Mac programs were not logged", "after"])
     }
+
+    /// The count is taken once, for a window that no later line follows.
+    @Test func givesTheCountOfHeldBackLinesWithoutALaterLine() {
+        var window = LogWindow(limit: 1, interval: .seconds(10))
+        let start = ContinuousClock.now
+        _ = window.admit("a", now: start, prefix: "d")
+        #expect(!window.holdsBackLines)
+        _ = window.admit("b", now: start, prefix: "d")
+        #expect(window.holdsBackLines)
+        #expect(
+            window.takeHeldBack(prefix: "d")
+                == ["d: 1 more lines about Mac programs were not logged"])
+        #expect(window.takeHeldBack(prefix: "d").isEmpty)
+        #expect(window.admit("c", now: start + .seconds(10), prefix: "d") == ["c"])
+    }
+
+    /// An agent that names no user is not logged as root.
+    @Test func namesAnUnknownUserAsUnknown() {
+        let line = MacProgramLogLine.ended(
+            machine: "d", executable: "true", guestUser: nil, pid: 1, duration: .zero,
+            exit: .exited(code: 0))
+        #expect(line == "d: mac: true uid unknown pid 1 ran 0 ms, exit 0")
+    }
 }

@@ -101,13 +101,15 @@ public enum MacProgramLogLine {
     }
 
     public static func ended(
-        machine: String, executable: String, guestUser: UInt32, pid: Int32,
+        machine: String, executable: String, guestUser: UInt32?, pid: Int32,
         duration: Duration, exit: MacProgramExit
     ) -> String {
         let milliseconds =
             duration.components.seconds * 1_000 + duration.components.attoseconds
             / 1_000_000_000_000_000
-        return "\(machine): mac: \(executableName(executable)) uid \(guestUser) pid \(pid) "
+        // An agent that names no user is not taken for root.
+        let user = guestUser.map(String.init) ?? "unknown"
+        return "\(machine): mac: \(executableName(executable)) uid \(user) pid \(pid) "
             + "ran \(milliseconds) ms, \(exit)"
     }
 
@@ -152,5 +154,16 @@ public struct LogWindow: Sendable {
             suppressed += 1
         }
         return result
+    }
+
+    /// Whether lines of the current window are held back.
+    public var holdsBackLines: Bool { suppressed > 0 }
+
+    /// The count of the lines held back, if any, which is then not reported again: for the
+    /// end of a window that no later line follows, and for the host's stop.
+    public mutating func takeHeldBack(prefix: String) -> [String] {
+        guard suppressed > 0 else { return [] }
+        defer { suppressed = 0 }
+        return ["\(prefix): \(suppressed) more lines about Mac programs were not logged"]
     }
 }

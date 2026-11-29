@@ -82,6 +82,8 @@
         private let log: DaemonLog
         private var policy: InteropPolicy
         private var logWindow = LogWindow()
+        /// Counts the switch's turns off; see `switchedOff()`.
+        private var switchGeneration = 0
         private var programs: [UInt32: Program] = [:]
         private var link: ChannelLink?
         private var channelTask: Task<Void, Never>?
@@ -115,11 +117,15 @@
             link?.close()
             link = nil
             endAll(resetStreams: true)
+            reportHeldBackLines()
         }
 
         /// The distribution's switch was turned off: every program ends, and new requests are
         /// refused by the policy, which reads the switch.
         public func switchedOff() {
+            // A request that read the switch before it was turned off, and is not among the
+            // programs yet, sees the change when it resumes (`begin`).
+            switchGeneration += 1
             guard !programs.isEmpty else { return }
             log.notice("\(machine): interop was switched off; ending its Mac programs")
             endAll()
@@ -135,15 +141,40 @@
 
         // MARK: The channel
 
+        /// Reopens the channel whenever it ends. A channel that ends within
+        /// `servedChannel` of its start, as one that the agent refuses does, is reopened ever
+        /// more slowly, up to `maximumReopenDelay`; an ending is logged once, and when another
+        /// kind follows, with how often it repeated.
         private func keepChannelOpen() async {
+            var delay = environment.reopenDelay
+            var lastEnding: String?
+            var repeats = 0
             while !isStopped && !Task.isCancelled {
+                let opened = ContinuousClock.now
                 if let ending = await runChannel() {
-                    log.notice("\(machine): the interop channel ended: \(ending)")
+                    if ending == lastEnding {
+                        repeats += 1
+                    } else {
+                        if repeats > 0 {
+                            log.notice(
+                                "\(machine): the interop channel ended so \(repeats) more times")
+                        }
+                        log.notice("\(machine): the interop channel ended: \(ending)")
+                        lastEnding = ending
+                        repeats = 0
+                    }
                 }
                 guard !isStopped else { return }
-                try? await Task.sleep(for: environment.reopenDelay)
+                let served = ContinuousClock.now - opened >= Self.servedChannel
+                let wait = served ? environment.reopenDelay : delay
+                delay = min((served ? environment.reopenDelay : delay) * 2, Self.maximumReopenDelay)
+                try? await Task.sleep(for: wait)
             }
         }
+
+        /// A channel open this long was served, and its end restarts the reopening's backoff.
+        static let servedChannel = Duration.seconds(10)
+        static let maximumReopenDelay = Duration.seconds(60)
 
         private func runChannel() async -> String? {
             let descriptor: OwnedDescriptor
@@ -184,6 +215,7 @@
                 return nil
             }
             self.link = link
+            var closeReason: String?
             for await frame in link.frames {
                 guard let message = try? frame.controlMessage(), await receive(message, on: link)
                 else {
@@ -194,7 +226,7 @@
                             }
                             return "unexpected \(message.name)"
                         } ?? "a frame of type 0x\(String(frame.type.rawValue, radix: 16))"
-                    log.notice("\(machine): closing the interop channel: \(reason)")
+                    closeReason = "the daemon closed it: \(reason)"
                     link.close()
                     break
                 }
@@ -207,6 +239,7 @@
             var ending = ChannelLink.Ending.closed
             for await value in endings { ending = value }
             if isStopped { return nil }
+            if let closeReason { return closeReason }
             switch ending {
             case .closed: return "it was closed"
             case .failed(let reason): return reason
@@ -250,7 +283,10 @@
             }
             // The switch is in distro.json: read on a thread of its own, never on the pool.
             let isEnabled = environment.isEnabled
-            let enabled = await runOnDedicatedThread { () -> Bool in isEnabled() }
+            let generation = switchGeneration
+            let read = await runOnDedicatedThread { () -> Bool in isEnabled() }
+            // A switch-off while the file was read counts, though the read came before it.
+            let enabled = read && generation == switchGeneration
             let request = InteropPolicy.Request(
                 caller: start.caller, arguments: start.arguments, variables: start.environment,
                 terminalType: start.terminal?.type)
@@ -427,7 +463,19 @@
                     reason: error.description, on: program.link)
                 return
             }
-            _ = await runOnDedicatedThread { () -> Bool in programGuard.add(process) }
+            guard await runOnDedicatedThread({ () -> Bool in programGuard.add(process) }) else {
+                // Unknown to the guard, the program would outlive a crash of the daemon.
+                process.send(.kill)
+                Task { await process.finish(grace: .zero) }
+                for connection in connections { connection.close() }
+                programs[id] = nil
+                refuse(
+                    start, .notExecutable,
+                    reason:
+                        "the daemon could not record the program with the guard that ends Mac programs",
+                    on: program.link)
+                return
+            }
             program.process = process
             program.startedAt = .now
             if let terminal = program.terminal { process.setTerminalPrimary(terminal.rawValue) }
@@ -515,7 +563,7 @@
             note(
                 MacProgramLogLine.ended(
                     machine: "\(machine)", executable: program.executable,
-                    guestUser: program.start.user ?? 0, pid: process.pid,
+                    guestUser: program.start.user, pid: process.pid,
                     duration: .now - program.startedAt, exit: exit))
             reap(id, program, process)
         }
@@ -555,9 +603,23 @@
         }
 
         private func note(_ line: String) {
+            let heldBack = logWindow.holdsBackLines
             for admitted in logWindow.admit(line, prefix: "\(machine)") {
                 log.notice(admitted)
             }
+            // The count of the lines held back is logged when the window ends, even if no
+            // later line comes to carry it.
+            if !heldBack, logWindow.holdsBackLines {
+                let interval = logWindow.interval
+                Task { [weak self] in
+                    try? await Task.sleep(for: interval)
+                    await self?.reportHeldBackLines()
+                }
+            }
+        }
+
+        private func reportHeldBackLines() {
+            for line in logWindow.takeHeldBack(prefix: "\(machine)") { log.notice(line) }
         }
     }
 

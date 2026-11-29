@@ -245,6 +245,35 @@ import Testing
         await process.finish(grace: .milliseconds(100))
     }
 
+    /// The relay closes its primary side when its stream ends, which can be before the program
+    /// ends, and the number can then name another program's terminal. The process keeps a copy
+    /// of its own: the terminal stays open, and its signals still reach only its own groups.
+    /// Without the copy, the caller's close hung up the terminal and the program ended by
+    /// SIGHUP. No other number is touched, since other suites' tests run beside this one.
+    @Test func keepsItsTerminalAfterTheCallerClosedIt() async throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                environment: MacEnvironment.build(
+                    daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        close(secondary)
+        process.setTerminalPrimary(primary)
+        try await Task.sleep(for: .milliseconds(200))
+        close(primary)
+        try await Task.sleep(for: .milliseconds(300))
+        var info = siginfo_t()
+        #expect(waitid(P_PID, id_t(process.pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+        #expect(info.si_pid == 0, "the program ended when the caller closed its terminal")
+        process.send(.term)
+        #expect(process.waitForExit() == .signaled(.term, macNumber: SIGTERM))
+        await process.finish(grace: .milliseconds(100))
+    }
+
     @Test func echoesThroughThePseudoTerminalAndEndsAtItsEndOfFile() async throws {
         var primary: Int32 = -1
         var secondary: Int32 = -1

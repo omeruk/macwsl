@@ -85,17 +85,31 @@ enum MacProgramHostTests {
         final class Switch: @unchecked Sendable {
             let lock = ConditionLock()
             var on = true
-            var isOn: Bool { lock.withLock { on } }
+            /// While true, a read returns only once released, with the value it read first.
+            var holdsReads = false
+            var reads = 0
+            var isOn: Bool {
+                lock.withLock {
+                    let value = on
+                    reads += 1
+                    lock.broadcast()
+                    while holdsReads { lock.wait() }
+                    return value
+                }
+            }
         }
 
-        static func host(_ agent: FakeAgent, enabled: Switch = Switch()) -> MacProgramHost {
+        static func host(
+            _ agent: FakeAgent, enabled: Switch = Switch(),
+            programGuard: MacProgramGuardLink = MacProgramGuardLink(
+                launch: MacProgramGuardTests.inProcessGuard)
+        ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
                 environment: MacProgramHost.Environment(
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
-                    programGuard: MacProgramGuardLink(launch: MacProgramGuardTests.inProcessGuard),
-                    endGrace: .milliseconds(500)),
+                    programGuard: programGuard, endGrace: .milliseconds(500)),
                 log: DaemonLog())
         }
 
@@ -210,6 +224,104 @@ enum MacProgramHostTests {
             #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
             try agent.send(.macStart(Self.start(["/usr/bin/true"], id: 2)))
             #expect(try agent.next() == .macRefused(id: 2, refusal: .switchedOff, reason: nil))
+        }
+
+        /// The switch is turned off while a request reads it, before the request is among the
+        /// programs: the request is refused, though its read came first.
+        @Test func refusesARequestThatReadTheSwitchJustBeforeItWasTurnedOff() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let host = Self.host(agent, enabled: enabled)
+            await host.start()
+            defer { Task { await host.stop() } }
+            enabled.lock.withLock { enabled.holdsReads = true }
+            try agent.send(.macStart(Self.start(["/usr/bin/true"])))
+            let deadline = ContinuousClock.now + Self.patience
+            while enabled.lock.withLock({ enabled.reads }) == 0, ContinuousClock.now < deadline {
+                usleep(2_000)
+            }
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            enabled.lock.withLock {
+                enabled.holdsReads = false
+                enabled.lock.broadcast()
+            }
+            #expect(try agent.next() == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
+        }
+
+        /// A guard that cannot record the program: the program is ended and refused, since it
+        /// would otherwise outlive a crash of the daemon.
+        @Test func refusesAndEndsAProgramThatTheGuardCannotRecord() async throws {
+            final class Launches: @unchecked Sendable {
+                let lock = ConditionLock()
+                var count = 0
+            }
+            let launches = Launches()
+            // The first guard ends at once, and none starts after it.
+            let programGuard = MacProgramGuardLink(launch: {
+                let first = launches.lock.withLock {
+                    launches.count += 1
+                    return launches.count == 1
+                }
+                guard first else { return nil }
+                var ends: [Int32] = [-1, -1]
+                guard maw_pipe(&ends) == 0 else { return nil }
+                close(ends[0])
+                _ = fcntl(ends[1], F_SETNOSIGPIPE, 1)
+                return OwnedDescriptor(ends[1])
+            })
+            let agent = FakeAgent()
+            let host = Self.host(agent, programGuard: programGuard)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let token = "31.\(UInt32.random(in: 1000...9999))"
+            try agent.send(.macStart(Self.start(["/bin/sleep", token])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            _ = try agent.dial(nonces)
+            guard case .macRefused(1, .notExecutable, let reason?) = try agent.next() else {
+                Issue.record("expected macRefused")
+                return
+            }
+            #expect(reason.contains("guard"))
+            #expect(await host.programCount == 0)
+            try await Task.sleep(for: .milliseconds(500))
+            let pgrep = Process()
+            pgrep.executableURL = URL(filePath: "/usr/bin/pgrep")
+            pgrep.arguments = ["-f", "sleep \(token)"]
+            pgrep.standardOutput = FileHandle.nullDevice
+            try pgrep.run()
+            pgrep.waitUntilExit()
+            #expect(pgrep.terminationStatus == 1, "the program still runs")
+        }
+
+        /// A channel that the agent refuses at once is reopened ever more slowly, not every
+        /// `reopenDelay` for the machine's life.
+        @Test func reopensARefusedChannelEverMoreSlowly() async throws {
+            final class Attempts: @unchecked Sendable {
+                let lock = ConditionLock()
+                var count = 0
+            }
+            let attempts = Attempts()
+            let host = MacProgramHost(
+                machine: .distribution(try! DistroName("Test")),
+                environment: MacProgramHost.Environment(
+                    openChannel: { () throws(MawError) -> OwnedDescriptor in
+                        attempts.lock.withLock { attempts.count += 1 }
+                        throw .guestAgentUnavailable(reason: "refused")
+                    }, gate: DialBackGate { _ in }, home: NSHomeDirectory(),
+                    daemonEnvironment: [:], isEnabled: { true },
+                    programGuard: MacProgramGuardLink(launch: { nil }),
+                    reopenDelay: .milliseconds(20)),
+                log: DaemonLog())
+            await host.start()
+            try await Task.sleep(for: .milliseconds(700))
+            await host.stop()
+            // Every 20 ms would be about 35 attempts; doubling from 20 ms, about 6.
+            let count = attempts.lock.withLock { attempts.count }
+            #expect(count >= 2 && count <= 9, "\(count) attempts in 700 ms")
         }
 
         /// The interop channel ends, as when the agent restarts: every program of the machine

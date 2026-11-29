@@ -178,9 +178,17 @@ public final class MacProgramProcess: @unchecked Sendable {
     }
 
     /// Records the pseudo-terminal's primary side, whose foreground process group receives
-    /// signals in terminal mode. The caller keeps it open while it uses this process.
+    /// signals in terminal mode. The process keeps a copy of its own, closed once the program
+    /// is reaped: the relay closes its descriptor when its stream ends, which can be before
+    /// the program does, and the number could then name another program's terminal.
     public func setTerminalPrimary(_ descriptor: Int32) {
-        lock.withLock { terminalPrimary = descriptor }
+        let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+        let unused = lock.withLock { () -> [Int32] in
+            let previous = terminalPrimary
+            terminalPrimary = reaped ? -1 : copy
+            return reaped ? [previous, copy] : [previous]
+        }
+        for descriptor in unused where descriptor >= 0 { close(descriptor) }
     }
 
     /// Waits, blocking, until the program exits, without reaping it.
@@ -251,6 +259,10 @@ public final class MacProgramProcess: @unchecked Sendable {
             // keeps it from blocking a thread of the cooperative pool in any case.
             var status: Int32 = 0
             while waitpid(pid, &status, WNOHANG) < 0 && errno == EINTR {}
+            if terminalPrimary >= 0 {
+                close(terminalPrimary)
+                terminalPrimary = -1
+            }
         }
     }
 
