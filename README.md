@@ -375,6 +375,10 @@ MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are
   Ctrl-C and Ctrl-Z act on the Mac. Otherwise each stream is a pipe, so `echo x | mac ls` lists
   one name per line. In both cases a program that Ctrl-C ends ends `mac` by the same signal,
   so a shell loop of Mac programs stops at the first Ctrl-C, as a loop of Linux programs does.
+- A program started in the background gets pipes. In the background, as with `mac sleep 100 &`
+  or after Ctrl-Z and `bg`, `mac` reads no terminal in either case: the program runs to its end
+  whatever you type, and one that reads the terminal waits until `fg`, where a Linux program
+  would stop by SIGTTIN until then.
 - When the Linux process ends, its Mac program ends, its background children included, and so
   does every Mac program of a distribution when the distribution stops.
 - **A Mac program from Linux uses the privacy permissions that you gave `mawd`, and a question
