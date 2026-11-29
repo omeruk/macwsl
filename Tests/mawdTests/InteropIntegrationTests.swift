@@ -221,6 +221,31 @@ struct InteropIntegrationTests {
         _ = await session.waitForExit(timeout: .seconds(30))
     }
 
+    /// Standard input that another reader shares: a `head -c1` already reading the same FIFO
+    /// takes the byte that `poll(2)` reported to the client, in about 1 of 20 of 60 rounds. The
+    /// client read its input with a blocking read(2), which then waited for the next byte after
+    /// its Mac program had ended. It now reads its own nonblocking open file description, and the
+    /// shell's descriptor stays blocking.
+    @Test func endsWhenAnotherReaderTakesItsInput() async throws {
+        let result = try await maw.guestShell(
+            """
+            d=$(mktemp -d); mkfifo "$d/f"; exec 3<>"$d/f"; hung=0
+            for i in $(seq 60); do
+              head -c1 <&3 >/dev/null & h=$!; sleep 0.05
+              mac /bin/sleep 0.3 <&3 & m=$!; sleep 0.1; printf x >&3; sleep 0.5
+              if kill -0 $h 2>/dev/null; then printf y >&3; fi
+              t=0; while kill -0 $m 2>/dev/null && [ $t -lt 20 ]; do sleep 0.1; t=$((t + 1)); done
+              if kill -0 $m 2>/dev/null; then hung=$((hung + 1)); kill $m; printf z >&3; fi
+              wait
+            done
+            echo "hung=$hung flags=$(awk '/^flags/ {print $2}' /proc/$$/fdinfo/3)"; rm -r "$d"
+            """, timeout: .seconds(180))
+        let last = lines(result).last ?? ""
+        #expect(last.hasPrefix("hung=0 "), "\(text(result))")
+        let flags = Int(last.split(separator: "=").last ?? "", radix: 8) ?? -1
+        #expect(flags >= 0 && flags & 0o4000 == 0, "the shell's descriptor became nonblocking")
+    }
+
     /// Whether the guest terminal `path` is raw, as `cfmakeraw` leaves it, read from another
     /// session. Readline at bash's prompt turns `icanon` off too, but keeps `isig` and `opost`.
     func isRaw(_ path: String) async throws -> Bool {

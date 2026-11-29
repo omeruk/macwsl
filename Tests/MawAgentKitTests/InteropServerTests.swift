@@ -192,6 +192,20 @@ enum InteropServerTests {
                     == .macRefused(id: 0, refusal: .invalidRequest, reason: nil))
         }
 
+        /// A request above the frame's payload limit, as from a very long argument vector, is
+        /// refused as too large rather than as malformed.
+        @Test func refusesARequestAboveThePayloadLimitAsTooLarge() throws {
+            let fixture = try Self.fixture()
+            let client = try Self.connect(fixture.path)
+            let size = UInt32(AgentProtocol.maximumPayloadSize + 1)
+            try writeAll(
+                (0..<4).map { UInt8(truncatingIfNeeded: size >> (24 - 8 * $0)) } + [0x02],
+                to: client.rawValue)
+            #expect(
+                try Self.receive(client).0
+                    == .macRefused(id: 0, refusal: .argumentsTooLarge, reason: nil))
+        }
+
         /// Four resets before a dial connects are dialed again; a fifth refuses the program.
         @Test(arguments: [0, 4, 5])
         func passesTheRequestOnAndHandsTheStreamsToTheClient(resets: Int) throws {

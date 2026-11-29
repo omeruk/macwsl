@@ -338,12 +338,19 @@ import os
                 standardError: secondary, terminal: true))
         close(secondary)
         process.setTerminalPrimary(primary)
+        let check = dup(primary)
+        defer { close(check) }
         try await Task.sleep(for: .milliseconds(200))
         close(primary)
         try await Task.sleep(for: .milliseconds(300))
         var info = siginfo_t()
         #expect(waitid(P_PID, id_t(process.child), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
         #expect(info.si_pid == 0, "the program ended when the caller closed its terminal")
+        // A resize after the caller's close reaches the terminal through the process's copy.
+        process.resize(TerminalSize(rows: 33, columns: 77))
+        var rows: UInt16 = 0
+        var columns: UInt16 = 0
+        #expect(maw_get_window_size(check, &rows, &columns) == 0 && rows == 33 && columns == 77)
         process.send(.term)
         #expect(process.waitForExit() == .signaled(.term, macNumber: SIGTERM))
         await process.finish(grace: .milliseconds(100))
