@@ -31,15 +31,15 @@ public struct InteropCallerCheck: Sendable {
         /// false if there is no pidfd.
         public var peerStillLives: @Sendable (_ connection: Int32) -> Bool
         /// The identity of namespace `name` of process `pid` (`self` for the agent), such as
-        /// `user:[4026531837]`, or `nil` if it cannot be read.
-        public var namespace: @Sendable (_ pid: String, _ name: String) -> String?
+        /// `user:[4026531837]`.
+        public var namespace: @Sendable (_ pid: String, _ name: String) -> Namespace
         /// The default user's ID, from `/etc/maw.conf` and `/etc/passwd`, or `nil`.
         public var defaultUserID: @Sendable () -> UInt32?
 
         public init(
             peer: @escaping @Sendable (Int32) -> (pid: Int32, uid: UInt32)?,
             peerStillLives: @escaping @Sendable (Int32) -> Bool,
-            namespace: @escaping @Sendable (String, String) -> String?,
+            namespace: @escaping @Sendable (String, String) -> Namespace,
             defaultUserID: @escaping @Sendable () -> UInt32?
         ) {
             self.peer = peer
@@ -69,9 +69,13 @@ public struct InteropCallerCheck: Sendable {
                 namespace: { pid, name in
                     var buffer = [CChar](repeating: 0, count: 128)
                     let count = readlink("/proc/\(pid)/ns/\(name)", &buffer, buffer.count - 1)
-                    guard count > 0 else { return nil }
-                    return String(
-                        decoding: buffer[0..<count].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    guard count > 0 else {
+                        return count < 0 && errno == ENOENT ? .absent : .unreadable
+                    }
+                    return .identity(
+                        String(
+                            decoding: buffer[0..<count].map { UInt8(bitPattern: $0) }, as: UTF8.self
+                        ))
                 },
                 defaultUserID: {
                     // As sessions use it: `[user] default` in `/etc/maw.conf`.
@@ -87,6 +91,15 @@ public struct InteropCallerCheck: Sendable {
         }
     }
 
+    /// A namespace as read under `/proc/<pid>/ns`.
+    public enum Namespace: Equatable, Sendable {
+        case identity(String)
+        /// The kernel does not have it (`ENOENT`), as `time` without `CONFIG_TIME_NS`.
+        case absent
+        /// It exists or may exist, but cannot be read.
+        case unreadable
+    }
+
     public let system: System
 
     public init(system: System) {
@@ -100,12 +113,17 @@ public struct InteropCallerCheck: Sendable {
         // The namespaces first, so that a container's root, which reports user ID 0, is named
         // for what it is.
         for name in Self.namespaces {
-            let own = system.namespace("self", name)
-            // A namespace that the agent's own kernel does not have (no `time` without
-            // CONFIG_TIME_NS) cannot differ.
-            guard let own else { continue }
-            guard system.namespace(String(peer.pid), name) == own else {
+            switch system.namespace("self", name) {
+            case .absent:
+                // A namespace that the agent's own kernel does not have cannot differ.
+                continue
+            case .unreadable:
+                // Without the agent's own, nothing shows that the caller shares it.
                 return (peer.uid, .failure(.otherNamespace))
+            case .identity(let own):
+                guard system.namespace(String(peer.pid), name) == .identity(own) else {
+                    return (peer.uid, .failure(.otherNamespace))
+                }
             }
         }
         guard system.peerStillLives(connection) else {

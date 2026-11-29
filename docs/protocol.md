@@ -397,7 +397,9 @@ client        agent                                        host
    connection is then a [framed byte stream](#framed-byte-streams), whose unused direction carries
    only its `streamEnd`. Port 19802 has a gate of its own, with the checks of
    [Dial-back](#dial-back), item 4. The agent hands the connections to the client in one
-   `macStreams` frame, with the descriptors (`SCM_RIGHTS`), and keeps no copy.
+   `macStreams` frame, with the descriptors (`SCM_RIGHTS`), and keeps no copy. It holds
+   `macStarted` and `macExited` for a client until that frame has gone, so that the client relays
+   the output of a program that ends at once.
 4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's
    output, or 250 ms after its exit if a descendant keeps the output open. The output's end is
    the host's `streamEnd` on each output stream; in terminal mode the client ends the stream's

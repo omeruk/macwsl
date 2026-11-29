@@ -43,37 +43,80 @@ public final class InteropServer: @unchecked Sendable {
         }
     }
 
-    /// A client whose request has gone to the host.
+    /// A client whose request has gone to the host. Its connection is written, shut down, and
+    /// closed only under `writeLock`, so that no thread acts on its number after the close,
+    /// when the number may already be another client's.
     private final class Client: @unchecked Sendable {
         let connection: OwnedDescriptor
         let writeLock = ConditionLock()
         var started = false
         var finished = false
+        /// Under `writeLock`: whether `macStreams` has gone to the client. `macStarted` and
+        /// `macExited` wait for it, so that a program that ends at once still has its output
+        /// read: they come from the channel's thread and the streams from the dialing one.
+        private var streamsSent = false
+        private var held: [ControlMessage] = []
 
         init(connection: OwnedDescriptor) {
             self.connection = connection
         }
 
-        /// Sends `message` to the client, with `descriptors` if any. Errors are the client's
-        /// end, which its own thread sees.
-        func send(_ message: ControlMessage, descriptors: [Int32] = []) {
-            let bytes = Frame.control(message).encoded
+        /// Sends `message` to the client. Errors are the client's end, which its own thread
+        /// sees.
+        func send(_ message: ControlMessage) {
+            writeLock.withLock { write(message, descriptors: []) }
+        }
+
+        /// Sends `macStarted` or `macExited`, after the streams.
+        func sendAfterStreams(_ message: ControlMessage) {
             writeLock.withLock {
-                if descriptors.isEmpty {
-                    try? writeAll(bytes, to: connection.rawValue)
+                if streamsSent {
+                    write(message, descriptors: [])
                 } else {
-                    // The descriptors travel with the frame's first bytes; the rest follows.
-                    let sent = bytes.withUnsafeBytes { buffer in
-                        descriptors.withUnsafeBufferPointer { fds in
-                            maw_send_with_descriptors(
-                                connection.rawValue, buffer.baseAddress, buffer.count,
-                                fds.baseAddress, fds.count)
-                        }
-                    }
-                    if sent > 0, sent < bytes.count {
-                        try? writeAll(bytes[sent...], to: connection.rawValue)
-                    }
+                    held.append(message)
                 }
+            }
+        }
+
+        /// Sends `macStreams` with the streams' descriptors, then what waited for them.
+        func sendStreams(_ message: ControlMessage, descriptors: [Int32]) {
+            writeLock.withLock {
+                write(message, descriptors: descriptors)
+                streamsSent = true
+                for message in held { write(message, descriptors: []) }
+                held = []
+            }
+        }
+
+        func shutDown() {
+            writeLock.withLock {
+                let descriptor = connection.rawValue
+                if descriptor >= 0 { _ = shutdown(descriptor, Int32(SHUT_RDWR)) }
+            }
+        }
+
+        func close() {
+            writeLock.withLock { connection.close() }
+        }
+
+        /// Under `writeLock`.
+        private func write(_ message: ControlMessage, descriptors: [Int32]) {
+            let descriptor = connection.rawValue
+            guard descriptor >= 0 else { return }
+            let bytes = Frame.control(message).encoded
+            if descriptors.isEmpty {
+                try? writeAll(bytes, to: descriptor)
+                return
+            }
+            // The descriptors travel with the frame's first bytes; the rest follows.
+            let sent = bytes.withUnsafeBytes { buffer in
+                descriptors.withUnsafeBufferPointer { fds in
+                    maw_send_with_descriptors(
+                        descriptor, buffer.baseAddress, buffer.count, fds.baseAddress, fds.count)
+                }
+            }
+            if sent > 0, sent < bytes.count {
+                try? writeAll(bytes[sent...], to: descriptor)
             }
         }
     }
@@ -144,8 +187,8 @@ public final class InteropServer: @unchecked Sendable {
     // MARK: A client
 
     func serve(_ connection: OwnedDescriptor) {
-        defer { connection.close() }
         let client = Client(connection: connection)
+        defer { client.close() }
         // Before a byte is read: who asks (decision record 0025, decision 7).
         let (user, checked) = environment.callerCheck.check(connection.rawValue)
         let caller: MacCaller
@@ -248,11 +291,14 @@ public final class InteropServer: @unchecked Sendable {
         return true
     }
 
+    /// Writes on the channel. The number is read under `channelWriteLock`, which
+    /// `channelEnded()` takes before the channel is closed, so that no write reaches a number
+    /// that was closed and reused.
     private func sendOnChannel(_ message: ControlMessage) -> Bool {
-        let descriptor = lock.withLock { channel }
-        guard descriptor >= 0 else { return false }
-        return channelWriteLock.withLock {
-            (try? writeAll(Frame.control(message).encoded, to: descriptor)) != nil
+        channelWriteLock.withLock {
+            let descriptor = lock.withLock { channel }
+            guard descriptor >= 0 else { return false }
+            return (try? writeAll(Frame.control(message).encoded, to: descriptor)) != nil
         }
     }
 
@@ -303,15 +349,15 @@ public final class InteropServer: @unchecked Sendable {
             guard let client = lock.withLock({ clients[id] }) else { return }
             client.writeLock.withLock { client.finished = true }
             client.send(.macRefused(id: 0, refusal: refusal, reason: reason))
-            _ = shutdown(client.connection.rawValue, Int32(SHUT_RDWR))
+            client.shutDown()
         case .macStarted(let id):
             guard let client = lock.withLock({ clients[id] }) else { return }
             client.writeLock.withLock { client.started = true }
-            client.send(.macStarted(id: 0))
+            client.sendAfterStreams(.macStarted(id: 0))
         case .macExited(let id, let exit):
             guard let client = lock.withLock({ clients[id] }) else { return }
             client.writeLock.withLock { client.finished = true }
-            client.send(.macExited(id: 0, exit: exit))
+            client.sendAfterStreams(.macExited(id: 0, exit: exit))
         default:
             throw .unexpectedMessage("unexpected \(message.name) on the interop channel")
         }
@@ -334,7 +380,7 @@ public final class InteropServer: @unchecked Sendable {
                 return
             }
         }
-        client.send(
+        client.sendStreams(
             .macStreams(count: UInt8(connections.count)),
             descriptors: connections.map(\.rawValue))
         for connection in connections { connection.close() }
@@ -343,17 +389,23 @@ public final class InteropServer: @unchecked Sendable {
     /// The channel ended: clients whose program had not started are refused, and the others
     /// see their connection end, which they report as lost.
     private func channelEnded() {
-        let ended = lock.withLock { () -> [Client] in
-            channel = -1
-            defer { clients = [:] }
-            return Array(clients.values)
+        // A write that waits on the channel returns once it is shut down; the number is then
+        // given up under the write lock, before `AgentServer` closes it.
+        let descriptor = lock.withLock { channel }
+        if descriptor >= 0 { _ = shutdown(descriptor, Int32(SHUT_RDWR)) }
+        let ended = channelWriteLock.withLock {
+            lock.withLock { () -> [Client] in
+                channel = -1
+                defer { clients = [:] }
+                return Array(clients.values)
+            }
         }
         for client in ended {
             let started = client.writeLock.withLock { client.started || client.finished }
             if !started {
                 client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
             }
-            _ = shutdown(client.connection.rawValue, Int32(SHUT_RDWR))
+            client.shutDown()
         }
     }
 }

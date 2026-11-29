@@ -13,12 +13,17 @@ import Testing
 
     static func check(
         uid: UInt32, namespaces: [String: String] = agent, alive: Bool = true,
-        defaultUser: UInt32? = 1000, ownNamespaces: [String: String] = agent
+        defaultUser: UInt32? = 1000, ownNamespaces: [String: String] = agent,
+        unreadable: Set<String> = []
     ) -> (uid: UInt32?, result: Result<MacCaller, MacRefusal>) {
         let system = InteropCallerCheck.System(
             peer: { _ in (pid: 4242, uid: uid) },
             peerStillLives: { _ in alive },
-            namespace: { pid, name in pid == "self" ? ownNamespaces[name] : namespaces[name] },
+            namespace: { pid, name in
+                if pid == "self", unreadable.contains(name) { return .unreadable }
+                let identity = pid == "self" ? ownNamespaces[name] : namespaces[name]
+                return identity.map { .identity($0) } ?? .absent
+            },
             defaultUserID: { defaultUser })
         return InteropCallerCheck(system: system).check(7)
     }
@@ -87,5 +92,11 @@ import Testing
 
     @Test func reportsTheUserIDForTheLog() {
         #expect(Self.check(uid: 65534).uid == 65534)
+    }
+
+    /// Only a namespace that the kernel lacks is skipped: one that the agent cannot read for
+    /// another reason shows nothing about the caller.
+    @Test func refusesWhenTheAgentCannotReadItsOwnNamespace() {
+        #expect(Self.check(uid: 0, unreadable: ["mnt"]).result == .failure(.otherNamespace))
     }
 }

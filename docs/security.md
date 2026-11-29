@@ -660,7 +660,9 @@ Since phase 09, a process in a running distribution can start a program on the M
   namespaces, and snap applications. It checks the caller as soon as it accepts the connection,
   before it reads a byte: the user ID from `SO_PEERCRED`, the namespaces through
   `/proc/<pid>/ns`, and then, through the pidfd from `SO_PEERPIDFD`, that the process still
-  lives, so that a process ID reused in between cannot pass. `SO_PEERCRED` alone would not do:
+  lives, so that a process ID reused in between cannot pass. A namespace that the agent cannot
+  read for itself refuses the caller; only one that the kernel lacks is skipped. `SO_PEERCRED`
+  alone would not do:
   a user namespace that the default user made reports user ID 1000, and a rootful container
   reports 0 (measured in decision record 0025 with `unshare`; Docker was not available).
 - **What guest root can do that the default user cannot.** Replace the agent, and so let any

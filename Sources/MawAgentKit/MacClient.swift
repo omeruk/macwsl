@@ -208,6 +208,15 @@ public enum MacClient {
         exit(128 + signal.linuxNumber)
     }
 
+    /// A copy of `descriptor` for a relay, or `/dev/null` if the process does not have it
+    /// open, as in `mac cat <&-`: the Mac program then reads its input's end at once, and its
+    /// output is discarded, rather than waiting for input that never comes. Internal for tests.
+    static func copy(of descriptor: Int32, writing: Bool) -> OwnedDescriptor {
+        let copy = dup(descriptor)
+        if copy >= 0 { return OwnedDescriptor(copy) }
+        return OwnedDescriptor(open("/dev/null", (writing ? O_WRONLY : O_RDONLY) | O_CLOEXEC))
+    }
+
     /// The signals that the client passes on to the Mac program by name.
     static let forwarded: [Signal] = [.hup, .int, .quit, .term, .usr1, .usr2, .alrm]
 }
@@ -438,14 +447,17 @@ extension MacClient {
                 switch stream {
                 case .terminal:
                     plain = .inherited(
-                        reader: OwnedDescriptor(dup(streams.input)),
-                        writer: OwnedDescriptor(dup(streams.output)))
+                        reader: MacClient.copy(of: streams.input, writing: false),
+                        writer: MacClient.copy(of: streams.output, writing: true))
                 case .input:
-                    plain = .inherited(reader: OwnedDescriptor(dup(streams.input)), writer: nil)
+                    plain = .inherited(
+                        reader: MacClient.copy(of: streams.input, writing: false), writer: nil)
                 case .output:
-                    plain = .inherited(reader: nil, writer: OwnedDescriptor(dup(streams.output)))
+                    plain = .inherited(
+                        reader: nil, writer: MacClient.copy(of: streams.output, writing: true))
                 case .error:
-                    plain = .inherited(reader: nil, writer: OwnedDescriptor(dup(streams.error)))
+                    plain = .inherited(
+                        reader: nil, writer: MacClient.copy(of: streams.error, writing: true))
                 }
                 lock.withLock { openRelays += 1 }
                 let relay = ByteRelay.start(

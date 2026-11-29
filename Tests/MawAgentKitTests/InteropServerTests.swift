@@ -23,6 +23,15 @@ enum InteropServerTests {
         final class Host: @unchecked Sendable {
             let lock = ConditionLock()
             var dialed: [OwnedDescriptor] = []
+            /// While true, the agent's dials wait, as a dialing thread that is slow to run.
+            var holdsDials = false
+
+            func releaseDials() {
+                lock.withLock {
+                    holdsDials = false
+                    lock.broadcast()
+                }
+            }
 
             func takeDialed() -> OwnedDescriptor? {
                 let deadline = ContinuousClock.now + InteropServerTests.Load.patience
@@ -62,11 +71,14 @@ enum InteropServerTests {
                         if case .failure(.otherNamespace) = caller { return false }
                         return true
                     },
-                    namespace: { _, name in name }, defaultUserID: { 1000 }))
+                    namespace: { _, name in .identity(name) }, defaultUserID: { 1000 }))
             let server = InteropServer(
                 environment: .init(
                     callerCheck: check,
                     dialHost: { () throws(DialBackError) -> OwnedDescriptor in
+                        host.lock.withLock {
+                            while host.holdsDials { host.lock.wait() }
+                        }
                         var fds: [Int32] = [-1, -1]
                         guard maw_socketpair(&fds) == 0 else {
                             throw .connectFailed(SystemError("socketpair", code: EMFILE))
@@ -202,6 +214,36 @@ enum InteropServerTests {
             try channel.flush(until: .now + Self.patience)
             #expect(try reader.next().0 == .macStarted(id: 0))
             #expect(try reader.next().0 == .macExited(id: 0, exit: .code(3)))
+        }
+
+        /// A program that ends before the agent's dialing thread has sent the streams: the
+        /// client still receives the streams first, so that it reads the program's output.
+        @Test func sendsTheStreamsBeforeTheProgramsStartAndExit() throws {
+            let fixture = try Self.fixture()
+            let channel = try #require(fixture.channel)
+            fixture.host.lock.withLock { fixture.host.holdsDials = true }
+            let client = try Self.connect(fixture.path)
+            try Self.send(.macStart(Self.request), to: client)
+            guard
+                case .macStart(let start) = try channel.receiveControl(
+                    until: .now + Self.patience, expecting: "macStart")
+            else {
+                Issue.record("expected macStart")
+                return
+            }
+            channel.enqueue(.control(.macAccepted(id: start.id, nonces: [DialBackNonce.random()])))
+            channel.enqueue(.control(.macStarted(id: start.id)))
+            channel.enqueue(.control(.macExited(id: start.id, exit: .code(0))))
+            try channel.flush(until: .now + Self.patience)
+            usleep(200_000)
+            fixture.host.releaseDials()
+            let reader = Reader(client)
+            let (first, descriptors) = try reader.next()
+            #expect(first == .macStreams(count: 1))
+            for descriptor in descriptors { close(descriptor) }
+            #expect(try reader.next().0 == .macStarted(id: 0))
+            #expect(try reader.next().0 == .macExited(id: 0, exit: .code(0)))
+            _ = fixture.host.takeDialed()
         }
 
         @Test func endsTheProgramWhenTheClientEndsFirst() throws {
@@ -341,6 +383,21 @@ enum InteropServerTests {
 }
 
 @Suite struct MacClientPlanTests {
+    /// A descriptor that the client does not have open, as in `mac cat <&-`, becomes
+    /// /dev/null: an input that ends at once, and an output that discards.
+    @Test func relaysAClosedDescriptorAsDevNull() throws {
+        var fds: [Int32] = [-1, -1]
+        try #require(maw_pipe(&fds) == 0)
+        close(fds[0])
+        close(fds[1])
+        let input = MacClient.copy(of: fds[0], writing: false)
+        var byte: UInt8 = 0
+        #expect(input.rawValue >= 0)
+        #expect(read(input.rawValue, &byte, 1) == 0)
+        let output = MacClient.copy(of: fds[1], writing: true)
+        #expect(write(output.rawValue, &byte, 1) == 1)
+    }
+
     static func context(
         _ arguments: [String]?, environment: [String: String] = [:],
         directory: String = "/mnt/mac/Projects", shareMounted: Bool = true,
