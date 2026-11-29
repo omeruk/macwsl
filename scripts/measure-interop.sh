@@ -1,11 +1,11 @@
 #!/bin/sh
 # The measurements of Mac programs from Linux (prompts/09-interop.md, "Speed targets", pull
-# request A): a warm `mac /usr/bin/true`, a copy of `/usr/bin/true` under /mnt/mac through the
-# binfmt_misc entry against `mac`, 1 GiB through a Mac /bin/cat against `maw -e cat`, the agent's
-# CPU time per minute on an idle machine, and the cold start to a prompt, the last two against
-# `mawd serve --without-interop`. For the owner's official run, restart the Mac, connect it to AC
-# power, turn Low Power Mode off, leave only Terminal open, wait until the one-minute load
-# average is under 2, and run:
+# request A): a warm `mac /usr/bin/true` in pipe mode and in terminal mode, a copy of
+# `/usr/bin/true` under /mnt/mac through the binfmt_misc entry against `mac`, 1 GiB through a Mac
+# /bin/cat against `maw -e cat`, the agent's CPU time per minute on an idle machine, and the cold
+# start to a prompt, the last two against `mawd serve --without-interop`. For the owner's official
+# run, restart the Mac, connect it to AC power, turn Low Power Mode off, leave only Terminal open,
+# wait until the one-minute load average is under 2, and run:
 #
 #   caffeinate -dims scripts/measure-interop.sh
 #

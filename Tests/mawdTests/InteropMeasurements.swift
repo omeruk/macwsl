@@ -48,15 +48,49 @@ struct InteropMeasurements {
         return ForwardingMeasurements.median(times)
     }
 
-    /// A warm `mac /usr/bin/true` from a guest shell, to its exit status (target: under 30 ms).
+    /// The median, in milliseconds, of 20 runs of `command` typed into an interactive guest
+    /// shell, as a user types it: its standard input and output are the session's terminal, so a
+    /// Mac program runs in terminal mode. Each is timed in the guest, after 3 runs to warm up.
+    func terminalMedian(_ command: String) async throws -> Double {
+        let session = try maw.interactive(["-d", maw.distribution])
+        try #require(
+            await session.waitForPrompt(user: maw.user, host: maw.hostname(of: maw.distribution)))
+        // The end marker is computed, so that the echo of the typed line does not contain it.
+        session.type(
+            "for i in 1 2 3; do \(command); done; for i in $(seq 20); do s=$(date +%s%N);"
+                + " \(command); e=$(date +%s%N); echo \"t $(( (e - s) / 1000 ))\"; done;"
+                + " echo \"measured-$((20 + 1))-end\"\r")
+        try #require(
+            await session.waitForOutput(containing: "measured-21-end", timeout: .seconds(120)),
+            "\(session.output)")
+        let times = session.output.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+            .compactMap { line -> Double? in
+                line.hasPrefix("t ") ? Double(line.dropFirst(2)).map { $0 / 1000 } : nil
+            }
+        try #require(times.count == 20, "\(session.output)")
+        session.type("exit\r")
+        _ = await session.waitForExit(timeout: .seconds(30))
+        return ForwardingMeasurements.median(times)
+    }
+
+    /// A warm `mac /usr/bin/true` to its exit status, in pipe mode from a guest shell whose
+    /// standard input is `/dev/null`, and in terminal mode from an interactive shell, as a user
+    /// types it, alternating (target: under 30 ms in each mode).
     @Test func measuresAWarmMacTrue() async throws {
-        var medians: [Double] = []
+        var pipes: [Double] = []
+        var terminals: [Double] = []
         for _ in 1...Self.runs {
-            medians.append(try await guestMedian("mac /usr/bin/true"))
+            pipes.append(try await guestMedian("mac /usr/bin/true"))
+            terminals.append(try await terminalMedian("mac /usr/bin/true"))
         }
-        let median = Self.report(
-            "a warm mac /usr/bin/true, median of 20 per run (target: under 30 ms)", medians)
-        #expect(median < 30)
+        let pipe = Self.report(
+            "a warm mac /usr/bin/true in pipe mode, median of 20 per run (target: under 30 ms)",
+            pipes)
+        let terminal = Self.report(
+            "a warm mac /usr/bin/true in terminal mode, median of 20 per run (target: under 30 ms)",
+            terminals)
+        #expect(pipe < 30)
+        #expect(terminal < 30)
     }
 
     /// A copy of `/usr/bin/true` under /mnt/mac through the binfmt_misc entry, against `mac`.
