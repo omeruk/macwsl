@@ -125,9 +125,13 @@ struct InteropIntegrationTests {
         try await Task.sleep(for: .milliseconds(300))
         session.type("mac /bin/stty size\r")
         #expect(await promptAfter("40 120"), "\(session.output)")
-        session.type("mac /bin/sleep 100; echo \"slept=$?\"\r")
+        // The client ends by SIGINT, so bash drops the rest of a command list, as for a Linux
+        // program: `$?` is read by a command of its own.
+        session.type("mac /bin/sleep 100\r")
         try await Task.sleep(for: .seconds(1))
         session.type([0x03])
+        #expect(await promptAfter("^C"), "\(session.output)")
+        session.type("echo \"slept=$?\"\r")
         #expect(await session.waitForOutput(containing: "slept=130"), "\(session.output)")
         session.type("exit\r")
         _ = await session.waitForExit(timeout: .seconds(30))
