@@ -186,7 +186,8 @@ struct InteropIntegrationTests {
     /// mode in the background, and the kernel stopped it with SIGTTOU before its output. Then a
     /// typed line stopped clients by SIGTTIN, and the agent's reuse of a source port within
     /// 20 ms had Virtualization.framework reset some streams, so that about one loop in 17 had
-    /// a program refused as unreachable.
+    /// a program refused as unreachable. A pause after each loop keeps the starts at about 55
+    /// per second, below the daemon's limit of 100 (decision record 0025).
     @Test func runsMacProgramsInTheBackgroundToTheirEnd() async throws {
         let session = try await shellSession()
         let quiet = ContinuousClock.now + .seconds(60)
@@ -214,6 +215,7 @@ struct InteropIntegrationTests {
                 Issue.record("loop \(run), \(typed) with a typed line: \(output)")
                 break
             }
+            try await Task.sleep(for: .milliseconds(300))
         }
         session.type("exit\r")
         _ = await session.waitForExit(timeout: .seconds(30))
