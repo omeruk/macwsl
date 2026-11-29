@@ -398,13 +398,14 @@ client        agent                                        host
    only its `streamEnd`. Port 19802 has a gate of its own, with the checks of
    [Dial-back](#dial-back), item 4. The agent hands the connections to the client in one
    `macStreams` frame, with the descriptors (`SCM_RIGHTS`), and keeps no copy. It holds
-   `macStarted` and `macExited` for a client until that frame has gone, so that the client relays
-   the output of a program that ends at once.
+   `macStarted`, `macStopped`, and `macExited` for a client until that frame has gone, so that
+   the client relays the output of a program that ends at once.
 4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's
    output, or 250 ms after its exit if a descendant keeps the output open. The output's end is
    the host's `streamEnd` on each output stream; in terminal mode the client ends the stream's
    other direction, the terminal's input, only after `macExited`. A client whose program ended
-   by a signal ends itself by that signal, without a core file. A spawn that fails is
+   by a signal ends itself by that signal, without a core file; one whose program stopped
+   (`macStopped`) stops itself by SIGTSTP until it continues. A spawn that fails is
    `macRefused` with `notFound` or `notExecutable` and the Mac's reason. The client's signals and
    window sizes travel as `macSignal` and `macResize`; when the client's connection ends before
    `macExited`, the agent sends `macEnd`, and the host ends the program. When the channel ends,
@@ -420,6 +421,7 @@ client        agent                                        host
 | `macRefused` | host to agent, agent to client | `id`, `refusal`: a code of `MacRefusal`, optional `reason`: at most 256 bytes, the Mac's `strerror` only |
 | `macStreams` | agent to client | `count`: 1 to 3, with as many descriptors |
 | `macStarted` | host to agent, agent to client | `id` |
+| `macStopped` | host to agent, agent to client | `id` |
 | `macExited` | host to agent, agent to client | `id`, and `code`: i32, or `signal`: a signal name; a Mac signal without a name arrives as the code 128 plus its Mac number |
 | `macSignal` | client to agent, agent to host | `id`, `name`: a signal name |
 | `macResize` | client to agent, agent to host | `id`, `rows`, `columns`: u16 from 1 |

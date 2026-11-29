@@ -195,12 +195,13 @@ their security in docs/security.md, "Mac programs from Linux").
   `distro.json` for every request, the machine's state, and the limits of decision record 0025.
   The host registers one nonce per stream with the 19802 gate, and once every connection has
   arrived it makes the program's pipes or pseudo-terminal, starts it
-  (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, on a thread of
-  its own), records it with the guard, and relays each stream with `ByteRelay` (`host` role); a
+  (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, with a
+  monitor that leads the session, on a thread of its own), records it with the guard, and
+  relays each stream with `ByteRelay` (`host` role); a
   program that the guard cannot record is killed and refused. A request that read the switch just
   before it was turned off is refused. It reports the exit once the
   program's output has ended, that is once each output stream's `streamEnd` is written, or
-  250 ms after the exit.
+  250 ms after the exit. A stop is reported as `macStopped`.
 - **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
   then the program is reaped; it stays a zombie until then, so that its group's ID cannot be
   reused. The same happens when the guest process ends (`macEnd`), when the switch is turned

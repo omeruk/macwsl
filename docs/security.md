@@ -705,6 +705,11 @@ Since phase 09, a process in a running distribution can start a program on the M
   Nothing that the guest sends is used as a Mac path except the working directory and the path
   of a Mach-O file run through `binfmt_misc`, and both are computed from the daemon's own home
   directory from a path under `/mnt/mac`, with `.`, `..`, and empty components refused.
+- **Closed standard streams.** The agent's binary opens `/dev/null` on each closed standard
+  descriptor before it opens anything, as sudo does. Before that, `mac`'s connection to the agent
+  took the closed number: the Mac program read that client's messages from the agent (its own
+  identifier and status), or its output went to the agent as that client's messages, which can
+  only signal or resize that same program, or end it. No other client or program was reachable.
 - **Executables that the guest writes.** A Mach-O file that the guest writes under `/mnt/mac`
   carries no quarantine attribute and runs on the Mac without a Gatekeeper check, through the
   `binfmt_misc` entries or `mac`. The guest could already make the owner run it through

@@ -184,7 +184,8 @@ belong to pull request B and are recorded in decision record 0026.
 
 4. **Terminal mode and pipe mode.**
    - **Terminal mode** when the guest's standard input and standard output are both
-     terminals: the Mac program gets one pseudo-terminal on the Mac as its standard input and
+     terminals and the client's process group is the terminal's foreground group: the Mac
+     program gets one pseudo-terminal on the Mac as its standard input and
      output, and as its standard error when the guest's standard error is a terminal too,
      otherwise a stream of its own. The client puts its terminal into raw mode, restores it at
      its exit and before it stops, sends the window size at the start and on SIGWINCH, and sends
@@ -196,6 +197,13 @@ belong to pull request B and are recorded in decision record 0026.
      inode), so that `2>&1` keeps their order. The guest's terminal is left as it is, so Ctrl-C
      there still reaches every process of a Linux pipeline; the client forwards the signals that
      it receives.
+   - **In the background**, as `mac /bin/echo 1 &` in an interactive shell, the client runs in
+     pipe mode, never changes the terminal's settings, and reads its input only when `poll(2)`
+     reports some: a program that does not read runs to its end, and a read stops the client by
+     SIGTTIN, as for a Linux program. The first version chose terminal mode there, and the kernel
+     stopped the client by SIGTTOU at `tcsetattr`. A client in terminal mode that `bg` continues
+     leaves the terminal alone, and makes it raw again once `fg` gives it back; one started in
+     the background stays in pipe mode.
    - This is ssh's rule for interactive sessions. **The cost:** a Mac program sees a terminal
      only in terminal mode, so `echo x | mac ls` lists one name per line, as `ls | cat` does,
      although the guest's standard output is a terminal.
@@ -277,8 +285,8 @@ belong to pull request B and are recorded in decision record 0026.
     their bytes, without Unicode normalization.
 
 11. **Signals and the exit status.** In pipe mode, the client forwards HUP, INT, QUIT, TERM,
-    USR1, USR2, and ALRM by name; TSTP is forwarded and the client then stops itself, and CONT
-    is forwarded when it continues. WINCH becomes a window size. The client ignores SIGPIPE: a
+    USR1, USR2, and ALRM by name, and TSTP, and CONT when the client continues. WINCH becomes
+    a window size. The client ignores SIGPIPE: a
     write that fails ends that stream, and the Mac program then receives EPIPE or SIGPIPE on its
     pipe. The daemon signals the program's process group in pipe mode and the terminal's
     foreground process group in terminal mode. The exit status is the Mac program's code, or
@@ -291,10 +299,22 @@ belong to pull request B and are recorded in decision record 0026.
     `for i in 1 2 3; do mac sleep 100; done` at the first Ctrl-C, in both modes. A client that
     exited with status 130 instead, as the first version did, let the loop go on to its next
     iteration. A signal whose default disposition does not end a process leaves the client to
-    exit with 128 plus its number.
+    exit with 128 plus its number. **When the Mac program stops**, by Ctrl-Z or otherwise, the
+    daemon sends `macStopped`, and the client restores the terminal and stops itself by SIGTSTP:
+    bash reports the job stopped with `$?` 148, as for a Linux `sleep`, and `bg` and `fg`
+    continue both. macOS's `waitid` reports a stop even without `WSTOPPED`, so the daemon takes
+    each stop with a call that never reaps (`WSTOPPED | WCONTINUED | WNOHANG`); the first version
+    read the stop as the program's end, with "signal TSTP", and ended the program.
 
 12. **The end of a Mac program.**
-    - **Its exit.** The daemon keeps the leader unreaped once it exits (`waitid` with
+    - **Its process.** In pipe mode the program is the daemon's child. In terminal mode a
+      monitor, the daemon's child forked by `maw_spawn`, leads the session and holds no
+      descriptor, and the program is its child, leading a process group of its own in the
+      terminal's foreground. A session's leader leads an orphaned group, for which macOS discards
+      the terminal's SIGTSTP, so Ctrl-Z did nothing in the first version; sudo has a monitor for
+      the same reason. The monitor stops as the program stops and ends by its status or signal.
+      Signals and the guard reach the program's group; `waitid` and the reap reach the monitor.
+    - **Its exit.** The daemon keeps its child unreaped once it exits (`waitid` with
       `WNOWAIT`), so that its process ID, and the process group's, cannot be reused. It waits
       for the program's output to end, or 250 ms after the exit if a descendant keeps it open,
       as the agent does for exec sessions; ends the streams; reports the exit; sends SIGHUP to
@@ -468,8 +488,10 @@ behind. The figures are medians of 5 runs, with the slowest in parentheses.
 | Cold start to a prompt, against `mawd serve --without-interop` | adds under 20 ms | 844.153 ms against 851.079 ms, so -7 ms: met | 875.503 ms against 879.204 ms, so -4 ms |
 
 Every row of `mac /usr/bin/true` is within 0.4 ms of run 2, and each throughput within 1%.
-Interop's addition to the agent's idle CPU time is 20 ms, two ticks, below run 2's: the median
-with interop is the same 100 ms, and the median without it is 110 ms against 90 ms.
+Interop's addition to the agent's idle CPU time differs from run 2's by 20 ms, two ticks. The
+owner kept official run 2: the difference comes from the baseline without interop, 110 ms
+against 90 ms, at the measurement's 10 ms resolution, while the figure with interop was 100 ms in
+both runs. For later development runs the limit of this row is 20 ms.
 
 ## Consequences
 
