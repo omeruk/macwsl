@@ -75,8 +75,8 @@ The first three keep host-opened connections and add a window for the output dir
    from the system's random number generator and registers it, so that a slow connect does
    not use up the nonce's lifetime (`DialBackGate.openSessionConnection`). It then sends its
    version and `dialBack` with the nonce together, and checks the agent's version before it
-   reads the reply. The agent binds the highest free source port below 1024, counting down
-   from 1023 and skipping ports in use, connects to port 19800 within **2 seconds**, queues a `dialBackNonce` frame as the
+   reads the reply. The agent binds a free source port below 1024, rotating from 1023 down
+   (decision record 0025, decision 2) and skipping ports in use, connects to port 19800 within **2 seconds**, queues a `dialBackNonce` frame as the
    connection's first frame, replies `dialedBack`, and serves the dialed connection like a
    new one, in the request connection's slot of its 64. If it cannot, it replies
    `dialBackFailed` with the reason. The protocol version becomes 3 (docs/protocol.md,

@@ -193,8 +193,9 @@ host                                    agent
    the agent's listener closes connections from any other context ID before reading
    (docs/security.md). On a connection that the agent dialed, `dialBack` is a protocol
    violation, and so it is during an exec session.
-2. The agent binds the highest free source port below 1024, counting down from 1023 and
-   skipping ports in use, and connects to the host's port 19800 with a timeout of 2 seconds.
+2. The agent binds a free source port below 1024, counting down from one below the last
+   dial's first and around from 1 to 1023, skipping ports in use, and connects to the host's
+   port 19800 with a timeout of 2 seconds.
    If no port is free, binding fails for another reason, or the connection fails or times out,
    it replies `error` with code `dialBackFailed` and closes the request connection.
 3. Otherwise it queues a `dialBackNonce` frame with the request's nonce as the first frame of
