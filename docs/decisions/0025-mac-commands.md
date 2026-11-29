@@ -491,17 +491,19 @@ average of 1.83 at the start (2.50 and 2.47 over 5 and 15 minutes). It checks th
 corrections of both reviews, made after run 2, did not change the figures. Nothing was left
 behind. The second ran the same way after the full integration run passed at `2f1eeac` with its
 guest files (Guest run 46289735556), at a load average of 1.85 (2.68 and 2.56), after the
-monitor of decision 12 and the corrections of the owner's checks of `744a6f4`. The figures are
-medians of 5 runs, with the slowest in parentheses.
+monitor of decision 12 and the corrections of the owner's checks of `744a6f4`. The third ran
+at `4a9f989`, the pull request's final head, with its guest files (Guest run 46317348943), at
+a load average of 1.91 (2.31 and 2.26). The figures are medians of 5 runs, with the slowest
+in parentheses.
 
-| Measurement | Target | First, at `744a6f4` | Second, at `2f1eeac` | Official run 2 |
-|---|---|---|---|---|
-| A warm `mac /usr/bin/true` in pipe mode | under 30 ms | 3.958 ms (4.267 ms): met | 4.033 ms (4.356 ms): met | 4.014 ms |
-| A warm `mac /usr/bin/true` in terminal mode | under 30 ms | 6.236 ms (7.545 ms): met | 7.087 ms (8.034 ms): met | 6.556 ms |
-| A copy of `/usr/bin/true` under `/mnt/mac` through `binfmt_misc`, against `mac /usr/bin/true` in the same runs | report | 4.492 ms (4.506 ms) against 3.965 ms, so 0.527 ms | 4.486 ms (4.515 ms) against 4.035 ms, so 0.451 ms | 4.606 ms against 4.151 ms, so 0.455 ms |
-| 1 GiB through a Mac `/bin/cat`, against `maw -e cat` | report | 243.848 MB/s (242.986 MB/s) against 236.958 MB/s (235.766 MB/s) | 246.677 MB/s (243.737 MB/s) against 238.518 MB/s (237.587 MB/s) | 243.470 MB/s against 235.700 MB/s |
-| The agent's CPU time per minute on an idle machine, against `mawd serve --without-interop` | report | 100 ms (120 ms) against 110 ms (110 ms), so -10 ms | 90 ms (110 ms) against 100 ms (110 ms), so -10 ms | 100 ms against 90 ms, so 10 ms |
-| Cold start to a prompt, against `mawd serve --without-interop` | adds under 20 ms | 844.153 ms against 851.079 ms, so -7 ms: met | 830.653 ms against 872.778 ms, so -42 ms: met | 875.503 ms against 879.204 ms, so -4 ms |
+| Measurement | Target | First, at `744a6f4` | Second, at `2f1eeac` | Third, at `4a9f989` | Official run 2 |
+|---|---|---|---|---|---|
+| A warm `mac /usr/bin/true` in pipe mode | under 30 ms | 3.958 ms (4.267 ms): met | 4.033 ms (4.356 ms): met | 4.038 ms (4.143 ms): met | 4.014 ms |
+| A warm `mac /usr/bin/true` in terminal mode | under 30 ms | 6.236 ms (7.545 ms): met | 7.087 ms (8.034 ms): met | 7.171 ms (7.194 ms): met | 6.556 ms |
+| A copy of `/usr/bin/true` under `/mnt/mac` through `binfmt_misc`, against `mac /usr/bin/true` in the same runs | report | 4.492 ms (4.506 ms) against 3.965 ms, so 0.527 ms | 4.486 ms (4.515 ms) against 4.035 ms, so 0.451 ms | 4.567 ms (4.576 ms) against 4.027 ms, so 0.540 ms | 4.606 ms against 4.151 ms, so 0.455 ms |
+| 1 GiB through a Mac `/bin/cat`, against `maw -e cat` | report | 243.848 MB/s (242.986 MB/s) against 236.958 MB/s (235.766 MB/s) | 246.677 MB/s (243.737 MB/s) against 238.518 MB/s (237.587 MB/s) | 243.338 MB/s (238.200 MB/s) against 235.267 MB/s (229.513 MB/s) | 243.470 MB/s against 235.700 MB/s |
+| The agent's CPU time per minute on an idle machine, against `mawd serve --without-interop` | report | 100 ms (120 ms) against 110 ms (110 ms), so -10 ms | 90 ms (110 ms) against 100 ms (110 ms), so -10 ms | 80 ms (120 ms) against 80 ms (100 ms), so 0 ms | 100 ms against 90 ms, so 10 ms |
+| Cold start to a prompt, against `mawd serve --without-interop` | adds under 20 ms | 844.153 ms against 851.079 ms, so -7 ms: met | 830.653 ms against 872.778 ms, so -42 ms: met | 866.238 ms against 871.905 ms, so -6 ms: met | 875.503 ms against 879.204 ms, so -4 ms |
 
 Every row of `mac /usr/bin/true` is within 0.4 ms of run 2, and each throughput within 1%.
 Interop's addition to the agent's idle CPU time differs from run 2's by 20 ms, two ticks. The
@@ -512,7 +514,10 @@ both runs. For later development runs the limit of this row is 20 ms.
 The second run is within every limit: each row of `mac /usr/bin/true` within 1 ms of run 2, the
 largest 0.531 ms in terminal mode, whose start now includes the monitor's fork, a share that was
 not measured; each throughput within 5%, the largest 1.3%; interop's addition to the idle CPU time 20 ms from run 2's, the limit; and the cold
-start's addition under 20 ms, with one run with interop at 1,008 ms.
+start's addition under 20 ms, with one run with interop at 1,008 ms. The third, after the
+redial, the rotated source ports, and the reviews' corrections, is within every limit as well:
+0.615 ms in terminal mode, at most 0.2% in throughput, 10 ms in the idle CPU row, and -6 ms
+added to the cold start.
 
 ## Consequences
 
