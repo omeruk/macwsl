@@ -25,6 +25,9 @@ enum InteropServerTests {
             var dialed: [OwnedDescriptor] = []
             /// While true, the agent's dials wait, as a dialing thread that is slow to run.
             var holdsDials = false
+            /// Dials that fail with ECONNRESET before one connects, as Virtualization.framework
+            /// resets some of many dials at once.
+            var resets = 0
 
             func releaseDials() {
                 lock.withLock {
@@ -76,9 +79,12 @@ enum InteropServerTests {
                 environment: .init(
                     callerCheck: check,
                     dialHost: { () throws(DialBackError) -> OwnedDescriptor in
-                        host.lock.withLock {
+                        let reset = host.lock.withLock { () -> Bool in
                             while host.holdsDials { host.lock.wait() }
+                            defer { host.resets -= 1 }
+                            return host.resets > 0
                         }
+                        if reset { throw .connectFailed(SystemError("connect", code: ECONNRESET)) }
                         var fds: [Int32] = [-1, -1]
                         guard maw_socketpair(&fds) == 0 else {
                             throw .connectFailed(SystemError("socketpair", code: EMFILE))
@@ -186,8 +192,11 @@ enum InteropServerTests {
                     == .macRefused(id: 0, refusal: .invalidRequest, reason: nil))
         }
 
-        @Test func passesTheRequestOnAndHandsTheStreamsToTheClient() throws {
+        /// Four resets before a dial connects are dialed again; a fifth refuses the program.
+        @Test(arguments: [0, 4, 5])
+        func passesTheRequestOnAndHandsTheStreamsToTheClient(resets: Int) throws {
             let fixture = try Self.fixture()
+            fixture.host.lock.withLock { fixture.host.resets = resets }
             let channel = try #require(fixture.channel)
             let client = try Self.connect(fixture.path)
             try Self.send(.macStart(Self.request), to: client)
@@ -202,9 +211,14 @@ enum InteropServerTests {
             let nonce = DialBackNonce.random()
             channel.enqueue(.control(.macAccepted(id: start.id, nonces: [nonce])))
             try channel.flush(until: .now + Self.patience)
+            let reader = Reader(client)
+            if resets > 4 {
+                #expect(
+                    try reader.next().0 == .macRefused(id: 0, refusal: .unreachable, reason: nil))
+                return
+            }
             let dialed = try FrameConnection(try #require(fixture.host.takeDialed()))
             #expect(try dialed.receiveFrame(until: .now + Self.patience).dialBackNonce() == nonce)
-            let reader = Reader(client)
             let (streams, descriptors) = try reader.next()
             #expect(streams == .macStreams(count: 1))
             #expect(descriptors.count == 1)

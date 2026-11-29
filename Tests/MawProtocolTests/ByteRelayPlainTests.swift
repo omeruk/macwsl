@@ -150,6 +150,35 @@ import Testing
         peer.close()
     }
 
+    /// An inherited reader leaves its input alone while `readsWhen` is false, as a terminal
+    /// client in a background job, and reads it once the condition holds again.
+    @Test func readsInheritedInputOnlyWhileItsConditionHolds() throws {
+        let guestInput = try Self.pipePair()
+        let (guestStream, peer) = try Helpers.pair()
+        let guest = Helpers.Ending()
+        let foreground = ConditionLock()
+        nonisolated(unsafe) var isForeground = false
+        let relay = try #require(
+            ByteRelay.start(
+                .inherited(
+                    reader: OwnedDescriptor(dup(guestInput.read.rawValue)), writer: nil,
+                    readsWhen: { foreground.withLock { isForeground } }),
+                stream: guestStream, role: .guest(closeWaitLimit: .seconds(60)),
+                finished: guest.report))
+        try writeAll([0x78], to: guestInput.write.rawValue)
+        usleep(300_000)
+        var request = pollfd(fd: guestInput.read.rawValue, events: Int16(POLLIN), revents: 0)
+        #expect(poll(&request, 1, 0) == 1, "the reader took input in the background")
+        foreground.withLock { isForeground = true }
+        var buffer = [UInt8](repeating: 0, count: 64)
+        request = pollfd(fd: peer.rawValue, events: Int16(POLLIN), revents: 0)
+        #expect(poll(&request, 1, 5_000) > 0, "no input once in the foreground")
+        #expect(read(peer.rawValue, &buffer, buffer.count) > 0)
+        relay.abort()
+        _ = guest.wait()
+        peer.close()
+    }
+
     @Test func stopsTakingInheritedInputOnceItAborts() throws {
         let guestInput = try Self.pipePair()
         let (guestStream, peer) = try Helpers.pair()

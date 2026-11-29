@@ -182,27 +182,35 @@ struct InteropIntegrationTests {
 
     /// The owner's loop, typed into an interactive shell: 20 Mac programs in the background run
     /// to their end and print, as `/bin/echo &` does on Linux. Each client chose terminal mode
-    /// in the background, and the kernel stopped it with SIGTTOU before its output.
+    /// in the background, and the kernel stopped it with SIGTTOU before its output. Five times:
+    /// Virtualization.framework reset about 7 % of the agent's dials in such bursts, before the
+    /// agent dialed again, so that one loop in four printed all 20.
     @Test func runsMacProgramsInTheBackgroundToTheirEnd() async throws {
         let session = try await shellSession()
-        session.type(
-            "for i in $(seq 20); do mac /bin/echo $i & done; wait; echo \"waited-$((20 + 1))\"\r")
-        #expect(
-            await session.waitForOutput(containing: "waited-21", timeout: .seconds(60)),
-            "\(session.output)")
-        let lines = Set(session.output.split(whereSeparator: \.isNewline).map(String.init))
-        #expect(Set((1...20).map(String.init)).isSubset(of: lines), "\(session.output)")
+        for run in 1...5 {
+            let start = session.output.count
+            session.type(
+                "for i in $(seq 20); do mac /bin/echo $i & done; wait; echo \"waited-\(run)-$((1))\"\r"
+            )
+            #expect(
+                await session.waitForOutput(containing: "waited-\(run)-1", timeout: .seconds(60)),
+                "\(session.output)")
+            let lines = Set(
+                session.output.dropFirst(start).split(whereSeparator: \.isNewline).map(String.init))
+            #expect(Set((1...20).map(String.init)).isSubset(of: lines), "\(session.output)")
+        }
         #expect(!session.output.contains("Stopped"), "\(session.output)")
+        #expect(!session.output.contains("Exit 126"), "\(session.output)")
         session.type("exit\r")
         _ = await session.waitForExit(timeout: .seconds(30))
     }
 
-    /// Whether the guest terminal `path` is in canonical mode, as a shell leaves it, rather than
-    /// raw, read from another session.
-    func isCanonical(_ path: String) async throws -> Bool {
+    /// Whether the guest terminal `path` is raw, as `cfmakeraw` leaves it, read from another
+    /// session. Readline at bash's prompt turns `icanon` off too, but keeps `isig` and `opost`.
+    func isRaw(_ path: String) async throws -> Bool {
         let result = try await maw.guestShell("stty -F \(path) -a")
         try #require(result.status == 0, "\(text(result))")
-        return !result.output.contains("-icanon")
+        return result.output.contains("-isig") && result.output.contains("-opost")
     }
 
     /// `mac sleep`, Ctrl-Z, `bg`, `fg`, and Ctrl-C, as for a Linux `sleep`: the job stops with
@@ -211,7 +219,8 @@ struct InteropIntegrationTests {
     /// which sends no SIGCONT to a job that runs, a client in terminal mode makes it raw
     /// again. In terminal mode, Ctrl-Z did nothing: the Mac program led an orphaned process
     /// group, for which macOS discards the terminal's SIGTSTP. In pipe mode, the daemon took
-    /// the stop for the program's end and ended it.
+    /// the stop for the program's end and ended it. After `bg`, a client in terminal mode read
+    /// the shell's next command line, and stopped by SIGTTIN.
     @Test(arguments: ["terminal", "pipe"])
     func controlsAMacProgramAsAJob(_ mode: String) async throws {
         let session = try await shellSession()
@@ -224,24 +233,24 @@ struct InteropIntegrationTests {
         session.type("mac /bin/sleep 600.\(token)\(redirect)\r")
         #expect(await maw.waitForMacProcess(token))
         try await Task.sleep(for: .milliseconds(500))
-        #expect(try await isCanonical(tty) == (mode == "pipe"))
+        #expect(try await isRaw(tty) == (mode == "terminal"))
         session.type([0x1a])
         #expect(await session.waitForOutput(containing: "Stopped"), "\(session.output)")
         session.type("echo \"z=$?\"\r")
         #expect(await session.waitForOutput(containing: "z=148"), "\(session.output)")
-        #expect(try await isCanonical(tty))
+        #expect(try await !isRaw(tty))
         session.type("bg\r")
         #expect(
             await session.waitForOutput(containing: "600.\(token)\(redirect) &"),
             "\(session.output)")
         try await Task.sleep(for: .milliseconds(500))
-        #expect(try await isCanonical(tty), "the client changed the terminal in the background")
+        #expect(try await !isRaw(tty), "the client changed the terminal in the background")
         session.type("jobs; echo \"jobs-$((1 + 1))\"\r")
         #expect(await session.waitForOutput(containing: "jobs-2"), "\(session.output)")
         #expect(session.output.contains("Running"), "\(session.output)")
         session.type("fg\r")
         try await Task.sleep(for: .milliseconds(800))
-        #expect(try await isCanonical(tty) == (mode == "pipe"), "not raw again after fg")
+        #expect(try await isRaw(tty) == (mode == "terminal"), "not raw again after fg")
         session.type([0x03])
         try await Task.sleep(for: .seconds(1))
         session.type("echo \"c=$?\"\r")
