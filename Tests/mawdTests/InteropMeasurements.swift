@@ -41,36 +41,15 @@ struct InteropMeasurements {
               s=$(date +%s%N); \(command) < /dev/null; e=$(date +%s%N); echo "t $(( (e - s) / 1000 ))"
             done
             """)
-        let times = result.lines.compactMap { line -> Double? in
-            line.hasPrefix("t ") ? Double(line.dropFirst(2)).map { $0 / 1000 } : nil
-        }
+        let times = MawIntegration.timedLines(result.output)
         try #require(times.count == 20, "\(result.output)\(result.standardError)")
         return ForwardingMeasurements.median(times)
     }
 
     /// The median, in milliseconds, of 20 runs of `command` typed into an interactive guest
-    /// shell, as a user types it: its standard input and output are the session's terminal, so a
-    /// Mac program runs in terminal mode. Each is timed in the guest, after 3 runs to warm up.
+    /// shell, in terminal mode (`MawIntegration.terminalTimes(of:count:)`).
     func terminalMedian(_ command: String) async throws -> Double {
-        let session = try maw.interactive(["-d", maw.distribution])
-        try #require(
-            await session.waitForPrompt(user: maw.user, host: maw.hostname(of: maw.distribution)))
-        // The end marker is computed, so that the echo of the typed line does not contain it.
-        session.type(
-            "for i in 1 2 3; do \(command); done; for i in $(seq 20); do s=$(date +%s%N);"
-                + " \(command); e=$(date +%s%N); echo \"t $(( (e - s) / 1000 ))\"; done;"
-                + " echo \"measured-$((20 + 1))-end\"\r")
-        try #require(
-            await session.waitForOutput(containing: "measured-21-end", timeout: .seconds(120)),
-            "\(session.output)")
-        let times = session.output.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
-            .compactMap { line -> Double? in
-                line.hasPrefix("t ") ? Double(line.dropFirst(2)).map { $0 / 1000 } : nil
-            }
-        try #require(times.count == 20, "\(session.output)")
-        session.type("exit\r")
-        _ = await session.waitForExit(timeout: .seconds(30))
-        return ForwardingMeasurements.median(times)
+        ForwardingMeasurements.median(try await maw.terminalTimes(of: command, count: 20))
     }
 
     /// A warm `mac /usr/bin/true` to its exit status, in pipe mode from a guest shell whose

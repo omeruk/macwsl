@@ -361,3 +361,29 @@ struct InteropIntegrationTests {
         }
     }
 }
+
+extension InteropIntegrationTests {
+    /// The end-to-end time of a warm Mac program typed into a shell, which a user waits for
+    /// after every command. Integration tests run one at a time (`--no-parallel`), and this
+    /// suite's name keeps it out of the load group too (docs/decisions/0018-test-groups.md).
+    @Suite struct Latency {
+        let maw: MawIntegration
+
+        init() throws {
+            maw = try MawIntegration()
+        }
+
+        /// A warm `mac /usr/bin/true` typed into a shell, timed in the guest, in terminal mode
+        /// and in pipe mode with standard input the terminal. Both once waited for the client's
+        /// terminal reader to see the program's end at its next 100 ms poll, which the guest
+        /// delivered 10 to 20 ms late: about 120 ms each, against 4.3 ms with standard input
+        /// from /dev/null. The bound is far above the 4 to 5 ms without that wait, so that a
+        /// loaded Mac meets it, and below the wait.
+        @Test(arguments: ["mac /usr/bin/true", "mac /usr/bin/true > /dev/null"])
+        func runsAWarmProgramFromATerminalWithoutAWait(_ command: String) async throws {
+            let times = try await maw.terminalTimes(of: command, count: 15)
+            let median = times.sorted()[times.count / 2]
+            #expect(median < 50, "median \(median) ms of \(times)")
+        }
+    }
+}

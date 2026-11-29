@@ -81,4 +81,36 @@ extension MawIntegration {
         let on = try await run(["--manage", name, "--set-interop", "true"])
         #expect(on.status == 0, "\(on.standardError)")
     }
+
+    /// The times, in milliseconds, of `count` runs of `command` typed into an interactive guest
+    /// shell, as a user types it: its standard input and output are the session's terminal, so
+    /// a Mac program runs in terminal mode. Each run is timed in the guest, from before its
+    /// start to its exit status, after 3 runs to warm up.
+    func terminalTimes(of command: String, count: Int) async throws -> [Double] {
+        let session = try interactive(["-d", distribution])
+        try #require(await session.waitForPrompt(user: user, host: hostname(of: distribution)))
+        // The end marker is computed, so that the echo of the typed line does not contain it.
+        session.type(
+            "for i in 1 2 3; do \(command); done; for i in $(seq \(count)); do s=$(date +%s%N);"
+                + " \(command); e=$(date +%s%N); echo \"t $(( (e - s) / 1000 ))\"; done;"
+                + " echo \"timed-$((\(count) + 1))-end\"\r")
+        try #require(
+            await session.waitForOutput(
+                containing: "timed-\(count + 1)-end", timeout: .seconds(120)),
+            "\(session.output)")
+        let times = Self.timedLines(session.output)
+        try #require(times.count == count, "\(session.output)")
+        session.type("exit\r")
+        _ = await session.waitForExit(timeout: .seconds(30))
+        return times
+    }
+
+    /// The times, in milliseconds, of the lines `t <microseconds>` in `output`. A terminal ends
+    /// its lines with CR LF, which Swift reads as one `Character`, so lines are split on
+    /// `isNewline`, not on CR and LF one at a time.
+    static func timedLines(_ output: String) -> [Double] {
+        output.split(whereSeparator: \.isNewline).compactMap { line -> Double? in
+            line.hasPrefix("t ") ? Double(line.dropFirst(2)).map { $0 / 1000 } : nil
+        }
+    }
 }
