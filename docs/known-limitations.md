@@ -270,11 +270,16 @@ from `main`.
 - **Virtualization.framework can end the host's side of a guest-opened connection.**
   - **Seen:** Rarely, a running session ends with `sessionConnectionEnded`, and in bursts of
     64 sessions an accepted connection is reset. The command may keep running in the guest
-    until the machine stops. The cause is not established.
+    until the machine stops. Mac programs started at once in the background, 20 or more, see
+    some of the agent's dials to port 19802 reset in `connect`, most without reaching the
+    gate; the agent dials those again (decision record 0025, decision 2). The cause is not
+    established.
   - **Evidence:** [docs/daemon.md, "Known limitations"](daemon.md#known-limitations) describes
     what the user sees, the exit status, and the mitigations. Pull request #19, Part 5a and
     "Known limitations and follow-up work", records the investigation: the mid-stream case in
-    1 of 6 full integration runs, the burst case in 2 of 6.
+    1 of 6 full integration runs, the burst case in 2 of 6. Pull request #41: 7 of 100 and 17
+    of 200 Mac programs in bursts of 20 and 40, none in bursts of 5 and 10, and none of 100 run
+    one after another, which reuse the same source ports at once.
   - **Phase:** 12b. Proposed next steps: a burst run with the agent's source port rotated
     instead of reused; a run that keeps each `VZVirtioSocketConnection` open for its session's
     lifetime; and a minimal reproduction outside maw for a Feedback Assistant report. Either

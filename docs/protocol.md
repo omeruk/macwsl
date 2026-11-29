@@ -393,9 +393,10 @@ client        agent                                        host
 3. **Streams.** `MacStart.streams` lists the connections: in terminal mode `terminal`, and
    `error` unless standard error is the terminal too; in pipe mode `input`, `output`, and
    `error` unless `sharedOutput`. For each nonce, in that order, the agent dials 19802 as for
-   `dialBack` (a source port below 1024, within 2 seconds) and sends a `dialBackNonce` frame; the
-   connection is then a [framed byte stream](#framed-byte-streams), whose unused direction carries
-   only its `streamEnd`. Port 19802 has a gate of its own, with the checks of
+   `dialBack` (a source port below 1024, within 2 seconds), again up to four times if `connect`
+   fails with ECONNRESET, and sends a `dialBackNonce` frame; the connection is then a
+   [framed byte stream](#framed-byte-streams), whose unused direction carries only its
+   `streamEnd`. Port 19802 has a gate of its own, with the checks of
    [Dial-back](#dial-back), item 4. The agent hands the connections to the client in one
    `macStreams` frame, with the descriptors (`SCM_RIGHTS`), and keeps no copy. It holds
    `macStarted`, `macStopped`, and `macExited` for a client until that frame has gone, so that

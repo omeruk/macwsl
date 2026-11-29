@@ -144,7 +144,13 @@ belong to pull request B and are recorded in decision record 0026.
      `DialBackGate`, on vsock port **19802** (`AgentProtocol.interopStreamPort`, `0x4D5A`),
      with budgets of its own, and answers with the nonces.
    - The agent dials 19802 once per stream from a source port below 1024, sends the nonce
-     frame first, and passes each connection to the client with `SCM_RIGHTS`.
+     frame first, and passes each connection to the client with `SCM_RIGHTS`. A dial that
+     `connect` ends with ECONNRESET, before any byte is sent, is repeated up to four times, 10
+     to 80 ms apart; the nonce is still unused. Virtualization.framework reset 7 of 100 and 17
+     of 200 programs' dials in bursts of 20 and 40 programs in the background, none of 25 and
+     50 in bursts of 5 and 10, and none of 100 programs run one after another, which reuse the
+     same source ports at once; the gate saw at most one of these connections. Why the
+     framework resets them is not known ([known limitations](../known-limitations.md)).
    - The client relays its own standard input, output, and error; the daemon relays each
      stream to a pipe or a pseudo-terminal of the Mac program's. The daemon starts the program
      once every stream has arrived, and reports its start and its end on the channel.
@@ -202,8 +208,10 @@ belong to pull request B and are recorded in decision record 0026.
      reports some: a program that does not read runs to its end, and a read stops the client by
      SIGTTIN, as for a Linux program. The first version chose terminal mode there, and the kernel
      stopped the client by SIGTTOU at `tcsetattr`. A client in terminal mode that `bg` continues
-     leaves the terminal alone, and makes it raw again once `fg` gives it back; one started in
-     the background stays in pipe mode.
+     leaves the terminal alone and does not read it, not even when `poll(2)` reports the
+     shell's input, and makes it raw again once `fg` gives it back; one started in the
+     background stays in pipe mode. **The cost:** such a Mac program waits for its input until
+     `fg`, where a Linux program would stop by SIGTTIN, so `jobs` shows it running.
    - This is ssh's rule for interactive sessions. **The cost:** a Mac program sees a terminal
      only in terminal mode, so `echo x | mac ls` lists one name per line, as `ls | cat` does,
      although the guest's standard output is a terminal.
