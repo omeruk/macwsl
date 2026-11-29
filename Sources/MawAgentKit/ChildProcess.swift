@@ -168,7 +168,7 @@ final class ChildProcess {
                             gid: gid_t(plan.credentials?.gid ?? 0),
                             groups: groupPointer.baseAddress, group_count: groupPointer.count,
                             fallback_directory: fallbackPointer,
-                            inherited_fd: plan.inheritedDescriptor ?? -1)
+                            inherited_fd: plan.inheritedDescriptor ?? -1, monitored_program: nil)
                         return maw_spawn(&options, &pid, &stage, &directoryError)
                     }
                 }

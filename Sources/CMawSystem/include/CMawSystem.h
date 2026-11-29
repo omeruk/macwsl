@@ -49,6 +49,12 @@ typedef struct maw_spawn_options {
     /// A descriptor that the child gets as descriptor 3, not close-on-exec, or -1 for none.
     /// Every other descriptor above 2 is closed on exec.
     int inherited_fd;
+    /// macOS, with `controlling_terminal`: NULL, or where to store the program's process ID.
+    /// The session's leader then stays as a monitor, and the program is its child, leading a
+    /// process group of its own in the terminal's foreground: a group that is not orphaned,
+    /// so that the terminal's stop signals reach it. The monitor holds no descriptor, stops
+    /// when the program stops, and ends as it ends.
+    pid_t *monitored_program;
 } maw_spawn_options;
 
 /// The step at which a failed `maw_spawn` stopped.

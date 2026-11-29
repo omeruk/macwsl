@@ -4,6 +4,7 @@ import Foundation
 import MawCore
 import MawProtocol
 import Testing
+import os
 
 @testable import MawDaemonKit
 
@@ -206,6 +207,80 @@ import Testing
         #expect(kill(process.pid, 0) != 0)
     }
 
+    /// Counts the stops that `waitForExit` reports, while it waits on a thread of its own.
+    final class Stops: Sendable {
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let exit = OSAllocatedUnfairLock<MacProgramExit?>(initialState: nil)
+
+        init(_ process: MacProgramProcess) {
+            _ = startDetachedThread { [self] in
+                let ended = process.waitForExit { self.count.withLock { $0 += 1 } }
+                exit.withLock { $0 = ended }
+            }
+        }
+
+        func wait(for condition: @Sendable () -> Bool) async -> Bool {
+            for _ in 0..<200 {
+                if condition() { return true }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return false
+        }
+    }
+
+    /// macOS's `waitid` reports a stop even without `WSTOPPED`. The stop was taken for the
+    /// program's end with "signal TSTP", and the daemon then ended the program.
+    @Test func reportsAStopWithoutTakingItForTheEnd() async throws {
+        let pipes = Pipes()
+        let process = try MacProgramProcess.start(launch("/bin/sleep", ["30"], pipes: pipes))
+        pipes.closeChildEnds()
+        defer { pipes.closeAll() }
+        let stops = Stops(process)
+        process.send(.tstp)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        process.send(.cont)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(stops.exit.withLock { $0 } == nil)
+        process.send(.term)
+        #expect(await stops.wait { stops.exit.withLock { $0 } != nil })
+        #expect(stops.exit.withLock { $0 } == .signaled(.term, macNumber: SIGTERM))
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    /// In terminal mode the program is the child of a monitor that leads its session, so its
+    /// group is not orphaned: Ctrl-Z stops it, the monitor stops with it, and both continue.
+    /// As the session's leader, the program's group was orphaned, and macOS discarded the
+    /// terminal's SIGTSTP. The monitor ends as the program ends.
+    @Test func stopsATerminalProgramAtCtrlZAndContinuesIt() async throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                environment: MacEnvironment.build(
+                    daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        close(secondary)
+        process.setTerminalPrimary(primary)
+        #expect(process.child != process.pid)
+        #expect(tcgetpgrp(primary) == process.pid)
+        let stops = Stops(process)
+        try await Task.sleep(for: .milliseconds(200))
+        var suspend: UInt8 = 0x1a
+        #expect(write(primary, &suspend, 1) == 1)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        process.send(.cont)
+        try await Task.sleep(for: .milliseconds(200))
+        var interrupt: UInt8 = 0x03
+        #expect(write(primary, &interrupt, 1) == 1)
+        #expect(await stops.wait { stops.exit.withLock { $0 } != nil })
+        #expect(stops.exit.withLock { $0 } == .signaled(.int, macNumber: SIGINT))
+        await process.finish(grace: .milliseconds(100))
+        #expect(kill(process.child, 0) != 0)
+    }
+
     @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
         let pipes = Pipes()
         let process = try MacProgramProcess.start(launch("/bin/sleep", ["0.3"], pipes: pipes))
@@ -267,7 +342,7 @@ import Testing
         close(primary)
         try await Task.sleep(for: .milliseconds(300))
         var info = siginfo_t()
-        #expect(waitid(P_PID, id_t(process.pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+        #expect(waitid(P_PID, id_t(process.child), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
         #expect(info.si_pid == 0, "the program ended when the caller closed its terminal")
         process.send(.term)
         #expect(process.waitForExit() == .signaled(.term, macNumber: SIGTERM))

@@ -81,14 +81,17 @@ public enum MacProgramExit: Equatable, Sendable, CustomStringConvertible {
 
 /// A Mac program that the daemon started, and its process group.
 ///
-/// The program leads a process group of its own, in pipe mode, or a session whose controlling
-/// terminal is its pseudo-terminal, in terminal mode. Once it exits, it is kept unreaped (a
-/// zombie) until `finish(grace:)` has ended what remains of its process group, so that its
-/// process ID, and with it the group's, cannot be reused by another program while the daemon
-/// still signals the group.
+/// The program leads a process group of its own. In terminal mode it is the child of a monitor
+/// that leads a session whose controlling terminal is its pseudo-terminal (`maw_spawn`'s
+/// `monitored_program`), so that its group is not orphaned and Ctrl-Z can stop it. The
+/// daemon's child, the program or its monitor, is kept unreaped (a zombie) once it exits,
+/// until `finish(grace:)` has ended what remains of the program's group, so that the process
+/// ID cannot be reused by another program while the daemon still signals the group.
 public final class MacProgramProcess: @unchecked Sendable {
-    /// The process ID, which is also the process group's.
+    /// The program's process ID, which is also its process group's.
     public let pid: pid_t
+    /// The daemon's child, which `waitid` sees: the program, or in terminal mode its monitor.
+    let child: pid_t
     /// When the process started, so that a process ID that was reused can be told apart.
     public let startTime: (seconds: UInt64, microseconds: UInt64)
     /// Whether it runs in a pseudo-terminal.
@@ -99,8 +102,9 @@ public final class MacProgramProcess: @unchecked Sendable {
     private var reaped = false
     private var terminalPrimary: Int32 = -1
 
-    private init(pid: pid_t, terminal: Bool) {
+    private init(pid: pid_t, child: pid_t, terminal: Bool) {
         self.pid = pid
+        self.child = child
         self.terminal = terminal
         var seconds: UInt64 = 0
         var microseconds: UInt64 = 0
@@ -134,10 +138,12 @@ public final class MacProgramProcess: @unchecked Sendable {
     {
         let path = try resolve(launch.program)
         var pid: pid_t = 0
+        var program: pid_t = 0
         let code = withCStrings(launch.arguments) { argv in
             withCStrings(launch.environment) { envp in
                 if launch.terminal {
-                    return spawnInTerminal(path: path, argv: argv, envp: envp, launch, &pid)
+                    return spawnInTerminal(
+                        path: path, argv: argv, envp: envp, launch, &pid, &program)
                 }
                 return maw_spawn_program(
                     path, argv, envp, launch.workingDirectory, launch.standardInput,
@@ -145,16 +151,18 @@ public final class MacProgramProcess: @unchecked Sendable {
             }
         }
         guard code == 0 else { throw MacProgramSpawnError(code: code) }
-        return MacProgramProcess(pid: pid, terminal: launch.terminal)
+        return MacProgramProcess(
+            pid: launch.terminal ? program : pid, child: pid, terminal: launch.terminal)
     }
 
     /// Terminal mode: `posix_spawn` cannot give a program a controlling terminal on macOS, so
     /// `maw_spawn` forks; its child resets every signal disposition and the mask, starts a
-    /// session, and makes `standardInput` its controlling terminal.
+    /// session, makes `standardInput` its controlling terminal, and stays as the program's
+    /// monitor.
     private static func spawnInTerminal(
         path: String, argv: UnsafePointer<UnsafeMutablePointer<CChar>?>,
         envp: UnsafePointer<UnsafeMutablePointer<CChar>?>, _ launch: MacProgramLaunch,
-        _ pid: inout pid_t
+        _ pid: inout pid_t, _ program: UnsafeMutablePointer<pid_t>
     ) -> Int32 {
         path.withCString { path in
             launch.workingDirectory.withCString { directory in
@@ -170,6 +178,7 @@ public final class MacProgramProcess: @unchecked Sendable {
                 options.set_credentials = 0
                 options.fallback_directory = nil
                 options.inherited_fd = -1
+                options.monitored_program = program
                 var stage = MAW_SPAWN_STAGE_FORK
                 var fallbackError: Int32 = 0
                 return maw_spawn(&options, &pid, &stage, &fallbackError)
@@ -191,15 +200,24 @@ public final class MacProgramProcess: @unchecked Sendable {
         for descriptor in unused where descriptor >= 0 { close(descriptor) }
     }
 
-    /// Waits, blocking, until the program exits, without reaping it.
-    public func waitForExit() -> MacProgramExit {
+    /// Waits, blocking, until the program exits, without reaping it, and calls `stopped` each
+    /// time it stops. macOS's `waitid` reports a stop even without `WSTOPPED`, so each stop
+    /// is taken, with a call that never reaps, before the next wait.
+    public func waitForExit(stopped: () -> Void = {}) -> MacProgramExit {
         if let status = lock.withLock({ exitStatus }) { return status }
         var info = siginfo_t()
-        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0 {
-            guard errno == EINTR else {
-                // ECHILD: reaped already, which only `finish` does.
-                return lock.withLock { exitStatus ?? .exited(code: 255) }
+        while true {
+            if waitid(P_PID, id_t(child), &info, WEXITED | WSTOPPED | WNOWAIT) < 0 {
+                guard errno == EINTR else {
+                    // ECHILD: reaped already, which only `finish` does.
+                    return lock.withLock { exitStatus ?? .exited(code: 255) }
+                }
+                continue
             }
+            guard info.si_code == CLD_STOPPED || info.si_code == CLD_CONTINUED else { break }
+            var taken = siginfo_t()
+            _ = waitid(P_PID, id_t(child), &taken, WSTOPPED | WCONTINUED | WNOHANG)
+            if taken.si_code == CLD_STOPPED { stopped() }
         }
         let status: MacProgramExit =
             info.si_code == CLD_EXITED
@@ -218,6 +236,8 @@ public final class MacProgramProcess: @unchecked Sendable {
         for group in groups() {
             _ = killpg(group, signal.localNumber)
         }
+        // A monitor stops with its program, and continues with it.
+        if signal == .cont, child != pid, !lock.withLock({ reaped }) { kill(child, SIGCONT) }
     }
 
     /// The process groups that signals reach: the program's own, and in terminal mode the
@@ -258,7 +278,7 @@ public final class MacProgramProcess: @unchecked Sendable {
             // The program has exited (`waitForExit` above), so the reap never waits: WNOHANG
             // keeps it from blocking a thread of the cooperative pool in any case.
             var status: Int32 = 0
-            while waitpid(pid, &status, WNOHANG) < 0 && errno == EINTR {}
+            while waitpid(child, &status, WNOHANG) < 0 && errno == EINTR {}
             if terminalPrimary >= 0 {
                 close(terminalPrimary)
                 terminalPrimary = -1

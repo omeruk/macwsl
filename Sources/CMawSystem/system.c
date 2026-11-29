@@ -230,6 +230,41 @@ struct spawn_failure {
 // The stage of a record that the child writes when it entered `fallback_directory`, after
 // which it goes on. It is not a `maw_spawn_stage`, because it is not a failure.
 #define SPAWN_RECORD_FELL_BACK 100
+// The record of the monitor, whose error field is the program's process ID.
+#define SPAWN_RECORD_PROGRAM 101
+
+#if defined(__APPLE__)
+// The monitor of `monitored_program`, with every signal blocked: async-signal-safe calls only.
+__attribute__((noreturn)) static void monitor_program(pid_t program, int report, int limit) {
+    struct spawn_failure record = {SPAWN_RECORD_PROGRAM, (int)program};
+    while (write(report, &record, sizeof record) < 0 && errno == EINTR) {
+    }
+    for (int fd = 0; fd < limit; fd++) {
+        close(fd);
+    }
+    siginfo_t info;
+    for (;;) {
+        if (waitid(P_PID, (id_t)program, &info, WEXITED | WSTOPPED) < 0) {
+            if (errno != EINTR) {
+                _exit(255);
+            }
+        } else if (info.si_code == CLD_STOPPED) {
+            kill(getpid(), SIGSTOP); // for the daemon's waitid; the daemon continues both
+        } else if (info.si_code == CLD_EXITED) {
+            _exit(info.si_status);
+        } else if (info.si_code != CLD_CONTINUED) {
+            struct rlimit none = {0, 0};
+            setrlimit(RLIMIT_CORE, &none);
+            sigset_t only;
+            sigemptyset(&only);
+            sigaddset(&only, info.si_status);
+            sigprocmask(SIG_UNBLOCK, &only, NULL);
+            kill(getpid(), info.si_status);
+            _exit(128 + info.si_status);
+        }
+    }
+}
+#endif
 
 // Runs in the child between fork and execve: async-signal-safe calls only.
 __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *options,
@@ -250,6 +285,21 @@ __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *optio
         if (setsid() < 0 || ioctl(options->stdin_fd, TIOCSCTTY, 0) < 0) {
             goto fail;
         }
+#if defined(__APPLE__)
+        if (options->monitored_program != NULL) {
+            pid_t program = fork();
+            if (program < 0) {
+                goto fail;
+            }
+            if (program > 0) {
+                monitor_program(program, report, descriptor_limit);
+            }
+            // SIGTTOU is blocked, so the group takes the foreground from the background.
+            if (setpgid(0, 0) < 0 || tcsetpgrp(options->stdin_fd, getpid()) < 0) {
+                goto fail;
+            }
+        }
+#endif
     } else if (setpgid(0, 0) < 0) {
         goto fail;
     }
@@ -392,6 +442,12 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
         } while (count < 0 && errno == EINTR);
         if (count == (ssize_t)sizeof failure && failure.stage == SPAWN_RECORD_FELL_BACK) {
             *fallback_error = failure.error != 0 ? failure.error : EIO;
+            continue;
+        }
+        if (count == (ssize_t)sizeof failure && failure.stage == SPAWN_RECORD_PROGRAM) {
+            if (options->monitored_program != NULL) {
+                *options->monitored_program = (pid_t)failure.error;
+            }
             continue;
         }
         break;

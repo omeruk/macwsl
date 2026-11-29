@@ -40,13 +40,15 @@ public enum MacClient {
         /// Whether standard output and standard error are the same open file.
         public var outputIsError: Bool
         public var windowSize: (rows: UInt16, columns: UInt16)?
+        /// Whether the process group is the terminal's; a background job runs in pipe mode.
+        public var isForeground: Bool
 
         public init(
             arguments: [String]?, environment: [String: String],
             invalidEnvironmentNames: Set<String> = [], workingDirectory: String?,
             shareMounted: Bool, realPath: @escaping @Sendable (String) -> String?,
             terminals: (input: Bool, output: Bool, error: Bool), outputIsError: Bool,
-            windowSize: (rows: UInt16, columns: UInt16)?
+            windowSize: (rows: UInt16, columns: UInt16)?, isForeground: Bool = true
         ) {
             self.arguments = arguments
             self.environment = environment
@@ -57,6 +59,7 @@ public enum MacClient {
             self.terminals = terminals
             self.outputIsError = outputIsError
             self.windowSize = windowSize
+            self.isForeground = isForeground
         }
     }
 
@@ -121,7 +124,7 @@ public enum MacClient {
                     + "directory.\n")
         }
         var terminal: MacTerminal?
-        if context.terminals.input && context.terminals.output {
+        if context.terminals.input && context.terminals.output && context.isForeground {
             let type = context.environment["TERM"].flatMap {
                 MacEnvironment.isTerminalType($0) ? $0 : nil
             }
@@ -274,7 +277,8 @@ public enum MacClient {
                     return String(validatingCString: resolved)
                 },
                 terminals: (isatty(0) == 1, isatty(1) == 1, isatty(2) == 1),
-                outputIsError: sameFile, windowSize: size.map { (rows: $0.0, columns: $0.1) })
+                outputIsError: sameFile, windowSize: size.map { (rows: $0.0, columns: $0.1) },
+                isForeground: tcgetpgrp(STDIN_FILENO) == getpgrp())
         }
     }
 #endif
@@ -350,6 +354,8 @@ extension MacClient {
         private var readers: [ByteRelay] = []
         private var openRelays = 0
         private var savedTerminal: termios?
+        private var raw = false
+        private var ended = false
 
         init(agent: OwnedDescriptor, start: MacStart, streams: Streams, name: String) {
             self.agent = agent
@@ -362,6 +368,7 @@ extension MacClient {
             signal(SIGPIPE, SIG_IGN)
             send(.macStart(start))
             let ending = converse()
+            lock.withLock { ended = true }
             restoreTerminal()
             return ending
         }
@@ -423,6 +430,8 @@ extension MacClient {
                             return pendingSignals
                         }
                         for signal in queued { send(.macSignal(id: 0, signal: signal)) }
+                    case .macStopped:
+                        stopAsTheProgramDid()
                     case .macExited(_, let exit):
                         finish()
                         switch exit {
@@ -441,7 +450,7 @@ extension MacClient {
         /// Relays each stream's connection to this process's own descriptor, never made
         /// nonblocking (`ByteRelay.Plain.inherited`).
         private func startRelays(_ connections: [Int32]) {
-            if start.terminal != nil { enterRawMode() }
+            takeTerminal()
             for (stream, connection) in zip(start.streams, connections) {
                 let plain: ByteRelay.Plain
                 switch stream {
@@ -491,17 +500,62 @@ extension MacClient {
 
         // MARK: The terminal
 
-        private func enterRawMode() {
+        private var isForeground: Bool { tcgetpgrp(streams.input) == getpgrp() }
+
+        /// In terminal mode, makes the terminal raw, in the foreground only: a background job
+        /// may not change it. After `bg`, a thread waits for `fg`, which sends it no SIGCONT.
+        private func takeTerminal() {
+            guard start.terminal != nil else { return }
+            guard isForeground else {
+                _ = startDetachedThread { [self] in
+                    while !isForeground {
+                        if lock.withLock({ ended }) { return }
+                        usleep(100_000)
+                    }
+                    takeTerminal()
+                    sendWindowSize()
+                }
+                return
+            }
             var settings = termios()
-            guard tcgetattr(streams.input, &settings) == 0 else { return }
-            lock.withLock { savedTerminal = settings }
+            let first = lock.withLock { () -> Bool in
+                guard !raw, !ended, tcgetattr(streams.input, &settings) == 0 else { return false }
+                raw = true
+                savedTerminal = settings
+                return true
+            }
+            guard first else { return }
             cfmakeraw(&settings)
             _ = tcsetattr(streams.input, TCSANOW, &settings)
         }
 
         private func restoreTerminal() {
-            guard var settings = lock.withLock({ savedTerminal }) else { return }
+            let saved = lock.withLock { () -> termios? in
+                defer { raw = false }
+                return raw ? savedTerminal : nil
+            }
+            guard var settings = saved else { return }
             _ = tcsetattr(streams.input, TCSANOW, &settings)
+        }
+
+        /// The Mac program stopped: the client stops by SIGTSTP, as a Linux program at Ctrl-Z.
+        private func stopAsTheProgramDid() {
+            restoreTerminal()
+            var set = sigset_t()
+            sigemptyset(&set)
+            sigaddset(&set, SIGTSTP)
+            pthread_sigmask(SIG_UNBLOCK, &set, nil)
+            raise(SIGTSTP)
+            pthread_sigmask(SIG_BLOCK, &set, nil)
+        }
+
+        private func sendWindowSize() {
+            var rows: UInt16 = 0
+            var columns: UInt16 = 0
+            guard start.terminal != nil,
+                maw_get_window_size(streams.output, &rows, &columns) == 0, rows > 0, columns > 0
+            else { return }
+            send(.macResize(id: 0, size: TerminalSize(rows: rows, columns: columns)))
         }
 
         // MARK: Signals
@@ -530,23 +584,11 @@ extension MacClient {
         private func received(_ signal: Signal) {
             switch signal {
             case .winch:
-                var rows: UInt16 = 0
-                var columns: UInt16 = 0
-                guard start.terminal != nil,
-                    maw_get_window_size(streams.output, &rows, &columns) == 0, rows > 0, columns > 0
-                else { return }
-                send(.macResize(id: 0, size: TerminalSize(rows: rows, columns: columns)))
-            case .tstp:
-                forward(.tstp)
-                // Stop as a Linux program would, with the terminal as the shell expects it.
-                restoreTerminal()
-                kill(getpid(), SIGSTOP)
+                sendWindowSize()
             case .cont:
-                if start.terminal != nil, let saved = lock.withLock({ savedTerminal }) {
-                    var settings = saved
-                    cfmakeraw(&settings)
-                    _ = tcsetattr(streams.input, TCSANOW, &settings)
-                }
+                // `fg` gives the terminal back before SIGCONT; `bg` does not.
+                takeTerminal()
+                sendWindowSize()
                 forward(.cont)
             default:
                 forward(signal)

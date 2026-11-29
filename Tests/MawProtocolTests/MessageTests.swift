@@ -83,6 +83,13 @@ import Testing
         #expect(try Frame.control(message).controlMessage() == message)
     }
 
+    @Test(arguments: [
+        ControlMessage.macStarted(id: 4), .macStopped(id: 4), .macExited(id: 4, exit: .code(1)),
+    ])
+    func roundTripsAProgramsState(_ message: ControlMessage) throws {
+        #expect(try Frame.control(message).controlMessage() == message)
+    }
+
     @Test func coversEveryMessageName() {
         let names = Set(Self.everyMessage.map(\.name))
         #expect(

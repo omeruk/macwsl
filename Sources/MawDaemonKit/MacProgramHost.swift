@@ -511,15 +511,24 @@
             if program.ended {
                 end(id, program, resetStreams: true)
             }
+            let stopped: @Sendable () -> Void = { [weak self] in
+                Task { await self?.stopped(id) }
+            }
             Task { [weak self] in
                 let exit = await runOnDedicatedThread { () -> MacProgramExit in
-                    process.waitForExit()
+                    process.waitForExit(stopped: stopped)
                 }
                 await self?.exited(id, exit)
             }
         }
 
         // MARK: A program's end
+
+        /// The program stopped, as by Ctrl-Z: the client stops too, as a Linux program would.
+        private func stopped(_ id: UInt32) {
+            guard let program = programs[id], program.exit == nil else { return }
+            program.link.send(.control(.macStopped(id: id)))
+        }
 
         private func outputEnded(_ id: UInt32) {
             guard let program = programs[id] else { return }

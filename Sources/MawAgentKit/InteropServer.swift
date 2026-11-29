@@ -354,6 +354,8 @@ public final class InteropServer: @unchecked Sendable {
             guard let client = lock.withLock({ clients[id] }) else { return }
             client.writeLock.withLock { client.started = true }
             client.sendAfterStreams(.macStarted(id: 0))
+        case .macStopped(let id):
+            lock.withLock { clients[id] }?.sendAfterStreams(.macStopped(id: 0))
         case .macExited(let id, let exit):
             guard let client = lock.withLock({ clients[id] }) else { return }
             client.writeLock.withLock { client.finished = true }

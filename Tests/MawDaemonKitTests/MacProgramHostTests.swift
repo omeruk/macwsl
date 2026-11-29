@@ -186,6 +186,30 @@ enum MacProgramHostTests {
             _ = try Self.drain(streams[0])
         }
 
+        /// Ctrl-Z in pipe mode: the program stops, the agent hears `macStopped`, and the
+        /// program goes on once continued. The stop was reported as the program's end, with
+        /// "signal TSTP", and the program was then ended.
+        @Test func reportsAStopAndGoesOnAfterIt() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            try agent.send(.macStart(Self.start(["/bin/sleep", "30"])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            try agent.send(.macSignal(id: 1, signal: .tstp))
+            #expect(try agent.next() == .macStopped(id: 1))
+            try agent.send(.macSignal(id: 1, signal: .cont))
+            try await Task.sleep(for: .milliseconds(300))
+            try agent.send(.macSignal(id: 1, signal: .term))
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.term)))
+            for stream in streams { stream.close() }
+        }
+
         @Test func reportsAProgramThatDoesNotExist() async throws {
             let agent = FakeAgent()
             let host = Self.host(agent)

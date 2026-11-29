@@ -51,6 +51,8 @@ public enum ControlMessage: Equatable, Sendable {
     case macStreams(count: UInt8)
     /// Interop, host to guest: the program has started.
     case macStarted(id: UInt32)
+    /// Interop, host to guest: the program has stopped, as by Ctrl-Z; the client stops too.
+    case macStopped(id: UInt32)
     /// Interop, host to guest: the program has ended; the last message about it.
     case macExited(id: UInt32, exit: MacExit)
     /// Interop, guest to host: a signal that the client received, for the program.
@@ -131,6 +133,7 @@ public enum ControlMessage: Equatable, Sendable {
         case .macRefused: "macRefused"
         case .macStreams: "macStreams"
         case .macStarted: "macStarted"
+        case .macStopped: "macStopped"
         case .macExited: "macExited"
         case .macSignal: "macSignal"
         case .macResize: "macResize"
@@ -722,7 +725,7 @@ extension ControlMessage: Codable {
                 MacRefusedFields(id: id, refusal: refusal, reason: reason), forKey: key)
         case .macStreams(let count):
             try container.encode(MacStreamsFields(count: count), forKey: key)
-        case .macStarted(let id), .macEnd(let id):
+        case .macStarted(let id), .macStopped(let id), .macEnd(let id):
             try container.encode(MacIDFields(id: id), forKey: key)
         case .macExited(let id, .code(let code)):
             try container.encode(MacExitedFields(id: id, code: code), forKey: key)
@@ -891,6 +894,8 @@ extension ControlMessage: Codable {
             self = .macStreams(count: count)
         case "macStarted":
             self = .macStarted(id: try container.decode(MacIDFields.self, forKey: key).id)
+        case "macStopped":
+            self = .macStopped(id: try container.decode(MacIDFields.self, forKey: key).id)
         case "macEnd":
             self = .macEnd(id: try container.decode(MacIDFields.self, forKey: key).id)
         case "macExited":

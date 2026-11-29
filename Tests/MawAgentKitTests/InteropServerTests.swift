@@ -233,6 +233,7 @@ enum InteropServerTests {
             }
             channel.enqueue(.control(.macAccepted(id: start.id, nonces: [DialBackNonce.random()])))
             channel.enqueue(.control(.macStarted(id: start.id)))
+            channel.enqueue(.control(.macStopped(id: start.id)))
             channel.enqueue(.control(.macExited(id: start.id, exit: .code(0))))
             try channel.flush(until: .now + Self.patience)
             usleep(200_000)
@@ -242,6 +243,7 @@ enum InteropServerTests {
             #expect(first == .macStreams(count: 1))
             for descriptor in descriptors { close(descriptor) }
             #expect(try reader.next().0 == .macStarted(id: 0))
+            #expect(try reader.next().0 == .macStopped(id: 0))
             #expect(try reader.next().0 == .macExited(id: 0, exit: .code(0)))
             _ = fixture.host.takeDialed()
         }
@@ -514,6 +516,21 @@ enum InteropServerTests {
         #expect(start((false, true, true))?.terminal == nil)
         #expect(start((true, false, false))?.streams == [.input, .output, .error])
         #expect(start((false, false, false), outputIsError: true)?.streams == [.input, .output])
+    }
+
+    /// A background job, such as `mac /bin/echo 1 &` in an interactive shell, may not change
+    /// the terminal's settings: its client runs in pipe mode, even with terminals for its
+    /// standard streams. In terminal mode, the kernel stopped it with SIGTTOU.
+    @Test func usesNoTerminalInTheBackground() {
+        var context = Self.context(["mac", "/bin/echo", "1"], terminals: (true, true, true))
+        context.isForeground = false
+        guard case .request(let start, _) = MacClient.plan(mode: .launcher, context: context)
+        else {
+            Issue.record("no request")
+            return
+        }
+        #expect(start.terminal == nil)
+        #expect(start.streams == [.input, .output, .error])
     }
 
     @Test func wordsEveryRefusalOnOneLine() {
