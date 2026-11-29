@@ -63,8 +63,9 @@ public final class ByteRelay: @unchecked Sendable {
             /// A pseudo-terminal's primary side, `reader` and `writer` alike: an end changes
             /// nothing; the program's exit ends its output.
             case terminal
-            /// Copies of descriptors that the process inherited: never made nonblocking, read
-            /// only once `poll(2)` reports input, and an end changes nothing.
+            /// Copies of descriptors that the process inherited: never made nonblocking here,
+            /// read only once `poll(2)` reports input, with EAGAIN as none, and an end changes
+            /// nothing.
             case inherited
         }
 
@@ -327,6 +328,8 @@ public final class ByteRelay: @unchecked Sendable {
                 if isAborted { break }
                 sendEnd()
                 break
+            } else if plainKind == .inherited, Self.mustWait(errno) {
+                continue  // input that another reader took: the poll with the wake pipe again
             } else if Self.mustWait(errno) {
                 // Only a socket's reading side is shut down by `abort()`; pipes and a
                 // pseudo-terminal see it here, within one poll interval.

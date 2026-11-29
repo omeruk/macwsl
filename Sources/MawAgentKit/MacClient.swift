@@ -215,7 +215,16 @@ public enum MacClient {
     /// open, as in `mac cat <&-`: the Mac program then reads its input's end at once, and its
     /// output is discarded, rather than waiting for input that never comes. Internal for tests.
     static func copy(of descriptor: Int32, writing: Bool) -> OwnedDescriptor {
-        let copy = dup(descriptor)
+        // A terminal or a pipe is read through a nonblocking open file description of its own,
+        // which leaves the shell's flags alone: a byte that another reader, such as `less`, takes
+        // first after poll(2) then makes read(2) return EAGAIN instead of blocking the client.
+        var copy: Int32 = -1
+        var info = stat()
+        let shared = fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFIFO
+        if !writing, isatty(descriptor) == 1 || shared {
+            copy = open("/proc/self/fd/\(descriptor)", O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)
+        }
+        if copy < 0 { copy = dup(descriptor) }
         if copy >= 0 { return OwnedDescriptor(copy) }
         return OwnedDescriptor(open("/dev/null", (writing ? O_WRONLY : O_RDONLY) | O_CLOEXEC))
     }
