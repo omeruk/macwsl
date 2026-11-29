@@ -407,8 +407,11 @@ belong to pull request B and are recorded in decision record 0026.
    ask (decision 7) runs any program that the owner can run (decision 4), as the owner, at
    once. A distribution was already as trusted as a program that the owner runs on the Mac
    ([0021](0021-mac-share.md): `/mnt/mac`, `~/Library/LaunchAgents`); interop removes the
-   delay, not a barrier. The only control that holds against guest root is the switch on the
-   Mac.
+   delay, not a barrier. The switch on the Mac (decision 2) expresses the owner's choice and
+   stops guest processes that leave `distro.json` alone, but it is no boundary against guest
+   root or the default user, who can write that file through `/mnt/mac`. Pull request 41's
+   second security review found this: with the present share, decision 2's switch cannot hold
+   against guest root ([known limitations](../known-limitations.md), phase 12).
 2. **Who may ask.** Only the agent sees the caller. A user namespace made by the default user
    reports user ID 1000, and a rootful container 0 (Part 1); both are refused by the namespace
    comparison. Systemd services with private namespaces (`PrivateTmp=`, `ProtectSystem=`) and
@@ -416,7 +419,8 @@ belong to pull request B and are recorded in decision record 0026.
    another process lends it the right to ask, which that user already has. Containers were made
    with `unshare` only; Docker was not available.
 3. **The daemon decides.** Guest root can replace the agent and let any guest process, or a
-   container, ask; it cannot pass the switch or the limits.
+   container, ask; it cannot pass the limits, and passes the switch only by writing
+   `distro.json` (item 1).
 4. **What a request cannot do.** Choose the Mac user; raise a privilege (maw adds no `sudo`, no
    authorization prompt, and no set-user-ID path, and never sets `C`); give the Mac program a
    descriptor of the daemon's; choose an address on which the daemon listens; change the

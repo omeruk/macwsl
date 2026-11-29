@@ -26,8 +26,8 @@ reviews it as a whole.
   through `mac` or a Mach-O file under `/mnt/mac`, not only through files that they write under
   `/mnt/mac` for later (see "Mac programs from Linux"). Interop is on for every distribution,
   installed and imported alike, and only the switch on the Mac, `maw --manage <name>
-  --set-interop false`, turns it off; a switch inside the distribution does not hold against
-  guest root.
+  --set-interop false`, turns it off. It is not a boundary against guest root or the default
+  user, who can write `distro.json` through `/mnt/mac`.
 - **Downloads are not trusted** until they are verified against a value that maw pins.
 
 ## Entry points
@@ -427,9 +427,11 @@ provisioning machine by `bsdtar`, as root, with `--numeric-owner`, into the new 
 - **With interop on, the archive's programs run Mac programs at once.** Interop is on for an
   imported distribution as for an installed one (decision record 0025), so from the import's
   first start, which the import itself performs, the archive's programs, as root or as its
-  default user, can start any Mac program as the owner directly. An archive whose source is not
-  trusted is imported with interop off, which the daemon writes into `distro.json` when it
-  registers the distribution, so that the import's first start already runs without it:
+  default user, can start any Mac program as the owner directly. Importing with interop off,
+  which the daemon writes into `distro.json` when it registers the distribution, makes the
+  import's first start run without it, but the archive's programs can switch it on again by
+  writing that file through `/mnt/mac`: the option does not make an untrusted archive safe, and
+  importing an archive remains running its programs on the Mac as the owner.
 
   ```sh
   maw --import <name> <archive> --set-interop false
@@ -668,10 +670,12 @@ Since phase 09, a process in a running distribution can start a program on the M
 - **What guest root can do that the default user cannot.** Replace the agent, and so let any
   guest user or container ask; change the default user in `/etc/maw.conf`; remove the
   `binfmt_misc` entries or the agent's socket. A switch inside the distribution, which phase 12
-  adds, does not hold against guest root. Only the switch on the Mac does:
-  `maw --manage <name> --set-interop false`, which works on a stopped distribution without
-  starting it, ends every running Mac program of the distribution, and makes the daemon refuse
-  every later request, whatever the agent sends.
+  adds, does not hold against guest root, and neither does the switch on the Mac, `maw --manage
+  <name> --set-interop false`. It works on a stopped distribution, ends every running Mac
+  program of the distribution, and makes the daemon refuse later requests, so it expresses the
+  owner's choice and stops guest processes that leave `distro.json` alone; but guest root and
+  the default user can write that file through `/mnt/mac` (phase 12 in
+  [known-limitations.md](known-limitations.md)).
 - **What a request cannot do**, whoever sends it:
   - choose the Mac user: every program runs as the daemon's user;
   - raise a privilege: maw adds no `sudo`, no authorization prompt, and no set-user-ID path, and

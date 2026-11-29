@@ -67,6 +67,15 @@ from `main`.
 
 ## Phase 12: Configuration and lifecycle
 
+- **The switch on the Mac does not hold against the guest.**
+  - **Seen:** The daemon reads each distribution's switch for Mac programs from its
+    `distro.json`, which guest root and the default user can write through `/mnt/mac`, so they
+    can switch Mac programs on again at once, for their own distribution or another. Pull
+    request #41's second security review found it; it was not reproduced, because the tests
+    write through `/mnt/mac` only in their own directory.
+  - **Phase:** 12. Keeping maw's own files out of the share, or the setting that turns the
+    share off (below).
+
 - **The share of the home directory cannot be turned off.**
   - **Seen:** Every distribution has the owner's home directory at `/mnt/mac`, read-write, as
     the owner decided for phase 07. No setting turns it off, makes it read-only, or limits it
@@ -162,6 +171,15 @@ from `main`.
     the agent registering the entries itself before it is ready, both unmeasured.
 
 ## Phase 12b: Hardening
+
+- **A terminal program's process ID can be signaled after it was reaped.**
+  - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
+    program at once, but the daemon signals the program's process group until it has seen the
+    monitor end, and for up to the 2-second grace of `finish`. A process that took the ID and
+    leads its own group would receive it; macOS assigns IDs in order up to 99,999, so this
+    needs that many starts within the window, and it reaches only the owner's processes. Pull
+    request #41's code review found it.
+  - **Phase:** 12b. The monitor could keep the program unreaped until the daemon releases it.
 
 - **A link that another network manager configures can keep the NAT network's DNS server.**
   - **Seen:** maw turns off the DHCP and router-advertised DNS servers through a drop-in for
@@ -606,6 +624,12 @@ from `main`.
   - **Phase:** 13, with the app bundle.
 
 ## No phase yet
+
+- **`mac` shares typed input with other readers of the terminal.**
+  - **Seen:** In pipe mode with the terminal as standard input, as in `mac git log | less`,
+    the client relays what is typed to the Mac program, so keystrokes are divided between it
+    and `less`, as with `ssh host git log | less` without `-n`. `mac … < /dev/null` avoids it.
+  - **Phase:** none yet; the client cannot tell whether the Mac program reads.
 
 - **A program in a distribution cannot listen on TCP port 53 on a wildcard address.**
   - **Seen:** The agent's DNS server holds `169.254.77.53:53`. A program that binds TCP
