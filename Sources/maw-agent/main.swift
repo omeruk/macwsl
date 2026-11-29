@@ -50,6 +50,13 @@ struct ConsoleLogHandler: LogHandler {
     }
 }
 
+// Before anything is opened, a closed standard stream gets /dev/null, as sudo does, so that no
+// descriptor that the binary opens, such as `mac`'s connection to the agent, takes its number.
+for descriptor: Int32 in 0...2 where fcntl(descriptor, F_GETFD) < 0 {
+    // The lower ones are open, so `open` returns `descriptor` itself.
+    guard open("/dev/null", descriptor == 0 ? O_RDONLY : O_WRONLY) == descriptor else { exit(126) }
+}
+
 // Logging and SIGPIPE are set up per command: the shell helper and mawpath keep the default
 // dispositions, which an executed program inherits for an ignored signal.
 
