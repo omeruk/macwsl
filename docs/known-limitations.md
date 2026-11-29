@@ -499,6 +499,46 @@ from `main`.
     `Tests/mawdTests/ForwardingMeasurements.swift`.
   - **Phase:** 12b. Timing a session's steps in the daemon and the agent, with and without
     the held connections, would locate it.
+- **A timed wait in the guest ends late.**
+  - **Seen:** A wait that only a timer ends, such as `sleep`, `nanosleep(2)`, or a `poll(2)`
+    with a timeout, returns several milliseconds after its time, and a 100 ms `poll(2)` about
+    30 ms after it. A wait that an event ends, such as a read that data or a close wakes, is
+    not late. In the first official run of phase 09 A, it made the client's 100 ms poll of a
+    terminal's input end 10 to 20 ms late, so that a warm `mac /usr/bin/true` typed into a
+    shell took about 120 ms; A removed that wait (`ByteRelay` wakes the poll through a pipe).
+    Every other timed wait in the guest is expected to be late by as much, such as the
+    agent's listener scan every 250 ms (`AgentProtocol.listenerScanInterval`); that was not
+    measured.
+  - **Evidence:** A temporary integration test on 2026-11-29 (not committed), in a test
+    distribution with the guest files of commit `cd56c12` of pull request #41, with 8 virtual
+    CPUs, the clock source `arch_sys_counter`, and `CONFIG_NO_HZ_IDLE` and
+    `CONFIG_HIGH_RES_TIMERS` set (`Guest/kernel/maw.config`). Each command ran 15 times in a
+    guest shell after 3 runs to warm up, timed in the guest with `date +%s%N`, in two rounds;
+    the medians of the two rounds:
+
+    | Command | Median | Without the wait | Late by about |
+    |---|---|---|---|
+    | `sleep 0` | 0.7 and 0.9 ms | | |
+    | `sleep 0.001` | 3.7 and 3.6 ms | `sleep 0` | 2 ms |
+    | `sleep 0.01` | 13.2 and 12.9 ms | `sleep 0` | 2 ms |
+    | `sleep 0.1` | 109.8 and 108.8 ms | `sleep 0` | 8 ms |
+    | `python3 -c pass` | 8.8 and 8.5 ms | | |
+    | `python3 -c 'import select; select.poll().poll(100)'` | 141.5 and 138.9 ms | `python3 -c pass` | 31 ms |
+
+    The test daemon ran with the property list that `mawd install` writes, whose
+    `ProcessType` is `Interactive` (`Sources/MawDaemonKit/LaunchAgent.swift`).
+  - **Cause:** Unknown; neither candidate was measured:
+    - **The guest's idle and the wakeup of its virtual CPUs.** With `CONFIG_NO_HZ_IDLE`, an
+      idle virtual CPU stops its tick and waits for its next timer, and that timer ends the
+      wait only once the Mac runs the virtual CPU again.
+    - **The Mac's scheduling of the virtual CPUs' threads,** which run in the machine's
+      `com.apple.Virtualization.VirtualMachine` process (`docs/daemon.md`, "The machine's
+      process"): the `ProcessType` of mawd's LaunchAgent, which that process may or may not
+      follow, and macOS timer coalescing, which can defer a thread's timer to batch it with
+      others.
+  - **Phase:** 12b. Repeating the measurement with a guest that keeps its virtual CPUs
+    awake, and with other `ProcessType` values and the machine's process's timer behavior
+    observed on the Mac, would separate the two. It is not phase 09 A's to fix.
 
 ## Phase 13: Packaging and release
 
