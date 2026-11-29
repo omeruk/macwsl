@@ -451,20 +451,24 @@ extension MacClient {
         /// nonblocking (`ByteRelay.Plain.inherited`).
         private func startRelays(_ connections: [Int32]) {
             takeTerminal()
+            // A terminal is read in the foreground only: in a background job the client would
+            // stop by SIGTTIN at the shell's input, which poll(2) reports there too, although
+            // the Mac program may never read.
+            let input = streams.input
+            let foreground: (@Sendable () -> Bool)? =
+                isatty(input) == 1 ? { @Sendable in tcgetpgrp(input) == getpgrp() } : nil
             for (stream, connection) in zip(start.streams, connections) {
                 let plain: ByteRelay.Plain
                 switch stream {
                 case .terminal:
-                    // A Linux program in a background job never reads; this one would stop by
-                    // SIGTTIN at the shell's input, which poll(2) reports in the background too.
-                    let input = streams.input
                     plain = .inherited(
                         reader: MacClient.copy(of: streams.input, writing: false),
                         writer: MacClient.copy(of: streams.output, writing: true),
-                        readsWhen: { tcgetpgrp(input) == getpgrp() })
+                        readsWhen: foreground)
                 case .input:
                     plain = .inherited(
-                        reader: MacClient.copy(of: streams.input, writing: false), writer: nil)
+                        reader: MacClient.copy(of: streams.input, writing: false), writer: nil,
+                        readsWhen: foreground)
                 case .output:
                     plain = .inherited(
                         reader: nil, writer: MacClient.copy(of: streams.output, writing: true))
