@@ -370,7 +370,7 @@ public final class InteropServer: @unchecked Sendable {
         var connections: [OwnedDescriptor] = []
         for nonce in nonces {
             do {
-                let host = try environment.dialHost()
+                let host = try dialStream()
                 _ = maw_set_blocking(host.rawValue)
                 try writeAll(Frame.dialBackNonce(nonce).encoded, to: host.rawValue)
                 connections.append(host)
@@ -386,6 +386,22 @@ public final class InteropServer: @unchecked Sendable {
             .macStreams(count: UInt8(connections.count)),
             descriptors: connections.map(\.rawValue))
         for connection in connections { connection.close() }
+    }
+
+    /// Virtualization.framework resets some of the connections that the guest opens at once,
+    /// in `connect`, before the nonce is sent (decision record 0025), so such a dial is repeated
+    /// up to four times, 10 to 80 ms apart.
+    private func dialStream() throws(DialBackError) -> OwnedDescriptor {
+        var delay: UInt32 = 10_000
+        while true {
+            do {
+                return try environment.dialHost()
+            } catch .connectFailed(let error) where error.code == ECONNRESET && delay <= 80_000 {
+                logger.info("a Mac program's stream was reset before it connected; dialing again")
+                usleep(delay)
+                delay *= 2
+            }
+        }
     }
 
     /// The channel ended: clients whose program had not started are refused, and the others
