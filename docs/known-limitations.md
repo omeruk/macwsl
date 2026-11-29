@@ -43,6 +43,17 @@ from `main`.
     application compresses is expected to behave the same way.
   - **Phase:** a fix/ branch right after phase 09 A is merged, before the fix of
     `DNSRelayTests.refusesQueriesBeyondTheRate` and before phase 09 B. It is not A's to fix.
+- **`DNSRelayTests.refusesQueriesBeyondTheRate` depends on time.**
+  - **Seen:** The test sends three queries, one after another, to a relay with a rate of one
+    query per second and a burst of two, and expects the third to be refused. When the three
+    take more than a second, as beside a heavy group of tests on a loaded runner, the bucket
+    has refilled by the third, and the test fails.
+  - **Evidence:** CI run 46182531556 of pull request #41, both attempts: the three queries took
+    3.7 to 3.9 seconds beside the host's and the interop server's tests, which `f3e91fa` then
+    moved into the load group; `Tests/MawDaemonKitTests/DNSRelayTests.swift`,
+    `refusesQueriesBeyondTheRate`.
+  - **Phase:** a fix/ branch from `main` after phase 09 A is merged, after the fix of the
+    APFS-compressed files above and before phase 09 B. It is not A's to fix.
 
 ## Phase 08: Networking
 
@@ -139,6 +150,16 @@ from `main`.
     session has ended ends when the machine stops, 60 seconds after its last session.
   - **Evidence:** `MachineRegistry.scheduleIdleStopIfUnused` counts the daemon's leases.
   - **Phase:** 12, with idle shutdown.
+- **A Mach-O file run right after a cold boot fails with `Exec format error`.**
+  - **Seen:** Sessions do not wait for the boot. The distribution's systemd-binfmt registers
+    the `binfmt_misc` entries for Mach-O files from `/run/binfmt.d` about 200 ms after the agent
+    accepts the first session, so a Mach-O file under `/mnt/mac` executed in that moment, as
+    the first command of a stopped distribution, is not recognized. `mac` is not affected.
+  - **Evidence:** The first integration run of phase 09 A, 2026-11-29: the entries were
+    registered after 2 polls of 100 ms; a test that ran a Mach-O file in the first session
+    after the test daemon was killed failed with status 126.
+  - **Phase:** 12, with the boot's ordering: holding sessions until systemd-binfmt has run, or
+    the agent registering the entries itself before it is ready, both unmeasured.
 
 ## Phase 12b: Hardening
 
@@ -1036,16 +1057,6 @@ from `main`.
   - **Evidence:** [docs/daemon.md, "Known limitations"](daemon.md#known-limitations).
   - **Phase:** None yet.
 
-- **A Mach-O file run right after a cold boot fails with `Exec format error`.**
-  - **Seen:** Sessions do not wait for the boot. The distribution's systemd-binfmt registers
-    the `binfmt_misc` entries for Mach-O files from `/run/binfmt.d` about 200 ms after the agent
-    accepts the first session, so a Mach-O file under `/mnt/mac` executed in that moment, as
-    the first command of a stopped distribution, is not recognized. `mac` is not affected.
-  - **Evidence:** The first integration run of phase 09 A, 2026-11-29: the entries were
-    registered after 2 polls of 100 ms; a test that ran a Mach-O file in the first session
-    after the test daemon was killed failed with status 126.
-  - **Phase:** 12, with the boot's ordering: holding sessions until systemd-binfmt has run, or
-    the agent registering the entries itself before it is ready, both unmeasured.
 - **Mac programs from containers were refused only in `unshare`'s namespaces.**
   - **Seen:** The image has no Docker, podman, lxc, or systemd-nspawn; the namespace comparison
     that refuses containers was measured with `unshare` only.
