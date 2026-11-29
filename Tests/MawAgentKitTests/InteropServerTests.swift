@@ -227,8 +227,13 @@ enum InteropServerTests {
         }
 
         /// `MacClient.run` against the agent: its standard input reaches the Mac side, the Mac
-        /// side's output reaches its standard output, and it returns the program's status.
-        @Test func runsAClientThroughTheAgent() throws {
+        /// side's output reaches its standard output, and it returns the program's status, or
+        /// the signal that ended it, by which the binary then ends itself.
+        @Test(arguments: [
+            (MacExit.code(3), MacClient.Ending.status(3)),
+            (MacExit.signal(.int), MacClient.Ending.signal(.int)),
+        ])
+        func runsAClientThroughTheAgent(exit: MacExit, ending: MacClient.Ending) throws {
             let fixture = try Self.fixture()
             let channel = try #require(fixture.channel)
             func pipePair() -> (Int32, Int32) {
@@ -243,7 +248,7 @@ enum InteropServerTests {
             close(input.1)
             final class Outcome: @unchecked Sendable {
                 let lock = ConditionLock()
-                var status: Int32?
+                var status: MacClient.Ending?
             }
             let outcome = Outcome()
             let streams = MacClient.Streams(input: input.0, output: output.1, error: error.1)
@@ -314,7 +319,7 @@ enum InteropServerTests {
                 Frame(type: .streamData, payload: Array("from the Mac".utf8)).encoded
                     + FramedStream.endFrame, to: connections[1].rawValue)
             try writeAll(FramedStream.endFrame, to: connections[2].rawValue)
-            channel.enqueue(.control(.macExited(id: request.id, exit: .code(3))))
+            channel.enqueue(.control(.macExited(id: request.id, exit: exit)))
             try channel.flush(until: .now + Self.patience)
             // The host closes each stream once both ends have passed.
             usleep(200_000)
@@ -323,7 +328,7 @@ enum InteropServerTests {
             while outcome.lock.withLock({ outcome.status }) == nil, ContinuousClock.now < deadline {
                 usleep(10_000)
             }
-            #expect(outcome.lock.withLock { outcome.status } == 3)
+            #expect(outcome.lock.withLock { outcome.status } == ending)
             close(output.1)
             var bytes = [UInt8](repeating: 0, count: 256)
             var ready = pollfd(fd: output.0, events: Int16(POLLIN), revents: 0)

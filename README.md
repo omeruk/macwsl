@@ -373,7 +373,8 @@ MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are
   starts in your Mac home directory.
 - The program sees a terminal only when Linux's standard input and output are terminals: then
   Ctrl-C and Ctrl-Z act on the Mac. Otherwise each stream is a pipe, so `echo x | mac ls` lists
-  one name per line.
+  one name per line. In both cases a program that Ctrl-C ends ends `mac` by the same signal,
+  so a shell loop of Mac programs stops at the first Ctrl-C, as a loop of Linux programs does.
 - When the Linux process ends, its Mac program ends, its background children included, and so
   does every Mac program of a distribution when the distribution stops.
 - **A Mac program from Linux uses the privacy permissions that you gave `mawd`, and a question

@@ -133,6 +133,29 @@ struct InteropIntegrationTests {
         _ = await session.waitForExit(timeout: .seconds(30))
     }
 
+    /// Ctrl-C ends a loop of Mac programs at the first one, as it ends a loop of Linux
+    /// programs: the client ends by the Mac program's signal, so bash stops the loop, and `$?`
+    /// is 130. In terminal mode the Mac's terminal turns Ctrl-C into SIGINT; in pipe mode the
+    /// client receives SIGINT and passes it on.
+    @Test(arguments: ["terminal", "pipe"])
+    func ctrlCEndsALoopOfMacProgramsAtTheFirst(_ mode: String) async throws {
+        let session = try maw.interactive(["-d", maw.distribution])
+        let host = maw.hostname(of: maw.distribution)
+        #expect(await session.waitForPrompt(user: maw.user, host: host))
+        let redirect = mode == "pipe" ? " < /dev/null" : ""
+        session.type(
+            "for i in 1 2 3; do mac /bin/sleep 100\(redirect); echo \"iteration=$i\"; done\r")
+        try await Task.sleep(for: .seconds(2))
+        session.type([0x03])
+        try await Task.sleep(for: .seconds(2))
+        session.type("echo \"after=$?\"\r")
+        #expect(await session.waitForOutput(containing: "after=130"), "\(session.output)")
+        #expect(!session.output.contains("iteration=1"), "\(session.output)")
+        #expect(!session.output.contains("iteration=2"), "\(session.output)")
+        session.type("exit\r")
+        _ = await session.waitForExit(timeout: .seconds(30))
+    }
+
     /// In pipe mode, a signal that the client receives reaches the Mac program by name.
     @Test func passesASignalOnInPipeMode() async throws {
         let result = try await maw.guestShell(

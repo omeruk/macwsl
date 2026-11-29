@@ -274,6 +274,15 @@ belong to pull request B and are recorded in decision record 0026.
     pipe. The daemon signals the program's process group in pipe mode and the terminal's
     foreground process group in terminal mode. The exit status is the Mac program's code, or
     128 plus the Linux number of the signal that ended it, which the daemon sends by name.
+    **When a signal ended the Mac program, the client ends itself by the same signal**, as sudo
+    does: after it has restored the terminal, it sets the signal's default disposition,
+    unblocks it, sets its core file limit to 0 so that no core file is written, and raises it.
+    A Linux shell then sees its child end by the signal, as for a Linux program: `$?` is still
+    128 plus the signal's number, and bash stops a loop such as
+    `for i in 1 2 3; do mac sleep 100; done` at the first Ctrl-C, in both modes. A client that
+    exited with status 130 instead, as the first version did, let the loop go on to its next
+    iteration. A signal whose default disposition does not end a process leaves the client to
+    exit with 128 plus its number.
 
 12. **The end of a Mac program.**
     - **Its exit.** The daemon keeps the leader unreaped once it exits (`waitid` with

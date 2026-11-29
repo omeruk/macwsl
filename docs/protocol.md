@@ -401,7 +401,8 @@ client        agent                                        host
 4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's
    output, or 250 ms after its exit if a descendant keeps the output open. The output's end is
    the host's `streamEnd` on each output stream; in terminal mode the client ends the stream's
-   other direction, the terminal's input, only after `macExited`.  A spawn that fails is
+   other direction, the terminal's input, only after `macExited`. A client whose program ended
+   by a signal ends itself by that signal, without a core file. A spawn that fails is
    `macRefused` with `notFound` or `notExecutable` and the Mac's reason. The client's signals and
    window sizes travel as `macSignal` and `macResize`; when the client's connection ends before
    `macExited`, the agent sends `macEnd`, and the host ends the program. When the channel ends,

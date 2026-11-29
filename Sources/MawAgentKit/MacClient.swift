@@ -181,6 +181,33 @@ public enum MacClient {
         return "mac: " + DisplayableText.make(text, replacement: "?", byteLimit: 512) + "\n"
     }
 
+    /// Ends the process by `signal`, as the Mac program ended, so that the shell's `$?` is 128
+    /// plus its Linux number and bash stops a loop at Ctrl-C, as sudo does: the signal's default
+    /// disposition, unblocked, and no core file. A signal whose default does not end a process
+    /// leaves the status instead.
+    public static func end(by signal: Signal) -> Never {
+        var limit = rlimit(rlim_cur: 0, rlim_max: 0)
+        #if canImport(Glibc)
+            _ = setrlimit(__rlimit_resource_t(RLIMIT_CORE.rawValue), &limit)
+        #else
+            _ = setrlimit(RLIMIT_CORE, &limit)
+        #endif
+        let number = signal.localNumber
+        #if canImport(Darwin)
+            _ = Darwin.signal(number, SIG_DFL)
+        #elseif canImport(Glibc)
+            _ = Glibc.signal(number, SIG_DFL)
+        #elseif canImport(Musl)
+            _ = Musl.signal(number, SIG_DFL)
+        #endif
+        var set = sigset_t()
+        sigemptyset(&set)
+        sigaddset(&set, number)
+        pthread_sigmask(SIG_UNBLOCK, &set, nil)
+        raise(number)
+        exit(128 + signal.linuxNumber)
+    }
+
     /// The signals that the client passes on to the Mac program by name.
     static let forwarded: [Signal] = [.hup, .int, .quit, .term, .usr1, .usr2, .alrm]
 }
@@ -259,19 +286,26 @@ extension MacClient {
         }
     }
 
-    /// Runs `start` through the agent's socket at `socketPath` and returns the exit status
-    /// that a Linux shell reports. With `handlesSignals`, it passes the process's signals on to
-    /// the Mac program, which only the binary itself does: it blocks them in every thread.
+    /// How a run ends: with a status, or, when the Mac program ended by a signal, by that
+    /// signal, so that a shell sees its child end as it would see a Linux program end.
+    public enum Ending: Equatable, Sendable {
+        case status(Int32)
+        case signal(Signal)
+    }
+
+    /// Runs `start` through the agent's socket at `socketPath` and returns how the client is to
+    /// end. With `handlesSignals`, it passes the process's signals on to the Mac program, which
+    /// only the binary itself does: it blocks them in every thread.
     public static func run(
         _ start: MacStart, notices: [String], socketPath: String = AgentProtocol.interopSocketPath,
         streams: Streams = Streams(), handlesSignals: Bool = true
-    ) -> Int32 {
+    ) -> Ending {
         for notice in notices { try? writeAll(Array(notice.utf8), to: streams.error) }
         let name = programName(start)
         var descriptor: Int32 = -1
         guard maw_unix_connect(socketPath, &descriptor) == 0 else {
             report(.unreachable, program: name, to: streams.error)
-            return 126
+            return .status(126)
         }
         let session = Session(
             agent: OwnedDescriptor(descriptor), start: start, streams: streams, name: name)
@@ -315,12 +349,12 @@ extension MacClient {
             self.name = name
         }
 
-        func run() -> Int32 {
+        func run() -> Ending {
             signal(SIGPIPE, SIG_IGN)
             send(.macStart(start))
-            let status = converse()
+            let ending = converse()
             restoreTerminal()
-            return status
+            return ending
         }
 
         private func send(_ message: ControlMessage) {
@@ -329,7 +363,7 @@ extension MacClient {
             }
         }
 
-        private func converse() -> Int32 {
+        private func converse() -> Ending {
             var decoder = FrameDecoder()
             var passed: [Int32] = []
             var buffer = [UInt8](repeating: 0, count: 4096)
@@ -352,23 +386,23 @@ extension MacClient {
                         try? writeAll(
                             Array("mac: the connection to the Mac was lost\n".utf8),
                             to: streams.error)
-                        return 255
+                        return .status(255)
                     }
                     MacClient.report(.unreachable, program: name, to: streams.error)
-                    return 126
+                    return .status(126)
                 }
                 decoder.append(buffer[..<received])
                 while let frame = try? decoder.nextFrame() {
                     switch try? frame.controlMessage() {
                     case .macRefused(_, let refusal, let reason):
                         MacClient.report(refusal, reason: reason, program: name, to: streams.error)
-                        return refusal.status
+                        return .status(refusal.status)
                     case .macStreams(let streamCount):
                         guard passed.count >= Int(streamCount),
                             Int(streamCount) == start.streams.count
                         else {
                             MacClient.report(.unreachable, program: name, to: streams.error)
-                            return 126
+                            return .status(126)
                         }
                         let connections = Array(passed.prefix(Int(streamCount)))
                         passed.removeFirst(Int(streamCount))
@@ -382,11 +416,14 @@ extension MacClient {
                         for signal in queued { send(.macSignal(id: 0, signal: signal)) }
                     case .macExited(_, let exit):
                         finish()
-                        return exit.status
+                        switch exit {
+                        case .code(let code): return .status(code)
+                        case .signal(let signal): return .signal(signal)
+                        }
                     default:
                         try? writeAll(
                             Array("mac: the agent broke the protocol\n".utf8), to: streams.error)
-                        return 255
+                        return .status(255)
                     }
                 }
             }

@@ -100,7 +100,10 @@ case .mac(let mode):
             writeAll(message, to: status == 2 ? STDOUT_FILENO : STDERR_FILENO)
             exit(status)
         case .request(let start, let notices):
-            exit(MacClient.run(start, notices: notices))
+            switch MacClient.run(start, notices: notices) {
+            case .status(let status): exit(status)
+            case .signal(let signal): MacClient.end(by: signal)
+            }
         }
     #else
         writeLine("mac: Mac programs run from a distribution only")
