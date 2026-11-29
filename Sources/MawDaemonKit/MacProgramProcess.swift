@@ -200,6 +200,15 @@ public final class MacProgramProcess: @unchecked Sendable {
         for descriptor in unused where descriptor >= 0 { close(descriptor) }
     }
 
+    /// Sets the terminal's window size through the process's own copy of the primary side.
+    public func resize(_ size: TerminalSize) {
+        lock.withLock {
+            if terminalPrimary >= 0 {
+                _ = maw_set_window_size(terminalPrimary, size.rows, size.columns)
+            }
+        }
+    }
+
     /// Waits, blocking, until the program exits, without reaping it, and calls `stopped` each
     /// time it stops. macOS's `waitid` reports a stop even without `WSTOPPED`, so each stop
     /// is taken, with a call that never reaps, before the next wait.

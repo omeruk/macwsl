@@ -254,7 +254,10 @@
             case .macSignal(let id, let signal):
                 programs[id]?.process?.send(signal)
             case .macResize(let id, let size):
-                if let terminal = programs[id]?.terminal {
+                // Once started, through the process's copy: the relay closes its descriptor.
+                if let process = programs[id]?.process {
+                    process.resize(size)
+                } else if let terminal = programs[id]?.terminal {
                     _ = maw_set_window_size(terminal.rawValue, size.rows, size.columns)
                 }
             case .macEnd(let id):
