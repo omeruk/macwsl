@@ -181,26 +181,40 @@ struct InteropIntegrationTests {
     }
 
     /// The owner's loop, typed into an interactive shell: 20 Mac programs in the background run
-    /// to their end and print, as `/bin/echo &` does on Linux. Each client chose terminal mode
-    /// in the background, and the kernel stopped it with SIGTTOU before its output. Five times:
-    /// Virtualization.framework reset about 7 % of the agent's dials in such bursts, before the
-    /// agent dialed again, so that one loop in four printed all 20.
+    /// to their end and print, as `/bin/echo &` does on Linux, again and again for 60 seconds,
+    /// then 5 times with an empty line typed while they run. Each client first chose terminal
+    /// mode in the background, and the kernel stopped it with SIGTTOU before its output. Then a
+    /// typed line stopped clients by SIGTTIN, and the agent's reuse of a source port within
+    /// 20 ms had Virtualization.framework reset some streams, so that about one loop in 17 had
+    /// a program refused as unreachable.
     @Test func runsMacProgramsInTheBackgroundToTheirEnd() async throws {
         let session = try await shellSession()
-        for run in 1...5 {
+        let quiet = ContinuousClock.now + .seconds(60)
+        var run = 0
+        var typed = 0
+        while typed < 5 {
+            run += 1
             let start = session.output.count
             session.type(
                 "for i in $(seq 20); do mac /bin/echo $i & done; wait; echo \"waited-\(run)-$((1))\"\r"
             )
-            #expect(
-                await session.waitForOutput(containing: "waited-\(run)-1", timeout: .seconds(60)),
-                "\(session.output)")
-            let lines = Set(
-                session.output.dropFirst(start).split(whereSeparator: \.isNewline).map(String.init))
-            #expect(Set((1...20).map(String.init)).isSubset(of: lines), "\(session.output)")
+            if ContinuousClock.now >= quiet {
+                typed += 1
+                try await Task.sleep(for: .milliseconds(5))
+                session.type("\r")
+            }
+            let ended = await session.waitForOutput(
+                containing: "waited-\(run)-1", timeout: .seconds(30))
+            let output = String(session.output.dropFirst(start))
+            let lines = Set(output.split(whereSeparator: \.isNewline).map(String.init))
+            guard ended, Set((1...20).map(String.init)).isSubset(of: lines),
+                !output.contains("Stopped"), !output.contains("stopped"),
+                !output.contains("Exit 126")
+            else {
+                Issue.record("loop \(run), \(typed) with a typed line: \(output)")
+                break
+            }
         }
-        #expect(!session.output.contains("Stopped"), "\(session.output)")
-        #expect(!session.output.contains("Exit 126"), "\(session.output)")
         session.type("exit\r")
         _ = await session.waitForExit(timeout: .seconds(30))
     }

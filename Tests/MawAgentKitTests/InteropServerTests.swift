@@ -402,15 +402,14 @@ enum InteropServerTests {
     /// A descriptor that the client does not have open, as in `mac cat <&-`, becomes
     /// /dev/null: an input that ends at once, and an output that discards.
     @Test func relaysAClosedDescriptorAsDevNull() throws {
-        var fds: [Int32] = [-1, -1]
-        try #require(maw_pipe(&fds) == 0)
-        close(fds[0])
-        close(fds[1])
-        let input = MacClient.copy(of: fds[0], writing: false)
+        // Far above the numbers that tests beside this one open, so that it stays closed: a pipe
+        // closed here was reopened by another test before `copy` ran.
+        let closed = try #require((900...1000).first { fcntl($0, F_GETFD) < 0 })
+        let input = MacClient.copy(of: closed, writing: false)
         var byte: UInt8 = 0
         #expect(input.rawValue >= 0)
         #expect(read(input.rawValue, &byte, 1) == 0)
-        let output = MacClient.copy(of: fds[1], writing: true)
+        let output = MacClient.copy(of: closed, writing: true)
         #expect(write(output.rawValue, &byte, 1) == 1)
     }
 

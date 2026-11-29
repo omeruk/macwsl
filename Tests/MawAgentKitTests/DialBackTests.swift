@@ -15,22 +15,36 @@ import Testing
 @Suite struct DialBackDialerTests {
     @Test func bindsTheHighestPortBelow1024() throws {
         let fake = FakeDialSystem()
-        let descriptor = try DialBackDialer(system: fake.system).dial()
+        let descriptor = try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation())
+            .dial()
         #expect(descriptor.rawValue >= 0)
         #expect(fake.attemptedPorts == [1023])
         #expect(fake.connectedPorts == [AgentProtocol.dialBackPort])
     }
 
+    /// Each dial starts one port below the last one's start, and 1 is followed by 1023, so that
+    /// a port is not bound again right after its connection closed.
+    @Test func rotatesTheSourcePort() throws {
+        let fake = FakeDialSystem(portsInUse: [1021])
+        let ports = SourcePortRotation()
+        for _ in 1...3 { _ = try DialBackDialer(system: fake.system, sourcePorts: ports).dial() }
+        #expect(fake.attemptedPorts == [1023, 1022, 1021, 1020])
+        for _ in 1...1019 { _ = ports.take() }
+        _ = try DialBackDialer(system: fake.system, sourcePorts: ports).dial()
+        _ = try DialBackDialer(system: fake.system, sourcePorts: ports).dial()
+        #expect(fake.attemptedPorts.suffix(2) == [1, 1023])
+    }
+
     @Test func skipsPortsInUse() throws {
         let fake = FakeDialSystem(portsInUse: [1023, 1022, 1021])
-        _ = try DialBackDialer(system: fake.system).dial()
+        _ = try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation()).dial()
         #expect(fake.attemptedPorts == [1023, 1022, 1021, 1020])
     }
 
     @Test func reportsThatEveryPortIsInUse() {
         let fake = FakeDialSystem(portsInUse: Set(1...1023))
         #expect(throws: DialBackError.noFreePort) {
-            try DialBackDialer(system: fake.system).dial()
+            try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation()).dial()
         }
         #expect(fake.attemptedPorts == Array((1...1023).reversed()))
         #expect(fake.connectedPorts.isEmpty)
@@ -41,7 +55,7 @@ import Testing
     @Test func reportsAPortItMayNotBind() {
         let fake = FakeDialSystem(bindError: EACCES)
         #expect(throws: DialBackError.bindFailed(port: 1023, SystemError("bind", code: EACCES))) {
-            try DialBackDialer(system: fake.system).dial()
+            try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation()).dial()
         }
         #expect(fake.attemptedPorts == [1023])
         #expect(fake.allSocketsClosed)
@@ -50,14 +64,14 @@ import Testing
     @Test func reportsASocketThatCannotBeCreated() {
         let fake = FakeDialSystem(socketError: EMFILE)
         #expect(throws: DialBackError.socketFailed(SystemError("socket", code: EMFILE))) {
-            try DialBackDialer(system: fake.system).dial()
+            try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation()).dial()
         }
     }
 
     @Test func reportsARefusedConnection() {
         let fake = FakeDialSystem(connectResult: ECONNRESET)
         #expect(throws: DialBackError.connectFailed(SystemError("connect", code: ECONNRESET))) {
-            try DialBackDialer(system: fake.system).dial()
+            try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation()).dial()
         }
         #expect(fake.allSocketsClosed)
     }
@@ -65,14 +79,15 @@ import Testing
     @Test func reportsAConnectionThatFailsWhileInProgress() {
         let fake = FakeDialSystem(connectResult: EINPROGRESS, pendingError: ETIMEDOUT)
         #expect(throws: DialBackError.connectFailed(SystemError("connect", code: ETIMEDOUT))) {
-            try DialBackDialer(system: fake.system).dial()
+            try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation()).dial()
         }
         #expect(fake.allSocketsClosed)
     }
 
     @Test func completesAConnectionInProgress() throws {
         let fake = FakeDialSystem(connectResult: EINPROGRESS)
-        let descriptor = try DialBackDialer(system: fake.system).dial()
+        let descriptor = try DialBackDialer(system: fake.system, sourcePorts: SourcePortRotation())
+            .dial()
         #expect(descriptor.rawValue >= 0)
     }
 
