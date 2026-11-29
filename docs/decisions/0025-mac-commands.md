@@ -449,6 +449,28 @@ The agent's CPU time is read from `/proc/<pid>/stat` in clock ticks of 10 ms (`U
 so every value is a multiple of 10 ms, and a difference of 10 ms, as in run 2, is one tick: the
 measurement's resolution. Run 1 gave 0 ms for the same difference.
 
+## A development run
+
+A development run, not an official one: run once with `caffeinate -dims
+scripts/measure-interop.sh`, after the full integration run passed at commit `744a6f4` with its
+guest files (Guest run 46261944871), on AC power and without a restart, with a one-minute load
+average of 1.83 at the start (2.50 and 2.47 over 5 and 15 minutes). It checks that the
+corrections of both reviews, made after run 2, did not change the figures. Nothing was left
+behind. The figures are medians of 5 runs, with the slowest in parentheses.
+
+| Measurement | Target | Development run | Official run 2 |
+|---|---|---|---|
+| A warm `mac /usr/bin/true` in pipe mode | under 30 ms | 3.958 ms (4.267 ms): met | 4.014 ms |
+| A warm `mac /usr/bin/true` in terminal mode | under 30 ms | 6.236 ms (7.545 ms): met | 6.556 ms |
+| A copy of `/usr/bin/true` under `/mnt/mac` through `binfmt_misc`, against `mac /usr/bin/true` in the same runs | report | 4.492 ms (4.506 ms) against 3.965 ms, so 0.527 ms | 4.606 ms against 4.151 ms, so 0.455 ms |
+| 1 GiB through a Mac `/bin/cat`, against `maw -e cat` | report | 243.848 MB/s (242.986 MB/s) against 236.958 MB/s (235.766 MB/s) | 243.470 MB/s against 235.700 MB/s |
+| The agent's CPU time per minute on an idle machine, against `mawd serve --without-interop` | report | 100 ms (120 ms) against 110 ms (110 ms), so -10 ms | 100 ms against 90 ms, so 10 ms |
+| Cold start to a prompt, against `mawd serve --without-interop` | adds under 20 ms | 844.153 ms against 851.079 ms, so -7 ms: met | 875.503 ms against 879.204 ms, so -4 ms |
+
+Every row of `mac /usr/bin/true` is within 0.4 ms of run 2, and each throughput within 1%.
+Interop's addition to the agent's idle CPU time is 20 ms, two ticks, below run 2's: the median
+with interop is the same 100 ms, and the median without it is 110 ms against 90 ms.
+
 ## Consequences
 
 - A distribution's processes can run Mac programs as the owner from its first boot, an
