@@ -170,6 +170,117 @@ struct InteropIntegrationTests {
 
     // MARK: The working directory
 
+    // MARK: Background programs, job control, and closed streams
+
+    /// An interactive guest shell, at its prompt.
+    func shellSession() async throws -> InteractiveSession {
+        let session = try maw.interactive(["-d", maw.distribution])
+        try #require(
+            await session.waitForPrompt(user: maw.user, host: maw.hostname(of: maw.distribution)))
+        return session
+    }
+
+    /// The owner's loop, typed into an interactive shell: 20 Mac programs in the background run
+    /// to their end and print, as `/bin/echo &` does on Linux. Each client chose terminal mode
+    /// in the background, and the kernel stopped it with SIGTTOU before its output.
+    @Test func runsMacProgramsInTheBackgroundToTheirEnd() async throws {
+        let session = try await shellSession()
+        session.type(
+            "for i in $(seq 20); do mac /bin/echo $i & done; wait; echo \"waited-$((20 + 1))\"\r")
+        #expect(
+            await session.waitForOutput(containing: "waited-21", timeout: .seconds(60)),
+            "\(session.output)")
+        let lines = Set(session.output.split(whereSeparator: \.isNewline).map(String.init))
+        #expect(Set((1...20).map(String.init)).isSubset(of: lines), "\(session.output)")
+        #expect(!session.output.contains("Stopped"), "\(session.output)")
+        session.type("exit\r")
+        _ = await session.waitForExit(timeout: .seconds(30))
+    }
+
+    /// Whether the guest terminal `path` is in canonical mode, as a shell leaves it, rather than
+    /// raw, read from another session.
+    func isCanonical(_ path: String) async throws -> Bool {
+        let result = try await maw.guestShell("stty -F \(path) -a")
+        try #require(result.status == 0, "\(text(result))")
+        return !result.output.contains("-icanon")
+    }
+
+    /// `mac sleep`, Ctrl-Z, `bg`, `fg`, and Ctrl-C, as for a Linux `sleep`: the job stops with
+    /// status 148 (SIGTSTP), runs in the background, comes back, and ends with 130. In the
+    /// background the client leaves the terminal as the shell set it; brought back with `fg`,
+    /// which sends no SIGCONT to a job that runs, a client in terminal mode makes it raw
+    /// again. In terminal mode, Ctrl-Z did nothing: the Mac program led an orphaned process
+    /// group, for which macOS discards the terminal's SIGTSTP. In pipe mode, the daemon took
+    /// the stop for the program's end and ended it.
+    @Test(arguments: ["terminal", "pipe"])
+    func controlsAMacProgramAsAJob(_ mode: String) async throws {
+        let session = try await shellSession()
+        session.type("tty\r")
+        #expect(await session.waitForOutput(containing: "/dev/pts/"), "\(session.output)")
+        let tty = try #require(
+            session.output.firstMatch(of: /\/dev\/pts\/[0-9]+/).map { String($0.output) })
+        let token = MawIntegration.runToken()
+        let redirect = mode == "pipe" ? " < /dev/null" : ""
+        session.type("mac /bin/sleep 600.\(token)\(redirect)\r")
+        #expect(await maw.waitForMacProcess(token))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(try await isCanonical(tty) == (mode == "pipe"))
+        session.type([0x1a])
+        #expect(await session.waitForOutput(containing: "Stopped"), "\(session.output)")
+        session.type("echo \"z=$?\"\r")
+        #expect(await session.waitForOutput(containing: "z=148"), "\(session.output)")
+        #expect(try await isCanonical(tty))
+        session.type("bg\r")
+        #expect(
+            await session.waitForOutput(containing: "600.\(token)\(redirect) &"),
+            "\(session.output)")
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(try await isCanonical(tty), "the client changed the terminal in the background")
+        session.type("jobs; echo \"jobs-$((1 + 1))\"\r")
+        #expect(await session.waitForOutput(containing: "jobs-2"), "\(session.output)")
+        #expect(session.output.contains("Running"), "\(session.output)")
+        session.type("fg\r")
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(try await isCanonical(tty) == (mode == "pipe"), "not raw again after fg")
+        session.type([0x03])
+        try await Task.sleep(for: .seconds(1))
+        session.type("echo \"c=$?\"\r")
+        #expect(await session.waitForOutput(containing: "c=130"), "\(session.output)")
+        #expect(!session.output.contains("Stopped ("), "\(session.output)")
+        #expect(await maw.macProcessesEnd(token))
+        session.type("exit\r")
+        _ = await session.waitForExit(timeout: .seconds(30))
+    }
+
+    /// A closed standard stream is /dev/null for the Mac program, in `mac` and in the
+    /// `binfmt_misc` interpreter, typed into an interactive shell as the owner did. The client's
+    /// connection to the agent took the closed number, so `mac /bin/cat <&-` relayed the
+    /// agent's messages as its input, printed `{"macStarted":{"id":0}}`, and never ended.
+    @Test func treatsAClosedStandardStreamAsDevNull() async throws {
+        try await maw.withMacDirectory { mac, linux in
+            try FileManager.default.copyItem(
+                at: URL(filePath: "/usr/bin/true"), to: mac.appending(path: "true-copy"))
+            let session = try await shellSession()
+            for (command, mark) in [
+                ("mac /bin/cat <&-", "in"), ("mac /usr/bin/sw_vers -productVersion >&-", "out"),
+                ("mac /usr/bin/sw_vers -productVersion 2>&-", "err"),
+                ("'\(linux)/true-copy' <&- >&- 2>&-", "exec"),
+            ] {
+                session.type("\(command); echo \"\(mark)=$?\"\r")
+                #expect(
+                    await session.waitForOutput(containing: "\(mark)=0", timeout: .seconds(10)),
+                    "\(session.output)")
+            }
+            #expect(!session.output.contains("macStarted"), "\(session.output)")
+            let versions = session.output.split(whereSeparator: \.isNewline).filter {
+                $0.wholeMatch(of: /[0-9]+\.[0-9]+(\.[0-9]+)?/) != nil
+            }
+            #expect(versions.count == 1, "only 2>&- prints the version: \(session.output)")
+            session.type("exit\r")
+            _ = await session.waitForExit(timeout: .seconds(30))
+        }
+    }
+
     @Test func startsInTheSharedDirectoryOrTheHomeDirectory() async throws {
         try await maw.withMacDirectory { mac, linux in
             let inside = try await maw.guestShell("cd '\(linux)' && mac /bin/pwd")
