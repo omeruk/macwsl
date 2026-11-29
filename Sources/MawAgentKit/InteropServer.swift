@@ -198,8 +198,10 @@ public final class InteropServer: @unchecked Sendable {
             client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
             return
         }
-        guard case (var start, let decoder)? = readRequest(from: connection) else {
-            client.send(.macRefused(id: 0, refusal: .invalidRequest, reason: nil))
+        var refusal = MacRefusal.invalidRequest
+        guard case (var start, let decoder)? = readRequest(from: connection, refusal: &refusal)
+        else {
+            client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
             return
         }
         guard let id = register(client) else {
@@ -222,8 +224,10 @@ public final class InteropServer: @unchecked Sendable {
     }
 
     /// The client's request, within `requestTimeout`, or `nil`, and the decoder with whatever
-    /// arrived after it.
-    private func readRequest(from connection: OwnedDescriptor) -> (MacStart, FrameDecoder)? {
+    /// arrived after it. A frame above the payload limit is `argumentsTooLarge`.
+    private func readRequest(from connection: OwnedDescriptor, refusal: inout MacRefusal)
+        -> (MacStart, FrameDecoder)?
+    {
         let deadline = ContinuousClock.now + environment.requestTimeout
         var decoder = FrameDecoder()
         var buffer = [UInt8](repeating: 0, count: 65536)
@@ -234,6 +238,7 @@ public final class InteropServer: @unchecked Sendable {
                     return (start, decoder)
                 }
             } catch {
+                if case .oversized = error { refusal = .argumentsTooLarge }
                 return nil
             }
             var request = pollfd(fd: connection.rawValue, events: Int16(POLLIN), revents: 0)
