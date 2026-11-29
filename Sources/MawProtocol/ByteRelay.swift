@@ -132,6 +132,8 @@ public final class ByteRelay: @unchecked Sendable {
     private let role: Role
     private let bufferSize: Int
     private let finished: @Sendable (Ending) -> Void
+    /// Called once the direction from the plain side has written its `streamEnd` frame.
+    private let sentEnd: (@Sendable () -> Void)?
     private var running = 2
     private var aborted = false
     /// Set by `finishSending()`: an inherited reader stops and sends its end.
@@ -153,8 +155,9 @@ public final class ByteRelay: @unchecked Sendable {
 
     private init(
         plain: Plain, stream: OwnedDescriptor, role: Role, bufferSize: Int,
-        finished: @escaping @Sendable (Ending) -> Void
+        sentEnd: (@Sendable () -> Void)?, finished: @escaping @Sendable (Ending) -> Void
     ) {
+        self.sentEnd = sentEnd
         reader = plain.reader
         writer = plain.writer
         plainKind = plain.kind
@@ -179,10 +182,12 @@ public final class ByteRelay: @unchecked Sendable {
     }
 
     /// Starts relaying between `plain` and `stream`, as `start(plain:stream:role:)` does for a
-    /// socket.
+    /// socket. `sentEnd`, if given, runs once the direction from the plain side has written its
+    /// `streamEnd` frame, which for a Mac program's output is the output's end, whatever the
+    /// other direction still waits for.
     public static func start(
         _ plain: Plain, stream: OwnedDescriptor, role: Role,
-        bufferSize: Int = defaultBufferSize,
+        bufferSize: Int = defaultBufferSize, sentEnd: (@Sendable () -> Void)? = nil,
         finished: @escaping @Sendable (Ending) -> Void
     ) -> ByteRelay? {
         var descriptors = [stream]
@@ -200,7 +205,7 @@ public final class ByteRelay: @unchecked Sendable {
         let relay = ByteRelay(
             plain: plain, stream: stream, role: role,
             bufferSize: min(max(bufferSize, 1), AgentProtocol.streamChunkSize),
-            finished: finished)
+            sentEnd: sentEnd, finished: finished)
         guard startDetachedThread({ relay.sendToStream() }) else {
             plain.reader?.close()
             plain.writer?.close()
@@ -313,6 +318,7 @@ public final class ByteRelay: @unchecked Sendable {
                 endWritten = true
                 lock.broadcast()
             }
+            sentEnd?()
         } else {
             abort()
         }

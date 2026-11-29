@@ -281,7 +281,10 @@ belong to pull request B and are recorded in decision record 0026.
       for the program's output to end, or 250 ms after the exit if a descendant keeps it open,
       as the agent does for exec sessions; ends the streams; reports the exit; sends SIGHUP to
       what remains of the process group and SIGKILL 2 seconds later; and then reaps the
-      leader. **This also ends the Mac program's background children** that stayed in its
+      leader. The output has ended once the daemon has written the `streamEnd` frame of each
+      output direction. In terminal mode the same connection also carries the terminal's
+      input, which the client ends only after `macExited`; the first version waited for the
+      whole connection, and so cost every program in terminal mode the full 250 ms. **This also ends the Mac program's background children** that stayed in its
       process group, such as those of `mac sh -c 'sleep 100 &'`, unlike on Linux, where they
       would go on.
     - **The guest process's end**, when the client ends or its connection to the agent

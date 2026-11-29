@@ -146,6 +146,32 @@ enum MacProgramHostTests {
             #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
         }
 
+        /// In terminal mode, the exit is reported once the program's output has ended, while
+        /// the terminal's input, on the same connection, still waits for `macExited`: not after
+        /// the 250 ms that a descendant holding the output open would cost.
+        @Test func reportsATerminalProgramsExitWithoutWaitingForItsInput() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            var start = Self.start(["/usr/bin/true"])
+            start.terminal = MacTerminal(rows: 24, columns: 80, type: "xterm", standardError: true)
+            try agent.send(.macStart(start))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            #expect(nonces.count == 1)
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let started = ContinuousClock.now
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            let elapsed = ContinuousClock.now - started
+            #expect(elapsed < .milliseconds(150), "macExited after \(elapsed)")
+            // As the client does: the terminal's input ends after macExited.
+            _ = try Self.drain(streams[0])
+        }
+
         @Test func reportsAProgramThatDoesNotExist() async throws {
             let agent = FakeAgent()
             let host = Self.host(agent)

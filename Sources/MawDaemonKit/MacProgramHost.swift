@@ -434,10 +434,23 @@
             program.openOutputs = outputs
             for (plain, connection) in zip(plains, connections) {
                 let isOutput = plain.carriesOutput
-                let relay = ByteRelay.start(plain, stream: connection, role: .host) {
-                    [weak self] _ in
-                    guard isOutput else { return }
+                // The output has ended once its direction has sent its end, or once the relay
+                // has ended without sending it, whichever comes first. In terminal mode the same
+                // connection carries the terminal's input, whose end the client sends only after
+                // `macExited`, so the relay's own end would come only after the output grace.
+                let counted = OSAllocatedUnfairLock(initialState: false)
+                let outputEnded: @Sendable () -> Void = { [weak self] in
+                    let first = counted.withLock { counted in
+                        defer { counted = true }
+                        return !counted
+                    }
+                    guard first else { return }
                     Task { await self?.outputEnded(id) }
+                }
+                let relay = ByteRelay.start(
+                    plain, stream: connection, role: .host, sentEnd: isOutput ? outputEnded : nil
+                ) { _ in
+                    if isOutput { outputEnded() }
                 }
                 if let relay {
                     program.relays.append((relay, isOutput))

@@ -195,7 +195,8 @@ their security in docs/security.md, "Mac programs from Linux").
   arrived it makes the program's pipes or pseudo-terminal, starts it
   (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, on a thread of
   its own), and relays each stream with `ByteRelay` (`host` role). It reports the exit once the
-  program's output has ended, or 250 ms after the exit.
+  program's output has ended, that is once each output stream's `streamEnd` is written, or
+  250 ms after the exit.
 - **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
   then the program is reaped; it stays a zombie until then, so that its group's ID cannot be
   reused. The same happens when the guest process ends (`macEnd`), when the switch is turned

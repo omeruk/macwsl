@@ -399,7 +399,9 @@ client        agent                                        host
    [Dial-back](#dial-back), item 4. The agent hands the connections to the client in one
    `macStreams` frame, with the descriptors (`SCM_RIGHTS`), and keeps no copy.
 4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's
-   output, or 250 ms after its exit if a descendant keeps the output open. A spawn that fails is
+   output, or 250 ms after its exit if a descendant keeps the output open. The output's end is
+   the host's `streamEnd` on each output stream; in terminal mode the client ends the stream's
+   other direction, the terminal's input, only after `macExited`.  A spawn that fails is
    `macRefused` with `notFound` or `notExecutable` and the Mac's reason. The client's signals and
    window sizes travel as `macSignal` and `macResize`; when the client's connection ends before
    `macExited`, the agent sends `macEnd`, and the host ends the program. When the channel ends,
