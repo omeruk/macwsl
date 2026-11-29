@@ -415,6 +415,39 @@ belong to pull request B and are recorded in decision record 0026.
     owner's approval for pull request A, `/bin/stty size`, which only reads the terminal's
     window size, and `/usr/bin/false`, which the prompt's integration tests name. They never read a protected folder and never cause a privacy question.
 
+## The owner's official runs
+
+Both runs were taken by the owner with `caffeinate -dims scripts/measure-interop.sh` under the
+conditions in the script, after a restart and on AC power, through the test daemon, on the Mac
+described above. Each measurement ran 5 times; a figure is the median of the 5, with the
+slowest in parentheses where the owner reported it. Nothing was left behind in either run.
+
+**Run 1:** commit `3079636`, guest files of `cd56c12` (Guest run 46204331971), a one-minute
+load average of 1.54 at the start. `measuresAWarmMacTrue` failed: its parser split a terminal's
+lines on CR and on LF separately, which Swift reads as one `Character` when they come together,
+and so found none of the 20 timings that the output held. Those timings put terminal mode at
+116.6 to 127.1 ms, a median of about 121 ms, against about 4.3 ms in pipe mode. The cause was
+the client's reader of the terminal's input, which saw the program's end only at its next
+100 ms poll timeout, which the guest delivered late ("Decision", item 3); the wake pipe and the parser
+were fixed before run 2.
+
+**Run 2:** commit `3012919`, guest files of `4948960` (Guest run 46251437578), a one-minute
+load average of 1.69 at the start. Every measurement passed. These figures are the official
+ones.
+
+| Measurement | Target | Run 2 | Run 1 |
+|---|---|---|---|
+| A warm `mac /usr/bin/true` in pipe mode, median of 20 per run | under 30 ms | 4.014 ms (4.604 ms): met | about 4.3 ms |
+| A warm `mac /usr/bin/true` in terminal mode, typed into a shell, median of 20 per run | under 30 ms | 6.556 ms (6.629 ms): met | about 121 ms: not met; the measurement failed |
+| A copy of `/usr/bin/true` under `/mnt/mac` through `binfmt_misc`, against `mac /usr/bin/true` in the same runs | report | 4.606 ms (4.761 ms) against 4.151 ms, so 0.455 ms | 4.714 ms (5.139 ms) against 4.310 ms, so 0.404 ms |
+| 1 GiB through a Mac `/bin/cat`, guest to guest, against `maw -e cat`, Mac to guest to Mac | report | 243.470 MB/s (238.386 MB/s) against 235.700 MB/s (226.835 MB/s) | 243.485 MB/s (238.632 MB/s) against 237.412 MB/s (226.592 MB/s) |
+| The agent's CPU time per minute on an idle machine, against `mawd serve --without-interop` | report | 100 ms (110 ms) against 90 ms (90 ms), so 10 ms | 100 ms against 100 ms, so 0 ms |
+| Cold start to a prompt, against `mawd serve --without-interop` | adds under 20 ms | 875.503 ms against 879.204 ms, so -4 ms: met | 876.833 ms against 879.489 ms, so -3 ms: met |
+
+The agent's CPU time is read from `/proc/<pid>/stat` in clock ticks of 10 ms (`USER_HZ` is 100),
+so every value is a multiple of 10 ms, and a difference of 10 ms, as in run 2, is one tick: the
+measurement's resolution. Run 1 gave 0 ms for the same difference.
+
 ## Consequences
 
 - A distribution's processes can run Mac programs as the owner from its first boot, an
