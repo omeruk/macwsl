@@ -42,10 +42,15 @@
         /// Yields once, with the reason, if the machine stops without `stop()`: the guest
         /// powered off or crashed, or Virtualization.framework reported an error.
         var unexpectedStops: AsyncStream<String> { get }
+
+        /// The distribution's switch on the Mac was turned off: ends its running Mac programs
+        /// (docs/decisions/0025-mac-commands.md). Machines without Mac programs do nothing.
+        func interopSwitchedOff() async
     }
 
     extension MachineHandle {
         public var forwarding: PortForwarding? { nil }
+        public func interopSwitchedOff() async {}
     }
 
     /// Creates the handle for a machine. Throws if the machine cannot exist, for example

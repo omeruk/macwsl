@@ -354,6 +354,51 @@ maw -- resolvectl status                 # the DNS server is 169.254.77.53, the 
   [docs/decisions/0024-dns-through-the-mac.md](docs/decisions/0024-dns-through-the-mac.md)
   describes the design.
 
+### Running Mac programs from Linux
+
+As WSL runs Windows programs from Linux, a distribution runs Mac programs, as you, with this
+terminal, these streams, and their exit status:
+
+```sh
+mac sw_vers -productVersion              # the Mac's version
+echo hello | mac cat                     # standard input and output
+mac top                                  # full screen in the Linux terminal
+cd /mnt/mac/Projects && mac pwd          # /Users/<you>/Projects
+/mnt/mac/bin/tool                        # a Mac program under /mnt/mac runs directly
+MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are fixed
+```
+
+- Only root and the distribution's default user may, and not from a container. Arguments reach
+  the Mac program unchanged; `mawpath -m` translates a path. Outside `/mnt/mac`, the program
+  starts in your Mac home directory.
+- The program sees a terminal only when Linux's standard input and output are terminals: then
+  Ctrl-C and Ctrl-Z act on the Mac. Otherwise each stream is a pipe, so `echo x | mac ls` lists
+  one name per line. In both cases a program that Ctrl-C ends ends `mac` by the same signal,
+  so a shell loop of Mac programs stops at the first Ctrl-C, as a loop of Linux programs does.
+- A program started in the background gets pipes. In the background, as with `mac sleep 100 &`
+  or after Ctrl-Z and `bg`, `mac` reads no terminal in either case: the program runs to its end
+  whatever you type, and one that reads the terminal waits until `fg`, where a Linux program
+  would stop by SIGTTIN until then.
+- When the Linux process ends, its Mac program ends, its background children included, and so
+  does every Mac program of a distribution when the distribution stops.
+- **A Mac program from Linux uses the privacy permissions that you gave `mawd`, and a question
+  that it causes names `mawd`.** Allowing `mawd` access to Documents lets every distribution
+  read it this way.
+- Switch it off for a distribution, without starting it, and on again:
+
+  ```sh
+  maw --manage Ubuntu-24.04 --set-interop false
+  maw --list --verbose                     # INTEROP: off
+  maw --manage Ubuntu-24.04 --set-interop true
+  ```
+
+  Switching off ends the distribution's running Mac programs and refuses later ones. It is
+  your choice, not a boundary: the distribution's root and default user can switch it on again
+  by writing its `distro.json` through `/mnt/mac`. So `maw --import <name> <file> --set-interop
+  false` does not make an archive safe; importing an archive is running its programs as you.
+- [docs/decisions/0025-mac-commands.md](docs/decisions/0025-mac-commands.md) describes the design,
+  and [docs/security.md](docs/security.md), "Mac programs from Linux", what it allows.
+
 ### Managing distributions
 
 ```sh

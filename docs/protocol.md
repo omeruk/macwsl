@@ -1,7 +1,7 @@
 # Host and guest agent protocol
 
 The host (`mawd`, and the client library in `MawProtocol`) talks to the guest agent,
-`maw-agent`, over vsock. This document specifies protocol version **9**. The code is in
+`maw-agent`, over vsock. This document specifies protocol version **11**. The code is in
 `Sources/MawProtocol` (both sides) and `Sources/MawAgentKit` (the agent). Version 2 added the
 user a session runs as, its program (a command, a shell command line, or a login shell), its
 locale, and the input window, with which `signal` and `resize` overtake queued standard input
@@ -17,7 +17,11 @@ starts a login shell in a working directory through the agent as `runuser -l`'s 
 channel: the `forwarding` request, `listeners`, `connect`, `connectFailed`, and the host's
 vsock port 19801 ([0023](decisions/0023-localhost-forwarding.md), [Forwarding](#forwarding)).
 Version 9 adds the DNS channel: the `dns` request and the `dnsQuery` and `dnsAnswer` frames
-([0024](decisions/0024-dns-through-the-mac.md), [DNS](#dns)).
+([0024](decisions/0024-dns-through-the-mac.md), [DNS](#dns)). Version 10 carries forwarded
+connections as framed byte streams, `streamData` and `streamEnd`
+([Framed byte streams](#framed-byte-streams)). Version 11 adds the interop channel: the
+`interop` request, the `mac…` messages, and the host's vsock port 19802
+([0025](decisions/0025-mac-commands.md), [Interop](#interop)).
 
 ## Transport
 
@@ -31,6 +35,8 @@ Version 9 adds the DNS channel: the `dns` request and the `dnsQuery` and `dnsAns
   `AgentProtocol.dialBackPort`); see [Dial-back](#dial-back).
 - For each forwarded connection, the agent connects to the host's vsock port **19801**
   (`0x4D59`, `AgentProtocol.forwardingPort`); see [Forwarding](#forwarding).
+- For each stream of a Mac program, the agent connects to the host's vsock port **19802**
+  (`0x4D5A`, `AgentProtocol.interopStreamPort`); see [Interop](#interop).
 - The guest's DNS queries reach the agent on `169.254.77.53`, port 53, over UDP and TCP inside
   the guest, and travel to the host on the DNS channel, a connection that the agent dials; see
   [DNS](#dns).
@@ -115,6 +121,7 @@ names, missing required fields, and wrong types are protocol errors.
 | `dialBack` | `nonce`: 64 lowercase hexadecimal digits, the 32 bytes of the nonce | `dialedBack`, or `error` (`dialBackFailed`); see [Dial-back](#dial-back) |
 | `forwarding` | none; only on a connection that the agent dialed | `listeners`, then the channel; or `error` (`busy`, `protocolViolation`); see [Forwarding](#forwarding) |
 | `dns` | none; only on a connection that the agent dialed | the channel; or `error` (`busy`, `protocolViolation`); see [DNS](#dns) |
+| `interop` | none; only on a connection that the agent dialed | the channel; or `error` (`busy`, `protocolViolation`); see [Interop](#interop) |
 
 ### During an exec session (host to guest)
 
@@ -186,8 +193,9 @@ host                                    agent
    the agent's listener closes connections from any other context ID before reading
    (docs/security.md). On a connection that the agent dialed, `dialBack` is a protocol
    violation, and so it is during an exec session.
-2. The agent binds the highest free source port below 1024, counting down from 1023 and
-   skipping ports in use, and connects to the host's port 19800 with a timeout of 2 seconds.
+2. The agent binds a free source port below 1024, counting down from one below the last
+   dial's first and around from 1 to 1023, skipping ports in use, and connects to the host's
+   port 19800 with a timeout of 2 seconds.
    If no port is free, binding fails for another reason, or the connection fails or times out,
    it replies `error` with code `dialBackFailed` and closes the request connection.
 3. Otherwise it queues a `dialBackNonce` frame with the request's nonce as the first frame of
@@ -237,7 +245,10 @@ host                                            agent
    does not carry a guest's half-close once data waits for the host, and discards data that
    the guest has sent when the guest closes after the host has half-closed
    ([decision record 0023](decisions/0023-localhost-forwarding.md), "Correction of
-   2026-11-28"). The end of a direction is its `streamEnd` frame.
+   2026-11-28"). The end of a direction is its `streamEnd` frame. A host that aborts after its
+   own `streamEnd` frame sends one byte after it, before the shutdown: rule 1 makes that byte a
+   protocol violation, so the agent reads the abort as a reset, never as the host's close, even
+   when it already waits for that close.
 3. **The host closes first.** The host closes the connection once it has sent its
    `streamEnd` and received the agent's. The agent never closes first while both ends have
    not passed, except on an error; once they have, it waits for the host's close.
@@ -346,6 +357,83 @@ host                                            agent
    5 seconds, and every query in flight when the channel ends, is answered SERVFAIL.
 5. **Any other frame** on the channel, in either direction, is a protocol violation, and closes
    it.
+
+## Interop
+
+`interop` makes a connection the machine's interop channel, which carries requests to run
+programs on the Mac ([decision record 0025](decisions/0025-mac-commands.md); its security in
+[docs/security.md](security.md), "Mac programs from Linux"). As for `dns`, the host sends it as
+the request of a connection that the agent dialed; the agent serves one channel at a time, and
+answers a second, or answers from an agent that runs no Mac programs, with `error` (`busy`).
+
+```
+client        agent                                        host
+ | macStart --> |  checks the caller first                    |
+ |              | ---------------- macStart{id,caller,user} -> |  decides
+ |              | <------------------- macAccepted{id,nonces}  |  or macRefused{id,refusal}
+ |              |  dials 19802 once per nonce, nonce first     |
+ | <- macStreams{count} + descriptors                          |
+ |              | <------------------------ macStarted{id}     |
+ | macSignal, macResize -->  ----> macSignal{id}, macResize{id} |
+ |              | <------------------ macExited{id,code|signal}|
+ |  (ends)      | --------------------------- macEnd{id}       |  when the client ends first
+```
+
+1. **The guest's socket.** The client, the agent's binary run as `mac` or as
+   `/run/maw/mac-exec`, connects to `/run/maw/interop.sock` (`AgentProtocol.interopSocketPath`).
+   The agent checks the caller as soon as it accepts the connection, before it reads a byte
+   (decision record 0025, decision 7), and refuses at once with `macRefused`. An admitted client
+   sends one `macStart` frame within 2 seconds (`AgentProtocol.interopRequestTimeout`), with `id`
+   0 and without `caller` and `user`; at most 64 clients are served at once
+   (`AgentProtocol.maximumInteropClients`). The agent waits up to 1 second for the channel
+   (`AgentProtocol.interopChannelWait`), then refuses with `unreachable`. Both ends of the socket
+   are the same binary; its frames are this protocol's.
+2. **Requests.** The agent gives each request an `id` of its own, sets `caller` (`root` or
+   `defaultUser`) and `user` (the guest user ID), and sends it on the channel. The host answers
+   with `macAccepted`, one nonce per stream, or `macRefused`.
+3. **Streams.** `MacStart.streams` lists the connections: in terminal mode `terminal`, and
+   `error` unless standard error is the terminal too; in pipe mode `input`, `output`, and
+   `error` unless `sharedOutput`. For each nonce, in that order, the agent dials 19802 as for
+   `dialBack` (a source port below 1024, within 2 seconds), again up to four times if `connect`
+   fails with ECONNRESET, and sends a `dialBackNonce` frame; the connection is then a
+   [framed byte stream](#framed-byte-streams), whose unused direction carries only its
+   `streamEnd`. Port 19802 has a gate of its own, with the checks of
+   [Dial-back](#dial-back), item 4. The agent hands the connections to the client in one
+   `macStreams` frame, with the descriptors (`SCM_RIGHTS`), and keeps no copy. It holds
+   `macStarted`, `macStopped`, and `macExited` for a client until that frame has gone, so that
+   the client relays the output of a program that ends at once.
+4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's
+   output, or 250 ms after its exit if a descendant keeps the output open. The output's end is
+   the host's `streamEnd` on each output stream; in terminal mode the client ends the stream's
+   other direction, the terminal's input, only after `macExited`. A client whose program ended
+   by a signal ends itself by that signal, without a core file; one whose program stopped
+   (`macStopped`) stops itself by SIGTSTP until it continues. A spawn that fails is
+   `macRefused` with `notFound` or `notExecutable` and the Mac's reason. The client's signals and
+   window sizes travel as `macSignal` and `macResize`; when the client's connection ends before
+   `macExited`, the agent sends `macEnd`, and the host ends the program. When the channel ends,
+   the agent refuses the requests that have not started with `unreachable` and closes the
+   other clients' connections, and the host ends every program of the machine.
+5. **Any other message** on the channel, in either direction, is a protocol violation, and
+   closes it.
+
+| Message | Direction | Fields |
+|---------|-----------|--------|
+| `macStart` | client to agent, agent to host | `id`: u32; `caller`: `"root"` or `"defaultUser"`, and `user`: u32, from the agent only; `program`: `{"named": string}` or `{"shared": string}`, a path under `/mnt/mac`; `arguments`: [string], at least `argv[0]`; `environment`: {string: string}, the variables that `MAWENV` names; `workingDirectory`: absolute string; optional `terminal`: `{"rows", "columns": u16 from 1, "type": string?, "standardError": bool}`; optional `sharedOutput`: true |
+| `macAccepted` | host to agent | `id`, `nonces`: 1 to 3 of 64 lowercase hexadecimal digits |
+| `macRefused` | host to agent, agent to client | `id`, `refusal`: a code of `MacRefusal`, optional `reason`: at most 256 bytes, the Mac's `strerror` only |
+| `macStreams` | agent to client | `count`: 1 to 3, with as many descriptors |
+| `macStarted` | host to agent, agent to client | `id` |
+| `macStopped` | host to agent, agent to client | `id` |
+| `macExited` | host to agent, agent to client | `id`, and `code`: i32, or `signal`: a signal name; a Mac signal without a name arrives as the code 128 plus its Mac number |
+| `macSignal` | client to agent, agent to host | `id`, `name`: a signal name |
+| `macResize` | client to agent, agent to host | `id`, `rows`, `columns`: u16 from 1 |
+| `macEnd` | agent to host | `id` |
+
+The refusal codes are `switchedOff`, `userNotAllowed`, `otherNamespace`, `unreachable`,
+`machineStopping`, `tooManyPrograms`, `tooManyStarts`, `busy`, `argumentsTooLarge`, `notUTF8`,
+`invalidEnvironment`, `notShared`, `notFound` (status 127), `notExecutable`, and `invalidRequest`
+(status 126); the client words each message itself. The limits are in decision record 0025,
+"Limits".
 
 ## Sample
 

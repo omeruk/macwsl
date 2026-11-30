@@ -9,10 +9,19 @@ import MawCore
     import Musl
 #endif
 
-/// Relays a plain stream socket and a framed byte stream (`FramedStream`) to each other, on
-/// two threads of its own, until both directions have ended; then closes both and reports the
-/// end. The daemon relays a Mac's TCP connection to the agent's vsock connection, and the agent
-/// that connection to the guest's listener (docs/decisions/0023-localhost-forwarding.md).
+/// Relays a plain side and a framed byte stream (`FramedStream`) to each other, on two threads
+/// of its own, until both directions have ended; then closes both and reports the end. The
+/// daemon relays a Mac's TCP connection to the agent's vsock connection, and the agent that
+/// connection to the guest's listener (docs/decisions/0023-localhost-forwarding.md). For a Mac
+/// program (docs/decisions/0025-mac-commands.md), the daemon relays a stream to the program's
+/// pipes or pseudo-terminal, and the guest's client relays its own standard descriptors.
+///
+/// The plain side is a socket, as described below, or another kind (`Plain`): pipes, whose
+/// end is the writing pipe's close; a pseudo-terminal, which neither end changes; or
+/// descriptors that the client inherited, which are never made nonblocking, because the shell
+/// shares them, and are read only once `poll(2)` reports input. A direction that the plain
+/// side does not have sends its `streamEnd` frame at once, and treats data in the other
+/// direction as invalid.
 ///
 /// - Bytes read from the plain socket go out as `streamData` frames, and its end as the
 ///   `streamEnd` frame. The data of `streamData` frames goes to the plain socket, and the
@@ -43,6 +52,55 @@ public final class ByteRelay: @unchecked Sendable {
         case guest(closeWaitLimit: Duration)
     }
 
+    /// The plain side of a relay.
+    public struct Plain: Sendable {
+        /// What the plain side is, which decides how its end and an abort are carried.
+        public enum Kind: Sendable, Equatable {
+            /// A stream socket: its end is `shutdown(SHUT_WR)`, and an abort resets it.
+            case socket
+            /// Pipes that the relay owns: the stream's end closes `writer`.
+            case pipes
+            /// A pseudo-terminal's primary side, `reader` and `writer` alike: an end changes
+            /// nothing; the program's exit ends its output.
+            case terminal
+            /// Copies of descriptors that the process inherited: never made nonblocking here,
+            /// read only once `poll(2)` reports input, with EAGAIN as none, and an end changes
+            /// nothing.
+            case inherited
+        }
+
+        public let reader: OwnedDescriptor?
+        public let writer: OwnedDescriptor?
+        public let kind: Kind
+        /// An inherited reader is read only while this holds, if given.
+        public var readsWhen: (@Sendable () -> Bool)? = nil
+
+        /// A stream socket, read and written.
+        public static func socket(_ socket: OwnedDescriptor) -> Plain {
+            Plain(reader: socket, writer: socket, kind: .socket)
+        }
+
+        /// Pipes: `reader`'s data goes to the stream, and the stream's data to `writer`. Either
+        /// may be absent for a direction that the stream does not use.
+        public static func pipes(reader: OwnedDescriptor?, writer: OwnedDescriptor?) -> Plain {
+            Plain(reader: reader, writer: writer, kind: .pipes)
+        }
+
+        /// A pseudo-terminal's primary side.
+        public static func terminal(_ primary: OwnedDescriptor) -> Plain {
+            Plain(reader: primary, writer: primary, kind: .terminal)
+        }
+
+        /// Copies (`dup`) of inherited descriptors; either may be absent. `reader` is not
+        /// even polled while `readsWhen` is false, as for a terminal in a background job.
+        public static func inherited(
+            reader: OwnedDescriptor?, writer: OwnedDescriptor?,
+            readsWhen: (@Sendable () -> Bool)? = nil
+        ) -> Plain {
+            Plain(reader: reader, writer: writer, kind: .inherited, readsWhen: readsWhen)
+        }
+    }
+
     /// How the relay ended.
     public enum Ending: Sendable, Equatable {
         /// Both directions ended, and the host closed the stream's connection, or this relay
@@ -61,18 +119,39 @@ public final class ByteRelay: @unchecked Sendable {
     public static let defaultBufferSize = AgentProtocol.streamChunkSize
     /// The longest a direction waits in `poll(2)` before it reads or writes again.
     static let pollIntervalMilliseconds: Int32 = 1_000
+    /// The longest an inherited reader waits in `poll(2)` before it checks again for an abort or
+    /// a finish, should its wake pipe be missing; with the pipe, both end the wait at once.
+    static let inheritedPollIntervalMilliseconds: Int32 = 100
     /// The shortest `closeWaitLimit` the guest role uses; a shorter one, zero or less
     /// included, is raised to it. Short enough for tests.
     public static let minimumCloseWaitLimit = Duration.milliseconds(100)
 
+    /// The limit in force for a configured `limit`: at least `minimumCloseWaitLimit`.
+    public static func closeWaitLimit(_ limit: Duration) -> Duration {
+        max(limit, minimumCloseWaitLimit)
+    }
+
     private let lock = ConditionLock()
-    private let plain: OwnedDescriptor
+    private let reader: OwnedDescriptor?
+    private let writer: OwnedDescriptor?
+    private let plainKind: Plain.Kind
+    private let readsWhen: (@Sendable () -> Bool)?
     private let stream: OwnedDescriptor
     private let role: Role
     private let bufferSize: Int
     private let finished: @Sendable (Ending) -> Void
+    /// Called once the direction from the plain side has written its `streamEnd` frame.
+    private let sentEnd: (@Sendable () -> Void)?
     private var running = 2
     private var aborted = false
+    /// Set by `finishSending()`: an inherited reader stops and sends its end.
+    private var finishRequested = false
+    /// An inherited reader's wake pipe, polled with the reader, so that `finishSending()` and
+    /// `abort()` end its wait at once instead of after its poll interval. A Mac program's
+    /// terminal input has no end of its own, and that interval was the client's wait after
+    /// every program in terminal mode. Either end is absent when the pipe cannot be made.
+    private let wakeReader: OwnedDescriptor?
+    private let wakeWriter: OwnedDescriptor?
     private var unacknowledged: Ending?
     /// Set, under `lock`, once the plain socket's end is read, before the `streamEnd` frame is
     /// written: from then on, the host may close the connection at any moment.
@@ -81,15 +160,31 @@ public final class ByteRelay: @unchecked Sendable {
     /// the host's close starts only then, so that a write that the host holds back is never
     /// taken for a host that does not close.
     private var endWritten = false
+    /// Under `lock`: the bytes written to the stream's connection so far, the progress of the
+    /// guest's wait for its own end once the host has ended the connection.
+    private var bytesSentToStream = 0
     /// Set, under `lock`, before both descriptors are closed: `abort()` must not shut down a
     /// number that may already belong to another socket.
     private var closing = false
 
     private init(
-        plain: OwnedDescriptor, stream: OwnedDescriptor, role: Role, bufferSize: Int,
-        finished: @escaping @Sendable (Ending) -> Void
+        plain: Plain, stream: OwnedDescriptor, role: Role, bufferSize: Int,
+        sentEnd: (@Sendable () -> Void)?, finished: @escaping @Sendable (Ending) -> Void
     ) {
-        self.plain = plain
+        self.sentEnd = sentEnd
+        var wake: [Int32] = [-1, -1]
+        if plain.kind == .inherited, plain.reader != nil, maw_pipe(&wake) == 0 {
+            _ = maw_set_nonblocking(wake[1])
+            wakeReader = OwnedDescriptor(wake[0])
+            wakeWriter = OwnedDescriptor(wake[1])
+        } else {
+            wakeReader = nil
+            wakeWriter = nil
+        }
+        reader = plain.reader
+        writer = plain.writer
+        plainKind = plain.kind
+        readsWhen = plain.readsWhen
         self.stream = stream
         self.role = role
         self.bufferSize = bufferSize
@@ -105,20 +200,39 @@ public final class ByteRelay: @unchecked Sendable {
         bufferSize: Int = defaultBufferSize,
         finished: @escaping @Sendable (Ending) -> Void
     ) -> ByteRelay? {
-        for descriptor in [plain, stream] {
+        start(
+            .socket(plain), stream: stream, role: role, bufferSize: bufferSize,
+            finished: finished)
+    }
+
+    /// Starts relaying between `plain` and `stream`, as `start(plain:stream:role:)` does for a
+    /// socket. `sentEnd`, if given, runs once the direction from the plain side has written its
+    /// `streamEnd` frame, which for a Mac program's output is the output's end, whatever the
+    /// other direction still waits for.
+    public static func start(
+        _ plain: Plain, stream: OwnedDescriptor, role: Role,
+        bufferSize: Int = defaultBufferSize, sentEnd: (@Sendable () -> Void)? = nil,
+        finished: @escaping @Sendable (Ending) -> Void
+    ) -> ByteRelay? {
+        var descriptors = [stream]
+        if plain.kind != .inherited {
+            descriptors += [plain.reader, plain.writer].compactMap { $0 }
+        }
+        for descriptor in descriptors {
             _ = maw_set_nonblocking(descriptor.rawValue)
             _ = maw_suppress_sigpipe(descriptor.rawValue)
         }
         var role = role
-        if case .guest(let limit) = role, limit < minimumCloseWaitLimit {
-            role = .guest(closeWaitLimit: minimumCloseWaitLimit)
+        if case .guest(let limit) = role {
+            role = .guest(closeWaitLimit: closeWaitLimit(limit))
         }
         let relay = ByteRelay(
             plain: plain, stream: stream, role: role,
             bufferSize: min(max(bufferSize, 1), AgentProtocol.streamChunkSize),
-            finished: finished)
+            sentEnd: sentEnd, finished: finished)
         guard startDetachedThread({ relay.sendToStream() }) else {
-            plain.close()
+            plain.reader?.close()
+            plain.writer?.close()
             stream.close()
             return nil
         }
@@ -144,13 +258,40 @@ public final class ByteRelay: @unchecked Sendable {
             aborted = true
             lock.broadcast()
             guard !closing else { return }
-            _ = maw_set_reset_on_close(plain.rawValue)
-            _ = shutdown(plain.rawValue, Int32(SHUT_RD))
+            // After the host's own end, nothing may follow; one byte makes the guest read the
+            // abort as invalid stream bytes and so as a reset. Without it, a guest that already
+            // waits for the host's close would read the shutdown below as that close and report
+            // a complete end.
+            if role == .host, endWritten {
+                var byte: UInt8 = 0
+                _ = maw_send(stream.rawValue, &byte, 1)
+            }
+            if plainKind == .socket, let reader {
+                _ = maw_set_reset_on_close(reader.rawValue)
+                _ = shutdown(reader.rawValue, Int32(SHUT_RD))
+            }
             _ = shutdown(stream.rawValue, Int32(SHUT_RDWR))
         }
+        wakeInheritedReader()
     }
 
     private var isAborted: Bool { lock.withLock { aborted } }
+
+    /// Ends the direction from an inherited reader with its `streamEnd` frame, without reading
+    /// more, as when the Mac program has exited and its input has no reader any longer. It
+    /// applies to `Plain.Kind.inherited` only, within one inherited poll interval.
+    public func finishSending() {
+        lock.withLock { finishRequested = true }
+        wakeInheritedReader()
+    }
+
+    /// Ends an inherited reader's wait in `poll(2)`. The byte stays in the pipe, so that every
+    /// later wait ends at once too.
+    private func wakeInheritedReader() {
+        guard let wakeWriter else { return }
+        var byte: UInt8 = 0
+        _ = write(wakeWriter.rawValue, &byte, 1)
+    }
 
     // MARK: Plain to stream
 
@@ -159,38 +300,87 @@ public final class ByteRelay: @unchecked Sendable {
         let buffer = UnsafeMutableRawPointer.allocate(
             byteCount: Frame.headerSize + bufferSize, alignment: 16)
         defer { buffer.deallocate() }
+        guard let reader else {
+            // A direction the plain side does not have: its end at once.
+            sendEnd()
+            directionEnded()
+            return
+        }
         while true {
-            let count = read(plain.rawValue, buffer + Frame.headerSize, bufferSize)
+            if plainKind == .inherited {
+                guard waitForInheritedInput(reader) else { break }
+                if lock.withLock({ finishRequested }) {
+                    sendEnd()
+                    break
+                }
+            }
+            let count = read(reader.rawValue, buffer + Frame.headerSize, bufferSize)
             if count > 0 {
                 FramedStream.writeDataHeader(count: count, to: buffer)
                 guard sendAll(buffer, Frame.headerSize + count, to: stream) else {
                     abort()
                     break
                 }
-            } else if count == 0 {
+            } else if count == 0 || (count < 0 && plainKind == .terminal && errno == EIO) {
                 // After `abort()`, the plain socket reads as ended; that end is not its peer's.
+                // A pseudo-terminal's primary side reports EIO once the program has closed the
+                // secondary side, which is its end.
                 if isAborted { break }
-                lock.withLock { sendingEnd = true }
-                let sent = FramedStream.endFrame.withUnsafeBytes {
-                    sendAll($0.baseAddress!, $0.count, to: stream)
-                }
-                if sent {
-                    lock.withLock {
-                        endWritten = true
-                        lock.broadcast()
-                    }
-                } else {
-                    abort()
-                }
+                sendEnd()
                 break
+            } else if plainKind == .inherited, Self.mustWait(errno) {
+                continue  // input that another reader took: the poll with the wake pipe again
             } else if Self.mustWait(errno) {
-                Self.wait(for: plain, Int32(POLLIN))
+                // Only a socket's reading side is shut down by `abort()`; pipes and a
+                // pseudo-terminal see it here, within one poll interval.
+                if isAborted { break }
+                Self.wait(for: reader, Int32(POLLIN))
             } else {
                 abort()
                 break
             }
         }
         directionEnded()
+    }
+
+    /// Sends the `streamEnd` frame and records it, or aborts.
+    private func sendEnd() {
+        lock.withLock { sendingEnd = true }
+        let sent = FramedStream.endFrame.withUnsafeBytes {
+            sendAll($0.baseAddress!, $0.count, to: stream)
+        }
+        if sent {
+            lock.withLock {
+                endWritten = true
+                lock.broadcast()
+            }
+            sentEnd?()
+        } else {
+            abort()
+        }
+    }
+
+    /// Waits until an inherited reader has input or its end, or `finishSending()` was called;
+    /// returns false once the relay has aborted, so that no input is taken from the shell after
+    /// the relay's end.
+    private func waitForInheritedInput(_ reader: OwnedDescriptor) -> Bool {
+        while !isAborted {
+            if lock.withLock({ finishRequested }) { return true }
+            let reads = readsWhen?() ?? true
+            var requests = [
+                pollfd(fd: reads ? reader.rawValue : -1, events: Int16(POLLIN), revents: 0)
+            ]
+            if let wakeReader {
+                requests.append(pollfd(fd: wakeReader.rawValue, events: Int16(POLLIN), revents: 0))
+            }
+            let ready = poll(
+                &requests, nfds_t(requests.count), Self.inheritedPollIntervalMilliseconds)
+            // The wake pipe: the loop checks again for the abort or the finish.
+            if ready > 0, requests[0].revents == 0 || !(readsWhen?() ?? true) { continue }
+            if ready > 0 { return !isAborted }
+            if ready < 0, errno != EINTR { return !isAborted }
+        }
+        return false
     }
 
     // MARK: Stream to plain
@@ -215,13 +405,15 @@ public final class ByteRelay: @unchecked Sendable {
                     {
                         switch event {
                         case .data(let range):
-                            guard sendAll(buffer + range.lowerBound, range.count, to: plain)
+                            // Data for a direction the plain side does not have is invalid.
+                            guard let writer,
+                                sendAll(buffer + range.lowerBound, range.count, to: writer)
                             else {
                                 abort()
                                 break receiving
                             }
                         case .end:
-                            _ = shutdown(plain.rawValue, Int32(SHUT_WR))
+                            endPlainWriter()
                             if case .guest(let limit) = role {
                                 closeWait = CloseWait(limit: limit)
                             } else {
@@ -267,18 +459,68 @@ public final class ByteRelay: @unchecked Sendable {
 
     private var hasSentEnd: Bool { lock.withLock { sendingEnd } }
 
+    /// Carries the stream's end to the plain side: a half-close of a socket, or the close of
+    /// the writing pipe. A pseudo-terminal and inherited descriptors are left as they are.
+    private func endPlainWriter() {
+        guard let writer else { return }
+        switch plainKind {
+        case .socket: _ = shutdown(writer.rawValue, Int32(SHUT_WR))
+        case .pipes: writer.close()
+        case .terminal, .inherited: break
+        }
+    }
+
     /// Waits until the sending direction has written its `streamEnd` frame in full, or the
     /// relay has aborted; returns whether the frame was written. Each of the three ways the
     /// sending direction's write can end wakes it: the write finishes and sets `endWritten`;
     /// it fails, and the direction calls `abort()`; or another thread calls `abort()`, which
     /// the waiting write sees within one poll interval. A write to a connection whose peer
     /// has ended, as here, fails rather than waits. Internal for tests.
+    ///
+    /// The host has ended the connection by then, so a write that makes no progress for the
+    /// guest's close-wait limit never will: the relay then aborts, rather than wait without end
+    /// for a host that half-closed and stopped reading, which docs/protocol.md does not allow.
     func sendingDirectionWroteItsEnd() -> Bool {
-        lock.withLock {
-            while !endWritten && !aborted {
-                lock.wait()
+        let limit: Duration
+        if case .guest(let configured) = role {
+            limit = configured
+        } else {
+            limit = AgentProtocol.streamCloseWaitLimit
+        }
+        var wait = EndWriteWait(limit: limit, bytesSent: lock.withLock { bytesSentToStream })
+        while true {
+            let (written, isAborted, sent) = lock.withLock {
+                (endWritten, aborted, bytesSentToStream)
             }
-            return endWritten
+            if written { return true }
+            if isAborted { return false }
+            if wait.hasExpired(bytesSent: sent) {
+                abort()
+                return false
+            }
+            usleep(10_000)
+        }
+    }
+
+    /// How long the guest waits for its own end to be written once the host has ended the
+    /// connection: `limit` without a write's progress.
+    struct EndWriteWait {
+        let limit: Duration
+        private var lastProgress: ContinuousClock.Instant
+        private var lastBytesSent: Int
+
+        init(limit: Duration, bytesSent: Int, now: ContinuousClock.Instant = .now) {
+            self.limit = limit
+            lastBytesSent = bytesSent
+            lastProgress = now
+        }
+
+        mutating func hasExpired(bytesSent: Int, now: ContinuousClock.Instant = .now) -> Bool {
+            if bytesSent != lastBytesSent {
+                lastBytesSent = bytesSent
+                lastProgress = now
+            }
+            return now - lastProgress >= limit
         }
     }
     private var hasWrittenEnd: Bool { lock.withLock { endWritten } }
@@ -288,6 +530,7 @@ public final class ByteRelay: @unchecked Sendable {
         let limit: Duration
         private var lastProgress = ContinuousClock.now
         private var unsent = Int32.max
+        private var sawEndWritten = false
         /// Whether `SIOCOUTQ` could be read at least once.
         private(set) var sendQueueVisible = false
 
@@ -295,11 +538,18 @@ public final class ByteRelay: @unchecked Sendable {
 
         /// Waits up to one poll interval for the connection's end; returns whether the limit
         /// has passed without progress. Until the guest's own `streamEnd` frame is written in
-        /// full, its sending direction is still writing, and the limit does not run.
+        /// full, its sending direction is still writing, and the limit does not run. It runs
+        /// from the moment that the end is seen written, never earlier: a wait of up to one
+        /// poll interval may have begun while the end was still being written.
         mutating func waitForClose(of stream: OwnedDescriptor, endWritten: Bool) -> Bool {
             let now = ContinuousClock.now
             let queued = maw_unsent_bytes(stream.rawValue)
-            if !endWritten || (queued >= 0 && queued < unsent) {
+            var progressed = !endWritten || (queued >= 0 && queued < unsent)
+            if endWritten && !sawEndWritten {
+                sawEndWritten = true
+                progressed = true
+            }
+            if progressed {
                 lastProgress = now
             }
             if queued >= 0 {
@@ -338,6 +588,9 @@ public final class ByteRelay: @unchecked Sendable {
             let written = maw_send(destination.rawValue, pointer + offset, count - offset)
             if written > 0 {
                 offset += written
+                if destination === stream {
+                    lock.withLock { bytesSentToStream += written }
+                }
             } else if written < 0 && Self.mustWait(errno) {
                 // A peer that does not read would otherwise hold an aborted relay forever.
                 if isAborted { return false }
@@ -375,10 +628,13 @@ public final class ByteRelay: @unchecked Sendable {
         }
         guard last else { return }
         if ending == .aborted {
-            _ = maw_set_reset_on_close(plain.rawValue)
+            if plainKind == .socket, let reader {
+                _ = maw_set_reset_on_close(reader.rawValue)
+            }
             _ = maw_set_reset_on_close(stream.rawValue)
         }
-        plain.close()
+        reader?.close()
+        writer?.close()
         stream.close()
         finished(ending)
     }

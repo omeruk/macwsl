@@ -462,7 +462,8 @@ struct MawIntegration: Sendable {
             result.lines.first == Self.listHeader, "\(result.output)",
             sourceLocation: sourceLocation)
         return result.lines.compactMap { line in
-            guard let row = line.wholeMatch(of: #/  ([* ]) (\S+)(?: +(\S+))?/#),
+            // With `--verbose`, the state and the switch for Mac programs follow the name.
+            guard let row = line.wholeMatch(of: #/  ([* ]) (\S+)(?: +(\S+)(?: +(?:on|off))?)?/#),
                 row.2.hasPrefix("\(prefix)-")
             else { return nil }
             return ListedDistribution(

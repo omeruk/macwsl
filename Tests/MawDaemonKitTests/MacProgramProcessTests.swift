@@ -1,0 +1,534 @@
+import CMawSystem
+import Darwin
+import Foundation
+import MawCore
+import MawProtocol
+import Testing
+import os
+
+@testable import MawDaemonKit
+
+/// The Mac programs these tests start are only those that phase 09's Part 1 named
+/// (docs/decisions/0025-mac-commands.md, "The security model", item 10).
+@Suite struct MacProgramProcessTests {
+    struct Pipes {
+        var input: (read: Int32, write: Int32)
+        var output: (read: Int32, write: Int32)
+        var error: (read: Int32, write: Int32)
+
+        init() {
+            func pair() -> (Int32, Int32) {
+                var ends: [Int32] = [-1, -1]
+                precondition(maw_pipe(&ends) == 0)
+                return (ends[0], ends[1])
+            }
+            input = pair()
+            output = pair()
+            error = pair()
+        }
+
+        /// Closes the child's ends once it has started.
+        func closeChildEnds() {
+            close(input.read)
+            close(output.write)
+            close(error.write)
+        }
+
+        func closeAll() {
+            for descriptor in [input.write, output.read, error.read] { close(descriptor) }
+        }
+    }
+
+    static let daemonEnvironment = ["HOME": NSHomeDirectory(), "USER": "maw-test"]
+
+    func launch(
+        _ program: String, _ arguments: [String], pipes: Pipes,
+        environment: [String] = MacEnvironment.build(
+            daemon: daemonEnvironment, variables: [:], terminalType: nil),
+        directory: String = "/"
+    ) -> MacProgramLaunch {
+        MacProgramLaunch(
+            program: program, arguments: [program] + arguments, environment: environment,
+            workingDirectory: directory, standardInput: pipes.input.read,
+            standardOutput: pipes.output.write, standardError: pipes.error.write, terminal: false)
+    }
+
+    func readAll(_ descriptor: Int32) -> String {
+        var bytes: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { break }
+            bytes += buffer[0..<count]
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    func run(_ launch: MacProgramLaunch, pipes: Pipes, input: String = "") async throws -> (
+        exit: MacProgramExit, output: String, error: String
+    ) {
+        let process = try MacProgramProcess.start(launch)
+        pipes.closeChildEnds()
+        try writeAll(Array(input.utf8), to: pipes.input.write)
+        close(pipes.input.write)
+        let output = readAll(pipes.output.read)
+        let error = readAll(pipes.error.read)
+        let exit = process.waitForExit()
+        await process.finish(grace: .milliseconds(200))
+        close(pipes.output.read)
+        close(pipes.error.read)
+        return (exit, output, error)
+    }
+
+    @Test func passesArgumentsUnchangedAndReportsTheExitCode() async throws {
+        let pipes = Pipes()
+        let result = try await run(
+            launch("/bin/echo", ["a b", "'q'", "$HOME", "\"x\""], pipes: pipes), pipes: pipes)
+        #expect(result.exit == .exited(code: 0))
+        #expect(result.output == "a b 'q' $HOME \"x\"\n")
+    }
+
+    @Test func carriesStandardInputAndItsEnd() async throws {
+        let pipes = Pipes()
+        let result = try await run(
+            launch("/bin/cat", [], pipes: pipes), pipes: pipes, input: "hi\n")
+        #expect(result.exit == .exited(code: 0))
+        #expect(result.output == "hi\n")
+    }
+
+    @Test func reportsAFailingProgramsCodeAndItsStandardError() async throws {
+        let pipes = Pipes()
+        let result = try await run(
+            launch("/bin/cat", ["/nonexistent/maw-test"], pipes: pipes), pipes: pipes)
+        #expect(result.exit == .exited(code: 1))
+        #expect(result.exit.linuxStatus == 1)
+        #expect(result.error.contains("No such file or directory"))
+    }
+
+    @Test func searchesTheFixedPathForANameAndReportsWhatIsMissing() throws {
+        #expect(try MacProgramProcess.resolve("sw_vers") == "/usr/bin/sw_vers")
+        #expect(try MacProgramProcess.resolve("/bin/echo") == "/bin/echo")
+        #expect(throws: MacProgramSpawnError(code: ENOENT)) {
+            try MacProgramProcess.resolve("maw-no-such-program")
+        }
+        #expect(MacProgramSpawnError(code: ENOENT).isNotFound)
+        #expect(!MacProgramSpawnError(code: EACCES).isNotFound)
+    }
+
+    @Test func refusesAFileThatIsNotExecutable() {
+        let pipes = Pipes()
+        defer {
+            pipes.closeChildEnds()
+            pipes.closeAll()
+        }
+        #expect(throws: MacProgramSpawnError(code: EACCES)) {
+            try MacProgramProcess.start(launch("/etc/hosts", [], pipes: pipes))
+        }
+        #expect(throws: MacProgramSpawnError(code: ENOENT)) {
+            try MacProgramProcess.start(launch("/nonexistent/maw-test", [], pipes: pipes))
+        }
+    }
+
+    @Test func givesTheProgramOnlyItsEnvironment() async throws {
+        let pipes = Pipes()
+        let environment = MacEnvironment.build(
+            daemon: Self.daemonEnvironment, variables: ["FOO": "bar"], terminalType: nil)
+        let result = try await run(
+            launch("/usr/bin/env", [], pipes: pipes, environment: environment), pipes: pipes)
+        #expect(result.output.split(separator: "\n").map(String.init) == environment)
+    }
+
+    @Test func startsInTheWorkingDirectory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "maw-mac-pwd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // realpath, not URL.resolvingSymlinksInPath, which drops /private.
+        let real = String(cString: realpath(directory.path, nil))
+        let pipes = Pipes()
+        let result = try await run(
+            launch("/bin/pwd", ["-P"], pipes: pipes, directory: real), pipes: pipes)
+        #expect(result.output == real + "\n")
+    }
+
+    @Test func passesNoOtherDescriptor() async throws {
+        var leaked: [Int32] = [-1, -1]
+        #expect(pipe(&leaked) == 0)  // without close-on-exec
+        defer {
+            close(leaked[0])
+            close(leaked[1])
+        }
+        let pipes = Pipes()
+        let result = try await run(
+            launch("/bin/cat", ["/dev/fd/\(leaked[0])"], pipes: pipes), pipes: pipes)
+        #expect(result.exit == .exited(code: 1))
+        #expect(result.error.contains("Bad file descriptor"))
+    }
+
+    @Test(arguments: [Signal.term, .int, .hup])
+    func resetsTheDaemonsIgnoredAndBlockedSignals(_ signal: Signal) async throws {
+        // The daemon ignores SIGTERM, SIGINT, and SIGHUP; a Mac program must not inherit that.
+        let previous = Darwin.signal(signal.localNumber, SIG_IGN)
+        var blocked = sigset_t()
+        sigemptyset(&blocked)
+        sigaddset(&blocked, signal.localNumber)
+        var oldMask = sigset_t()
+        pthread_sigmask(SIG_BLOCK, &blocked, &oldMask)
+        defer {
+            pthread_sigmask(SIG_SETMASK, &oldMask, nil)
+            Darwin.signal(signal.localNumber, previous)
+        }
+        let pipes = Pipes()
+        let process = try MacProgramProcess.start(launch("/bin/sleep", ["30"], pipes: pipes))
+        pipes.closeChildEnds()
+        defer { pipes.closeAll() }
+        try await Task.sleep(for: .milliseconds(100))
+        process.send(signal)
+        #expect(process.waitForExit() == .signaled(signal, macNumber: signal.localNumber))
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    @Test func endsAStoppedProgramWithSIGKILLAfterTheGrace() async throws {
+        let pipes = Pipes()
+        let process = try MacProgramProcess.start(launch("/bin/sleep", ["30"], pipes: pipes))
+        pipes.closeChildEnds()
+        defer { pipes.closeAll() }
+        // A stopped process keeps SIGHUP pending, so only the SIGKILL ends it.
+        #expect(kill(process.pid, SIGSTOP) == 0)
+        let start = ContinuousClock.now
+        await process.finish(grace: .milliseconds(500))
+        #expect(ContinuousClock.now - start >= .milliseconds(450))
+        // SIGKILL resumes it; macOS then reports the SIGHUP that was pending, or SIGKILL.
+        let exit = process.waitForExit()
+        #expect(
+            exit == .signaled(.kill, macNumber: SIGKILL)
+                || exit == .signaled(.hup, macNumber: SIGHUP))
+        #expect(kill(process.pid, 0) != 0)
+    }
+
+    /// Counts the stops that `waitForExit` reports, while it waits on a thread of its own.
+    final class Stops: Sendable {
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let exit = OSAllocatedUnfairLock<MacProgramExit?>(initialState: nil)
+
+        init(_ process: MacProgramProcess) {
+            _ = startDetachedThread { [self] in
+                let ended = process.waitForExit { self.count.withLock { $0 += 1 } }
+                exit.withLock { $0 = ended }
+            }
+        }
+
+        func wait(for condition: @Sendable () -> Bool) async -> Bool {
+            for _ in 0..<200 {
+                if condition() { return true }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return false
+        }
+    }
+
+    /// macOS's `waitid` reports a stop even without `WSTOPPED`. The stop was taken for the
+    /// program's end with "signal TSTP", and the daemon then ended the program.
+    @Test func reportsAStopWithoutTakingItForTheEnd() async throws {
+        let pipes = Pipes()
+        let process = try MacProgramProcess.start(launch("/bin/sleep", ["30"], pipes: pipes))
+        pipes.closeChildEnds()
+        defer { pipes.closeAll() }
+        let stops = Stops(process)
+        process.send(.tstp)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        process.send(.cont)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(stops.exit.withLock { $0 } == nil)
+        process.send(.term)
+        #expect(await stops.wait { stops.exit.withLock { $0 } != nil })
+        #expect(stops.exit.withLock { $0 } == .signaled(.term, macNumber: SIGTERM))
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    /// In terminal mode the program is the child of a monitor that leads its session, so its
+    /// group is not orphaned: Ctrl-Z stops it, the monitor stops with it, and both continue.
+    /// As the session's leader, the program's group was orphaned, and macOS discarded the
+    /// terminal's SIGTSTP. The monitor ends as the program ends.
+    @Test func stopsATerminalProgramAtCtrlZAndContinuesIt() async throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                environment: MacEnvironment.build(
+                    daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        close(secondary)
+        process.setTerminalPrimary(primary)
+        #expect(process.child != process.pid)
+        #expect(tcgetpgrp(primary) == process.pid)
+        let stops = Stops(process)
+        try await Task.sleep(for: .milliseconds(200))
+        var suspend: UInt8 = 0x1a
+        #expect(write(primary, &suspend, 1) == 1)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        process.send(.cont)
+        try await Task.sleep(for: .milliseconds(200))
+        var interrupt: UInt8 = 0x03
+        #expect(write(primary, &interrupt, 1) == 1)
+        #expect(await stops.wait { stops.exit.withLock { $0 } != nil })
+        #expect(stops.exit.withLock { $0 } == .signaled(.int, macNumber: SIGINT))
+        await process.finish(grace: .milliseconds(100))
+        #expect(kill(process.child, 0) != 0)
+    }
+
+    @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
+        let pipes = Pipes()
+        let process = try MacProgramProcess.start(launch("/bin/sleep", ["0.3"], pipes: pipes))
+        pipes.closeChildEnds()
+        defer { pipes.closeAll() }
+        // A background child in the program's process group, as a shell's would be.
+        let member = try spawnIntoGroup(process.pid, ["/bin/sleep", "30"])
+        #expect(process.waitForExit() == .exited(code: 0))
+        #expect(process.groupMembers() == [member])
+        await process.finish(grace: .seconds(2))
+        var status: Int32 = 0
+        #expect(waitpid(member, &status, 0) == member)
+        #expect(status & 0x7f == SIGHUP, "wait status \(status)")
+        #expect(kill(process.pid, 0) != 0)
+    }
+
+    @Test func runsAProgramInAPseudoTerminalAsItsControllingTerminal() async throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        #expect(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        defer { close(primary) }
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                environment: MacEnvironment.build(
+                    daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        close(secondary)
+        process.setTerminalPrimary(primary)
+        try await Task.sleep(for: .milliseconds(200))
+        // Ctrl-C is a byte that the terminal turns into SIGINT for its foreground group.
+        var interrupt: UInt8 = 0x03
+        #expect(write(primary, &interrupt, 1) == 1)
+        #expect(process.waitForExit() == .signaled(.int, macNumber: SIGINT))
+        #expect(process.waitForExit().linuxStatus == 130)
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    /// The relay closes its primary side when its stream ends, which can be before the program
+    /// ends, and the number can then name another program's terminal. The process keeps a copy
+    /// of its own: the terminal stays open, and its signals still reach only its own groups.
+    /// Without the copy, the caller's close hung up the terminal and the program ended by
+    /// SIGHUP. No other number is touched, since other suites' tests run beside this one.
+    @Test func keepsItsTerminalAfterTheCallerClosedIt() async throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                environment: MacEnvironment.build(
+                    daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        close(secondary)
+        process.setTerminalPrimary(primary)
+        let check = dup(primary)
+        defer { close(check) }
+        try await Task.sleep(for: .milliseconds(200))
+        close(primary)
+        try await Task.sleep(for: .milliseconds(300))
+        var info = siginfo_t()
+        #expect(waitid(P_PID, id_t(process.child), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+        #expect(info.si_pid == 0, "the program ended when the caller closed its terminal")
+        // A resize after the caller's close reaches the terminal through the process's copy.
+        process.resize(TerminalSize(rows: 33, columns: 77))
+        var rows: UInt16 = 0
+        var columns: UInt16 = 0
+        #expect(maw_get_window_size(check, &rows, &columns) == 0 && rows == 33 && columns == 77)
+        process.send(.term)
+        #expect(process.waitForExit() == .signaled(.term, macNumber: SIGTERM))
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    @Test func echoesThroughThePseudoTerminalAndEndsAtItsEndOfFile() async throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        #expect(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        defer { close(primary) }
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/cat", arguments: ["/bin/cat"],
+                environment: [], workingDirectory: "/", standardInput: secondary,
+                standardOutput: secondary, standardError: secondary, terminal: true))
+        close(secondary)
+        // macOS discards what the primary side holds once the program has closed the
+        // secondary side, so the echo is read before the end of file.
+        try writeAll(Array("maw\n".utf8), to: primary)
+        var echoed: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 256)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !String(decoding: echoed, as: UTF8.self).contains("maw\r\nmaw\r\n"),
+            ContinuousClock.now < deadline
+        {
+            let count = read(primary, &buffer, buffer.count)
+            guard count > 0 else { break }
+            echoed += buffer[0..<count]
+        }
+        #expect(String(decoding: echoed, as: UTF8.self) == "maw\r\nmaw\r\n")
+        try writeAll([0x04], to: primary)
+        #expect(process.waitForExit() == .exited(code: 0))
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    @Test func mapsExitStatusesToLinuxNumbers() {
+        #expect(MacProgramExit.exited(code: 3).linuxStatus == 3)
+        #expect(MacProgramExit.signaled(.int, macNumber: SIGINT).linuxStatus == 130)
+        // SIGUSR1 is 30 on macOS and 10 on Linux.
+        #expect(MacProgramExit.signaled(.usr1, macNumber: SIGUSR1).linuxStatus == 138)
+        #expect(MacProgramExit.signaled(nil, macNumber: 29).linuxStatus == 157)
+    }
+
+    /// Starts a program in `group` with `posix_spawn`, as a shell puts a background job in its
+    /// own group.
+    func spawnIntoGroup(_ group: pid_t, _ arguments: [String]) throws -> pid_t {
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        // Default dispositions: other tests in this process ignore SIGHUP.
+        var all = sigset_t()
+        sigfillset(&all)
+        var none = sigset_t()
+        sigemptyset(&none)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setflags(
+            &attributes,
+            Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        posix_spawnattr_setpgroup(&attributes, group)
+        var pid: pid_t = 0
+        let code = withCStrings(arguments) { argv in
+            withCStrings([]) { envp in
+                posix_spawn(&pid, arguments[0], nil, &attributes, argv, envp)
+            }
+        }
+        guard code == 0 else { throw SystemError("posix_spawn", code: code) }
+        return pid
+    }
+}
+
+@Suite struct MacProgramGuardTests {
+    func sleeper() throws -> MacProgramProcess {
+        try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/sleep", arguments: ["/bin/sleep", "30"], environment: [],
+                workingDirectory: "/", standardInput: STDIN_FILENO, standardOutput: STDOUT_FILENO,
+                standardError: STDERR_FILENO, terminal: false))
+    }
+
+    @Test func endsTheRecordedProgramsWhenItsInputEnds() async throws {
+        let process = try sleeper()
+        let link = MacProgramGuardLink(launch: Self.inProcessGuard)
+        #expect(link.add(process))
+        link.close()
+        #expect(process.waitForExit() == .signaled(.hup, macNumber: SIGHUP))
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    @Test func neverSignalsAProcessWhoseStartTimeDiffers() async throws {
+        let process = try sleeper()
+        var ends: [Int32] = [-1, -1]
+        #expect(maw_pipe(&ends) == 0)
+        let line = "add \(process.pid) 1 2\n"
+        try writeAll(Array(line.utf8), to: ends[1])
+        close(ends[1])
+        #expect(MacProgramGuard.run(input: ends[0], grace: .milliseconds(100)) == 0)
+        close(ends[0])
+        #expect(kill(process.pid, 0) == 0)
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    @Test func forgetsAProgramThatWasRemoved() async throws {
+        let process = try sleeper()
+        var ends: [Int32] = [-1, -1]
+        #expect(maw_pipe(&ends) == 0)
+        let lines =
+            "add \(process.pid) \(process.startTime.seconds) \(process.startTime.microseconds)\n"
+            + "remove \(process.pid)\nnonsense\nadd 1 0 0\n"
+        try writeAll(Array(lines.utf8), to: ends[1])
+        close(ends[1])
+        #expect(MacProgramGuard.run(input: ends[0], grace: .milliseconds(100)) == 0)
+        close(ends[0])
+        #expect(kill(process.pid, 0) == 0)
+        await process.finish(grace: .milliseconds(100))
+    }
+
+    @Test func startsAGuardAgainWithEveryRecordWhenOneEnds() throws {
+        let launches = Counter()
+        let readers = Readers()
+        let link = MacProgramGuardLink {
+            launches.increment()
+            var ends: [Int32] = [-1, -1]
+            guard maw_pipe(&ends) == 0 else { return nil }
+            _ = maw_suppress_sigpipe(ends[1])
+            readers.append(ends[0])
+            return OwnedDescriptor(ends[1])
+        }
+        let first = try sleeper()
+        defer { kill(first.pid, SIGKILL) }
+        #expect(link.add(first))
+        // The first guard ends: its reader closes.
+        close(readers.all[0])
+        let second = try sleeper()
+        defer { kill(second.pid, SIGKILL) }
+        #expect(link.add(second))
+        #expect(launches.value == 2)
+        let text = drain(readers.all[1])
+        #expect(text.contains("add \(first.pid) "))
+        #expect(text.contains("add \(second.pid) "))
+    }
+
+    /// Runs the guard on a thread of the test process instead of in `mawd`.
+    static let inProcessGuard: MacProgramGuardLink.Launcher = {
+        var ends: [Int32] = [-1, -1]
+        guard maw_pipe(&ends) == 0 else { return nil }
+        let reader = ends[0]
+        _ = startDetachedThread {
+            MacProgramGuard.run(input: reader, grace: .milliseconds(200))
+            close(reader)
+        }
+        return OwnedDescriptor(ends[1])
+    }
+
+    func drain(_ descriptor: Int32) -> String {
+        _ = maw_set_nonblocking(descriptor)
+        var bytes: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            guard count > 0 else { break }
+            bytes += buffer[0..<count]
+        }
+        close(descriptor)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func increment() { lock.withLock { count += 1 } }
+        var value: Int { lock.withLock { count } }
+    }
+
+    final class Readers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var descriptors: [Int32] = []
+        func append(_ descriptor: Int32) { lock.withLock { descriptors.append(descriptor) } }
+        var all: [Int32] { lock.withLock { descriptors } }
+    }
+}

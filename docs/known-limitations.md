@@ -10,6 +10,51 @@ request #19 lists under "Review results". Commits from the branch of pull reques
 cited, because that pull request was squash-merged and its branch commits are not reachable
 from `main`.
 
+## A fix/ branch right after phase 09 A is merged
+
+- **Copying an APFS-compressed file out of `/mnt/mac` with `cp` writes zeros.**
+  - **Seen:** `cp` of a file that APFS stores compressed on the Mac (`UF_COMPRESSED`), such as a
+    copy of `/usr/bin/true`, produces a file of the right size whose every byte is zero; `cat`
+    and every other plain read of the same file return its bytes. Data is lost without an
+    error, by any Linux program that asks where a file's data is (`SEEK_DATA` and `SEEK_HOLE`),
+    as GNU `cp` does.
+  - **Evidence:** A temporary integration test on 2026-11-29 (not committed), on a test
+    distribution, with files in the run's own directory under `/mnt/mac`, GNU coreutils 9.4,
+    Linux 6.18.57-maw:
+
+    | File on the Mac | `UF_COMPRESSED` | Clone | `cat` | `cp` | `cp --sparse=never` |
+    |---|---|---|---|---|---|
+    | A plain file of 3,146,962 known bytes | no | no | intact | intact | intact |
+    | Its APFS clone (`clonefile(2)`) | no | yes, shared blocks | intact | intact | intact |
+    | `ditto --hfsCompression` of it | no: `ditto` made a clone | yes | intact | intact | intact |
+    | `ditto --hfsCompression` of 740,000 bytes of repeated text | no: a clone again | yes | intact | intact | intact |
+    | A copy of `/usr/bin/true` (`FileManager.copyItem`), 133,184 bytes in 24 blocks | yes | no | intact | all zeros | all zeros |
+
+    For the compressed file, `cp --debug` reported `sparse detection: SEEK_HOLE`, and both
+    copies had the SHA-256 of 133,184 zero bytes (`a5d16ebb…`). For the others it reported
+    `sparse detection: no`. On the Mac, `lseek(fd, 0, SEEK_DATA)` and
+    `lseek(fd, 0, SEEK_HOLE)` on the compressed file both fail with `ENXIO`, and on the others
+    return 0 and the file's size; in the guest, `SEEK_DATA` at 0 on the share fails with
+    `ENXIO` in the same way.
+  - **Cause:** macOS answers `SEEK_DATA` and `SEEK_HOLE` on a compressed file with `ENXIO`,
+    Virtualization.framework's virtiofs device passes that answer to the guest, and `cp` takes
+    it to mean that the whole file is a hole. No file that the tests wrote could be compressed
+    with `ditto`, so only a copy of a system file showed it; a file that macOS or an
+    application compresses is expected to behave the same way.
+  - **Phase:** a fix/ branch right after phase 09 A is merged, before the fix of
+    `DNSRelayTests.refusesQueriesBeyondTheRate` and before phase 09 B. It is not A's to fix.
+- **`DNSRelayTests.refusesQueriesBeyondTheRate` depends on time.**
+  - **Seen:** The test sends three queries, one after another, to a relay with a rate of one
+    query per second and a burst of two, and expects the third to be refused. When the three
+    take more than a second, as beside a heavy group of tests on a loaded runner, the bucket
+    has refilled by the third, and the test fails.
+  - **Evidence:** CI run 46182531556 of pull request #41, both attempts: the three queries took
+    3.7 to 3.9 seconds beside the host's and the interop server's tests, which `f3e91fa` then
+    moved into the load group; `Tests/MawDaemonKitTests/DNSRelayTests.swift`,
+    `refusesQueriesBeyondTheRate`.
+  - **Phase:** a fix/ branch from `main` after phase 09 A is merged, after the fix of the
+    APFS-compressed files above and before phase 09 B. It is not A's to fix.
+
 ## Phase 08: Networking
 
 - **`localhost` forwarding was not checked with a VPN connected.**
@@ -21,6 +66,15 @@ from `main`.
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
 ## Phase 12: Configuration and lifecycle
+
+- **The switch on the Mac does not hold against the guest.**
+  - **Seen:** The daemon reads each distribution's switch for Mac programs from its
+    `distro.json`, which guest root and the default user can write through `/mnt/mac`, so they
+    can switch Mac programs on again at once, for their own distribution or another. Pull
+    request #41's second security review found it; it was not reproduced, because the tests
+    write through `/mnt/mac` only in their own directory.
+  - **Phase:** 12. Keeping maw's own files out of the share, or the setting that turns the
+    share off (below).
 
 - **The share of the home directory cannot be turned off.**
   - **Seen:** Every distribution has the owner's home directory at `/mnt/mac`, read-write, as
@@ -89,7 +143,43 @@ from `main`.
   - **Phase:** 12. Holding sessions until `systemd-tmpfiles-setup.service` has finished would
     resolve it at a cost to the time to a prompt that has not been measured.
 
+- **Mac programs cannot be switched off for every distribution, nor from inside one.**
+  - **Seen:** The switch is per distribution, on the Mac (`maw --manage <name> --set-interop`).
+    There is no global default in `.mawconfig` and no `[interop] enabled` in `/etc/maw.conf`.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 2.
+  - **Phase:** 12.
+- **What a request to run a Mac program sees while the Mac sleeps is not measured.**
+  - **Seen:** Nothing handles sleep. A request made just before the Mac sleeps is expected to
+    wait until it wakes, and a running Mac program to go on afterwards; neither was measured.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "The security model",
+    item 8.
+  - **Phase:** 12.
+- **A running Mac program does not keep its machine running.**
+  - **Seen:** The idle stop counts sessions only. A Mac program started by a service whose
+    session has ended ends when the machine stops, 60 seconds after its last session.
+  - **Evidence:** `MachineRegistry.scheduleIdleStopIfUnused` counts the daemon's leases.
+  - **Phase:** 12, with idle shutdown.
+- **A Mach-O file run right after a cold boot fails with `Exec format error`.**
+  - **Seen:** Sessions do not wait for the boot. The distribution's systemd-binfmt registers
+    the `binfmt_misc` entries for Mach-O files from `/run/binfmt.d` about 200 ms after the agent
+    accepts the first session, so a Mach-O file under `/mnt/mac` executed in that moment, as
+    the first command of a stopped distribution, is not recognized. `mac` is not affected.
+  - **Evidence:** The first integration run of phase 09 A, 2026-11-29: the entries were
+    registered after 2 polls of 100 ms; a test that ran a Mach-O file in the first session
+    after the test daemon was killed failed with status 126.
+  - **Phase:** 12, with the boot's ordering: holding sessions until systemd-binfmt has run, or
+    the agent registering the entries itself before it is ready, both unmeasured.
+
 ## Phase 12b: Hardening
+
+- **A terminal program's process ID can be signaled after it was reaped.**
+  - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
+    program at once, but the daemon signals the program's process group until it has seen the
+    monitor end, and for up to the 2-second grace of `finish`. A process that took the ID and
+    leads its own group would receive it; macOS assigns IDs in order up to 99,999, so this
+    needs that many starts within the window, and it reaches only the owner's processes. Pull
+    request #41's code review found it.
+  - **Phase:** 12b. The monitor could keep the program unreaped until the daemon releases it.
 
 - **A link that another network manager configures can keep the NAT network's DNS server.**
   - **Seen:** maw turns off the DHCP and router-advertised DNS servers through a drop-in for
@@ -198,15 +288,19 @@ from `main`.
 - **Virtualization.framework can end the host's side of a guest-opened connection.**
   - **Seen:** Rarely, a running session ends with `sessionConnectionEnded`, and in bursts of
     64 sessions an accepted connection is reset. The command may keep running in the guest
-    until the machine stops. The cause is not established.
+    until the machine stops. In bursts of Mac programs, the reset connections were those from
+    a source port bound again within 20 ms; the agent now rotates its source ports and dials
+    a stream reset in `connect` again (decision record 0025, decision 2). Why the framework
+    resets them, and the mid-stream case, are not established.
   - **Evidence:** [docs/daemon.md, "Known limitations"](daemon.md#known-limitations) describes
     what the user sees, the exit status, and the mitigations. Pull request #19, Part 5a and
     "Known limitations and follow-up work", records the investigation: the mid-stream case in
-    1 of 6 full integration runs, the burst case in 2 of 6.
-  - **Phase:** 12b. Proposed next steps: a burst run with the agent's source port rotated
-    instead of reused; a run that keeps each `VZVirtioSocketConnection` open for its session's
-    lifetime; and a minimal reproduction outside maw for a Feedback Assistant report. Either
-    mitigation changes the protocol.
+    1 of 6 full integration runs, the burst case in 2 of 6. Pull request #41: the measurements
+    in decision record 0025, decision 2.
+  - **Phase:** 12b. Proposed next steps: a burst run of 64 sessions with the rotated ports; a
+    run that keeps each `VZVirtioSocketConnection` open for its session's lifetime; and a
+    minimal reproduction outside maw for a Feedback Assistant report. Keeping the connection
+    open changes the protocol.
 - **Many messages are wider than 80 columns.**
   - **Seen:** Messages and suggestions are single lines, many longer than 80 columns, and
     some contain text of unknown length from Foundation or paths. Examples: the account prompt
@@ -224,6 +318,9 @@ from `main`.
     `Tests/MawCoreTests/ImportErrorTests.swift`).
   - **Phase:** 12b. Proposed: `CommandFailure` wraps its output at spaces to the terminal's
     width when standard error is a terminal, and leaves it unchanged otherwise.
+  - `maw --list --verbose` adds the `INTEROP` column in phase 09 A: the table fits in 80
+    columns for names of up to 55 characters, and takes 87 for the longest name that maw
+    accepts, 64 characters (`InstalledListTests.fitsTheLongestNameInEightyColumns`).
 - **CR-3: A resumed download does not check `Content-Range`.**
   - **Seen:** A `206` response is appended at the end of the partial file whatever range it
     carries. A server that ignores the requested start, which RFC 9110 forbids, shifts the
@@ -445,6 +542,46 @@ from `main`.
     `Tests/mawdTests/ForwardingMeasurements.swift`.
   - **Phase:** 12b. Timing a session's steps in the daemon and the agent, with and without
     the held connections, would locate it.
+- **A timed wait in the guest ends late.**
+  - **Seen:** A wait that only a timer ends, such as `sleep`, `nanosleep(2)`, or a `poll(2)`
+    with a timeout, returns several milliseconds after its time, and a 100 ms `poll(2)` about
+    30 ms after it. A wait that an event ends, such as a read that data or a close wakes, is
+    not late. In the first official run of phase 09 A, it made the client's 100 ms poll of a
+    terminal's input end 10 to 20 ms late, so that a warm `mac /usr/bin/true` typed into a
+    shell took about 120 ms; A removed that wait (`ByteRelay` wakes the poll through a pipe).
+    Every other timed wait in the guest is expected to be late by as much, such as the
+    agent's listener scan every 250 ms (`AgentProtocol.listenerScanInterval`); that was not
+    measured.
+  - **Evidence:** A temporary integration test on 2026-11-29 (not committed), in a test
+    distribution with the guest files of commit `cd56c12` of pull request #41, with 8 virtual
+    CPUs, the clock source `arch_sys_counter`, and `CONFIG_NO_HZ_IDLE` and
+    `CONFIG_HIGH_RES_TIMERS` set (`Guest/kernel/maw.config`). Each command ran 15 times in a
+    guest shell after 3 runs to warm up, timed in the guest with `date +%s%N`, in two rounds;
+    the medians of the two rounds:
+
+    | Command | Median | Without the wait | Late by about |
+    |---|---|---|---|
+    | `sleep 0` | 0.7 and 0.9 ms | | |
+    | `sleep 0.001` | 3.7 and 3.6 ms | `sleep 0` | 2 ms |
+    | `sleep 0.01` | 13.2 and 12.9 ms | `sleep 0` | 2 ms |
+    | `sleep 0.1` | 109.8 and 108.8 ms | `sleep 0` | 8 ms |
+    | `python3 -c pass` | 8.8 and 8.5 ms | | |
+    | `python3 -c 'import select; select.poll().poll(100)'` | 141.5 and 138.9 ms | `python3 -c pass` | 31 ms |
+
+    The test daemon ran with the property list that `mawd install` writes, whose
+    `ProcessType` is `Interactive` (`Sources/MawDaemonKit/LaunchAgent.swift`).
+  - **Cause:** Unknown; neither candidate was measured:
+    - **The guest's idle and the wakeup of its virtual CPUs.** With `CONFIG_NO_HZ_IDLE`, an
+      idle virtual CPU stops its tick and waits for its next timer, and that timer ends the
+      wait only once the Mac runs the virtual CPU again.
+    - **The Mac's scheduling of the virtual CPUs' threads,** which run in the machine's
+      `com.apple.Virtualization.VirtualMachine` process (`docs/daemon.md`, "The machine's
+      process"): the `ProcessType` of mawd's LaunchAgent, which that process may or may not
+      follow, and macOS timer coalescing, which can defer a thread's timer to batch it with
+      others.
+  - **Phase:** 12b. Repeating the measurement with a guest that keeps its virtual CPUs
+    awake, and with other `ProcessType` values and the machine's process's timer behavior
+    observed on the Mac, would separate the two. It is not phase 09 A's to fix.
 
 ## Phase 13: Packaging and release
 
@@ -488,6 +625,12 @@ from `main`.
 
 ## No phase yet
 
+- **`mac` shares typed input with other readers of the terminal.**
+  - **Seen:** In pipe mode with the terminal as standard input, as in `mac git log | less`,
+    the client relays what is typed to the Mac program, so keystrokes are divided between it
+    and `less`, as with `ssh host git log | less` without `-n`. `mac … < /dev/null` avoids it.
+  - **Phase:** none yet; the client cannot tell whether the Mac program reads.
+
 - **A program in a distribution cannot listen on TCP port 53 on a wildcard address.**
   - **Seen:** The agent's DNS server holds `169.254.77.53:53`. A program that binds TCP
     `0.0.0.0:53` or `[::]:53`, such as dnsmasq or bind without `bind-interfaces`, fails with
@@ -499,27 +642,6 @@ from `main`.
   - **Evidence:** [Decision record 0024](decisions/0024-dns-through-the-mac.md), "Port 53 in the
     guest"; `DNSIntegrationTests.sharesPort53AndAnswersContainers`.
   - **Phase:** None yet.
-
-- **The guest's close wait has four small imprecisions.**
-  - **Seen:** Found by the fourth code review of pull request 40 and not changed, because none
-    loses data or affects a Mac client, and each needs a guest build:
-    - A host that aborts a finished connection shuts it down before its reset; a guest already
-      waiting for the host's close reads that as the close and reports a complete end. The Mac
-      client still receives the reset.
-    - The limit can start up to one poll interval (1 second) before the guest's `streamEnd`
-      frame is written, because the wait polls for up to a second while the write is still
-      in progress: 1 second of the 120.
-    - The guest's wait for its own `streamEnd` write has no deadline. It ends when the write
-      finishes or fails, or at an abort; a host that half-closed and then stopped reading
-      would hold it, and the connection, without end. The daemon never half-closes the
-      connection, so this needs a host that does not follow docs/protocol.md.
-    - The agent's log line names the configured limit, not the one in force after
-      `ByteRelay.minimumCloseWaitLimit` raised it; they differ only below 100 ms, which only
-      tests use.
-  - **Evidence:** `Sources/MawProtocol/ByteRelay.swift` (`receiveFromStream`, `CloseWait`,
-    `sendingDirectionWroteItsEnd`); `Sources/MawAgentKit/ForwardingChannel.swift`.
-  - **Phase:** None yet; together with the next change to `ByteRelay`, such as phase 09 A's
-    framed byte streams.
 
 - **Ports below 1024 are not forwarded.**
   - **Seen:** A server in a distribution on port 80, 443, or any port below 1024 is not
@@ -961,6 +1083,23 @@ from `main`.
     start. The daemon does not detect a client of the same interface version from another
     build. The installer refuses the names `initramfs`, `mawd`, and `debug-boot-console`.
   - **Evidence:** [docs/daemon.md, "Known limitations"](daemon.md#known-limitations).
+  - **Phase:** None yet.
+
+- **Mac programs from containers were refused only in `unshare`'s namespaces.**
+  - **Seen:** The image has no Docker, podman, lxc, or systemd-nspawn; the namespace comparison
+    that refuses containers was measured with `unshare` only.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "What the platform
+    does", "Callers".
+  - **Phase:** None yet.
+- **A Mac program's descendant that leaves its process group outlives its distribution.**
+  - **Seen:** A Mac program ends with what remains of its process group; a descendant that
+    starts a session or a group of its own, as with `setsid`, is not ended.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 12.
+  - **Phase:** None yet.
+- **Mac programs from Linux are measured on macOS 27.0.1 only.**
+  - **Seen:** Spawning, signals, privacy questions, and the streams were measured on one M1 Pro
+    with macOS 27.0.1; macOS 14 to 26 are untested.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "Consequences".
   - **Phase:** None yet.
 
 ## Accepted trade-offs

@@ -6,6 +6,7 @@
 #include "CMawSystem.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
@@ -41,7 +42,10 @@
 #endif
 
 #if defined(__APPLE__)
+#include <spawn.h>
 #include <sys/event.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
 #endif
 
 // MARK: Descriptors
@@ -226,10 +230,45 @@ struct spawn_failure {
 // The stage of a record that the child writes when it entered `fallback_directory`, after
 // which it goes on. It is not a `maw_spawn_stage`, because it is not a failure.
 #define SPAWN_RECORD_FELL_BACK 100
+// The record of the monitor, whose error field is the program's process ID.
+#define SPAWN_RECORD_PROGRAM 101
+
+#if defined(__APPLE__)
+// The monitor of `monitored_program`, with every signal blocked: async-signal-safe calls only.
+__attribute__((noreturn)) static void monitor_program(pid_t program, int report, int limit) {
+    struct spawn_failure record = {SPAWN_RECORD_PROGRAM, (int)program};
+    while (write(report, &record, sizeof record) < 0 && errno == EINTR) {
+    }
+    for (int fd = 0; fd < limit; fd++) {
+        close(fd);
+    }
+    siginfo_t info;
+    for (;;) {
+        if (waitid(P_PID, (id_t)program, &info, WEXITED | WSTOPPED) < 0) {
+            if (errno != EINTR) {
+                _exit(255);
+            }
+        } else if (info.si_code == CLD_STOPPED) {
+            kill(getpid(), SIGSTOP); // for the daemon's waitid; the daemon continues both
+        } else if (info.si_code == CLD_EXITED) {
+            _exit(info.si_status);
+        } else if (info.si_code != CLD_CONTINUED) {
+            struct rlimit none = {0, 0};
+            setrlimit(RLIMIT_CORE, &none);
+            sigset_t only;
+            sigemptyset(&only);
+            sigaddset(&only, info.si_status);
+            sigprocmask(SIG_UNBLOCK, &only, NULL);
+            kill(getpid(), info.si_status);
+            _exit(128 + info.si_status);
+        }
+    }
+}
+#endif
 
 // Runs in the child between fork and execve: async-signal-safe calls only.
 __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *options,
-                                                  int report) {
+                                                  int report, int descriptor_limit) {
     struct spawn_failure failure = {MAW_SPAWN_STAGE_SESSION, 0};
 
     // The parent may ignore signals (the agent ignores SIGPIPE) or handle them; a new program
@@ -246,6 +285,21 @@ __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *optio
         if (setsid() < 0 || ioctl(options->stdin_fd, TIOCSCTTY, 0) < 0) {
             goto fail;
         }
+#if defined(__APPLE__)
+        if (options->monitored_program != NULL) {
+            pid_t program = fork();
+            if (program < 0) {
+                goto fail;
+            }
+            if (program > 0) {
+                monitor_program(program, report, descriptor_limit);
+            }
+            // SIGTTOU is blocked, so the group takes the foreground from the background.
+            if (setpgid(0, 0) < 0 || tcsetpgrp(options->stdin_fd, getpid()) < 0) {
+                goto fail;
+            }
+        }
+#endif
     } else if (setpgid(0, 0) < 0) {
         goto fail;
     }
@@ -270,7 +324,7 @@ __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *optio
     // CLOSE_RANGE_CLOEXEC keeps the report pipe open until execve succeeds.
     syscall(SYS_close_range, 3U, ~0U, CLOSE_RANGE_CLOEXEC);
 #else
-    for (int fd = 3; fd < 4096; fd++) {
+    for (int fd = 3; fd < descriptor_limit; fd++) {
         if (fd != report) {
             int flags = fcntl(fd, F_GETFD);
             if (flags >= 0) {
@@ -357,6 +411,9 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
         return error;
     }
 
+    // Computed before fork: the child may only make async-signal-safe calls.
+    int descriptor_limit = maw_descriptor_limit();
+
     // Block every signal across fork, so that the child cannot run one of the parent's
     // handlers before it has reset them.
     sigset_t all, previous;
@@ -365,7 +422,7 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
     pid_t child = fork();
     if (child == 0) {
         close(report[0]);
-        spawn_child(options, report[1]);
+        spawn_child(options, report[1], descriptor_limit);
     }
     int fork_error = errno;
     pthread_sigmask(SIG_SETMASK, &previous, NULL);
@@ -387,6 +444,12 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
             *fallback_error = failure.error != 0 ? failure.error : EIO;
             continue;
         }
+        if (count == (ssize_t)sizeof failure && failure.stage == SPAWN_RECORD_PROGRAM) {
+            if (options->monitored_program != NULL) {
+                *options->monitored_program = (pid_t)failure.error;
+            }
+            continue;
+        }
         break;
     }
     close(report[0]);
@@ -398,6 +461,335 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
     }
     *pid = child;
     return 0;
+}
+
+int maw_descriptor_limit(void) {
+#if defined(__APPLE__)
+    // The soft limit, capped at kern.maxfilesperproc, above which the kernel hands out no
+    // descriptor; a soft limit of RLIM_INFINITY would otherwise make the loop endless.
+    int limit = 4096;
+    struct rlimit rlimit;
+    if (getrlimit(RLIMIT_NOFILE, &rlimit) == 0 && rlimit.rlim_cur != RLIM_INFINITY &&
+        rlimit.rlim_cur < (rlim_t)INT_MAX) {
+        limit = (int)rlimit.rlim_cur;
+    }
+    int maximum = 0;
+    size_t size = sizeof maximum;
+    if (sysctlbyname("kern.maxfilesperproc", &maximum, &size, NULL, 0) == 0 && maximum > 0 &&
+        (limit > maximum || limit <= 0)) {
+        limit = maximum;
+    }
+    return limit < 4096 ? 4096 : limit;
+#else
+    return 4096;
+#endif
+}
+
+int maw_spawn_program(const char *path, char *const argv[], char *const envp[],
+                      const char *working_directory, int stdin_fd, int stdout_fd, int stderr_fd,
+                      int new_session, pid_t *pid) {
+#if defined(__APPLE__)
+    posix_spawnattr_t attributes;
+    int error = posix_spawnattr_init(&attributes);
+    if (error != 0) {
+        return error;
+    }
+    // Every disposition to its default and an empty mask: the daemon ignores SIGTERM, SIGINT,
+    // and SIGHUP, which a Mac program would otherwise inherit (decision record 0025).
+    sigset_t all, none;
+    sigfillset(&all);
+    sigemptyset(&none);
+    short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                  (new_session ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP);
+    error = posix_spawnattr_setflags(&attributes, flags);
+    if (error == 0) {
+        error = posix_spawnattr_setsigdefault(&attributes, &all);
+    }
+    if (error == 0) {
+        error = posix_spawnattr_setsigmask(&attributes, &none);
+    }
+    if (error == 0 && !new_session) {
+        error = posix_spawnattr_setpgroup(&attributes, 0);
+    }
+    posix_spawn_file_actions_t actions;
+    int actions_ready = 0;
+    if (error == 0) {
+        error = posix_spawn_file_actions_init(&actions);
+        actions_ready = error == 0;
+    }
+    // With POSIX_SPAWN_CLOEXEC_DEFAULT, only the three installed here survive the exec.
+    int sources[3] = {stdin_fd, stdout_fd, stderr_fd};
+    for (int i = 0; error == 0 && i < 3; i++) {
+        error = posix_spawn_file_actions_adddup2(&actions, sources[i], i);
+    }
+    if (error == 0 && working_directory != NULL) {
+        error = posix_spawn_file_actions_addchdir_np(&actions, working_directory);
+    }
+    if (error == 0) {
+        error = posix_spawn(pid, path, &actions, &attributes, argv, envp);
+    }
+    if (actions_ready) {
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    posix_spawnattr_destroy(&attributes);
+    return error;
+#else
+    (void)path;
+    (void)argv;
+    (void)envp;
+    (void)working_directory;
+    (void)stdin_fd;
+    (void)stdout_fd;
+    (void)stderr_fd;
+    (void)new_session;
+    (void)pid;
+    return ENOSYS;
+#endif
+}
+
+int maw_process_start_time(pid_t pid, uint64_t *seconds, uint64_t *microseconds) {
+#if defined(__APPLE__)
+    struct kinfo_proc info;
+    size_t size = sizeof info;
+    int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    if (sysctl(name, 4, &info, &size, NULL, 0) < 0) {
+        return errno;
+    }
+    if (size == 0) {
+        return ESRCH;
+    }
+    *seconds = (uint64_t)info.kp_proc.p_starttime.tv_sec;
+    *microseconds = (uint64_t)info.kp_proc.p_starttime.tv_usec;
+    return 0;
+#else
+    (void)pid;
+    (void)seconds;
+    (void)microseconds;
+    return ENOSYS;
+#endif
+}
+
+// MARK: Unix sockets, peers, and descriptor passing
+
+#include <sys/stat.h>
+#include <sys/un.h>
+#if defined(__linux__)
+#ifndef SO_PEERPIDFD
+#define SO_PEERPIDFD 77
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
+#endif
+
+static int unix_address(const char *path, struct sockaddr_un *address, socklen_t *length) {
+    memset(address, 0, sizeof *address);
+    address->sun_family = AF_UNIX;
+    size_t size = strlen(path);
+    if (size == 0 || size >= sizeof address->sun_path) {
+        return ENAMETOOLONG;
+    }
+    memcpy(address->sun_path, path, size);
+    *length = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + size + 1);
+    return 0;
+}
+
+int maw_unix_listen(const char *path, unsigned int mode, int backlog, int *fd) {
+    struct sockaddr_un address;
+    socklen_t length;
+    int error = unix_address(path, &address, &length);
+    if (error != 0) {
+        return error;
+    }
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listener < 0) {
+        return errno;
+    }
+    if (set_cloexec(listener) < 0) {
+        error = errno;
+        close(listener);
+        return error;
+    }
+    // A socket file left by an earlier agent of this boot; anything else at the path stays.
+    struct stat existing;
+    if (lstat(path, &existing) == 0 && S_ISSOCK(existing.st_mode)) {
+        unlink(path);
+    }
+    if (bind(listener, (struct sockaddr *)&address, length) < 0 || chmod(path, (mode_t)mode) < 0 ||
+        listen(listener, backlog) < 0) {
+        error = errno;
+        close(listener);
+        return error;
+    }
+    *fd = listener;
+    return 0;
+}
+
+int maw_unix_connect(const char *path, int *fd) {
+    struct sockaddr_un address;
+    socklen_t length;
+    int error = unix_address(path, &address, &length);
+    if (error != 0) {
+        return error;
+    }
+    int connection = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connection < 0) {
+        return errno;
+    }
+    if (set_cloexec(connection) < 0) {
+        error = errno;
+        close(connection);
+        return error;
+    }
+    while (connect(connection, (struct sockaddr *)&address, length) < 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        error = errno;
+        close(connection);
+        return error;
+    }
+    *fd = connection;
+    return 0;
+}
+
+int maw_peer_credentials(int fd, pid_t *pid, uid_t *uid) {
+#if defined(__linux__)
+    struct ucred credentials;
+    socklen_t size = sizeof credentials;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) < 0) {
+        return errno;
+    }
+    *pid = credentials.pid;
+    *uid = credentials.uid;
+    return 0;
+#else
+    (void)fd;
+    (void)pid;
+    (void)uid;
+    return ENOSYS;
+#endif
+}
+
+int maw_peer_pidfd(int fd) {
+#if defined(__linux__)
+    int pidfd = -1;
+    socklen_t size = sizeof pidfd;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &size) < 0) {
+        return -1;
+    }
+    return pidfd;
+#else
+    (void)fd;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+int maw_pidfd_is_alive(int pidfd) {
+#if defined(__linux__)
+    return syscall(SYS_pidfd_send_signal, pidfd, 0, NULL, 0) == 0 ? 0 : errno;
+#else
+    (void)pidfd;
+    return ENOSYS;
+#endif
+}
+
+ssize_t maw_send_with_descriptors(int fd, const void *buffer, size_t count, const int *descriptors,
+                                  size_t descriptor_count) {
+    if (descriptor_count > MAW_MAXIMUM_PASSED_DESCRIPTORS || count == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct iovec vector = {(void *)buffer, count};
+    union {
+        char bytes[CMSG_SPACE(sizeof(int) * MAW_MAXIMUM_PASSED_DESCRIPTORS)];
+        struct cmsghdr alignment;
+    } control;
+    memset(&control, 0, sizeof control);
+    struct msghdr message;
+    memset(&message, 0, sizeof message);
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    if (descriptor_count > 0) {
+        message.msg_control = control.bytes;
+        message.msg_controllen = (socklen_t)CMSG_SPACE(sizeof(int) * descriptor_count);
+        struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = (socklen_t)CMSG_LEN(sizeof(int) * descriptor_count);
+        memcpy(CMSG_DATA(header), descriptors, sizeof(int) * descriptor_count);
+    }
+    ssize_t sent;
+    do {
+#if defined(__linux__)
+        sent = sendmsg(fd, &message, MSG_NOSIGNAL);
+#else
+        sent = sendmsg(fd, &message, 0);
+#endif
+    } while (sent < 0 && errno == EINTR);
+    return sent;
+}
+
+ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *descriptors,
+                                     size_t *descriptor_count) {
+    struct iovec vector = {buffer, count};
+    union {
+        char bytes[CMSG_SPACE(sizeof(int) * MAW_MAXIMUM_PASSED_DESCRIPTORS)];
+        struct cmsghdr alignment;
+    } control;
+    struct msghdr message;
+    memset(&message, 0, sizeof message);
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+    message.msg_controllen = sizeof control.bytes;
+    *descriptor_count = 0;
+    ssize_t received;
+    do {
+#if defined(__linux__)
+        received = recvmsg(fd, &message, MSG_CMSG_CLOEXEC);
+#else
+        received = recvmsg(fd, &message, 0);
+#endif
+    } while (received < 0 && errno == EINTR);
+    if (received < 0) {
+        return received;
+    }
+    for (struct cmsghdr *header = CMSG_FIRSTHDR(&message); header != NULL;
+         header = CMSG_NXTHDR(&message, header)) {
+        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+            continue;
+        }
+        size_t arrived = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        int *passed = (int *)CMSG_DATA(header);
+        for (size_t i = 0; i < arrived; i++) {
+            if (*descriptor_count < MAW_MAXIMUM_PASSED_DESCRIPTORS) {
+#if !defined(__linux__)
+                set_cloexec(passed[i]);
+#endif
+                descriptors[(*descriptor_count)++] = passed[i];
+            } else {
+                close(passed[i]);
+            }
+        }
+    }
+    // A truncated control message lost descriptors; the caller treats that as an error.
+    if (message.msg_flags & MSG_CTRUNC) {
+        for (size_t i = 0; i < *descriptor_count; i++) {
+            close(descriptors[i]);
+        }
+        *descriptor_count = 0;
+        errno = EMSGSIZE;
+        return -1;
+    }
+    return received;
+}
+
+extern char **environ;
+
+char *const *maw_environment(void) {
+    return environ;
 }
 
 // MARK: Child exit

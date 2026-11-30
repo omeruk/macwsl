@@ -5,7 +5,7 @@
 /// other. Any change to the messages in `ControlMessage`, or to the frames or what a connection
 /// carries after them, increments the version.
 public enum ProtocolVersion {
-    public static let current: UInt32 = 10
+    public static let current: UInt32 = 11
 }
 
 /// Constants of the wire protocol.
@@ -37,6 +37,18 @@ public enum AgentProtocol {
     /// The largest payload of a `streamData` frame, and the most bytes that each direction of
     /// a framed byte stream's relay reads at a time (docs/protocol.md, "Framed byte streams").
     public static let streamChunkSize = 128 << 10
+    /// The host's vsock port that the agent dials for each stream of a Mac program, in reply
+    /// to `macAccepted` on the interop channel (docs/protocol.md, "Interop"). 0x4D5A is "MZ".
+    public static let interopStreamPort: UInt32 = 0x4D5A
+    /// The agent's Unix socket for `mac` and Mach-O files under `/mnt/mac`
+    /// (docs/decisions/0025-mac-commands.md).
+    public static let interopSocketPath = "/run/maw/interop.sock"
+    /// The clients that the agent's interop socket serves at once, beside the session slots.
+    public static let maximumInteropClients = 64
+    /// How long an admitted client of the interop socket may take to send its request.
+    public static let interopRequestTimeout = Duration.seconds(2)
+    /// How long a request waits for the interop channel to open before it is refused.
+    public static let interopChannelWait = Duration.seconds(1)
     /// How long the agent waits for the host to close a framed byte stream once both of its
     /// directions have ended and its own `streamEnd` frame is written, counting only time in
     /// which its send queue (`SIOCOUTQ`) did not shrink. A reader on the Mac that is slow

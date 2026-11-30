@@ -15,7 +15,7 @@ import MawProtocol
 public enum DialBackError: Error, Equatable, Sendable, CustomStringConvertible {
     /// No socket could be created.
     case socketFailed(SystemError)
-    /// Every source port from 1023 down to 1 is in use.
+    /// Every source port from 1 to 1023 is in use.
     case noFreePort
     /// Binding a source port failed for a reason other than its being in use, such as EACCES
     /// for an agent without CAP_NET_BIND_SERVICE.
@@ -81,9 +81,28 @@ public struct DialBackSystem: Sendable {
         })
 }
 
+/// The next source port to try, shared by the process's dials: ports rotate from 1023 down to 1
+/// and around. Virtualization.framework reset about 7 % of the connections from a port bound
+/// again within 20 ms of its last connection, and none of the others (decision record 0025).
+public final class SourcePortRotation: @unchecked Sendable {
+    public static let shared = SourcePortRotation()
+    private let lock = ConditionLock()
+    private var next = DialBackDialer.highestSourcePort
+
+    public init() {}
+
+    /// The port to try first, and the next dial's one below it.
+    public func take() -> UInt32 {
+        lock.withLock {
+            defer { next = DialBackDialer.below(next) }
+            return next
+        }
+    }
+}
+
 /// Opens the agent's connection to the host for a `dialBack` request.
 ///
-/// The source port is the highest free one below 1024, so that the host can refuse at once a
+/// The source port is a free one below 1024, from `SourcePortRotation`, so that the host can refuse at once a
 /// connection from a guest process without CAP_NET_BIND_SERVICE. That only filters: a process
 /// with the capability, such as root in a container, can bind such a port too. The nonce
 /// that the agent sends first is what the host checks.
@@ -98,18 +117,24 @@ public struct DialBackDialer: Sendable {
     public var port: UInt32
     /// How long the connection may take once a source port is bound.
     public var timeout: Duration
+    public var sourcePorts: SourcePortRotation
 
     public init(
         system: DialBackSystem = .vsock, port: UInt32 = AgentProtocol.dialBackPort,
-        timeout: Duration = .seconds(2)
+        timeout: Duration = .seconds(2), sourcePorts: SourcePortRotation = .shared
     ) {
         self.system = system
         self.port = port
         self.timeout = timeout
+        self.sourcePorts = sourcePorts
     }
 
-    /// Binds the highest free source port below 1024, counting down and skipping ports in use,
-    /// and connects to the host. Returns the connected socket, or throws without leaving one
+    static func below(_ port: UInt32) -> UInt32 {
+        port > lowestSourcePort ? port - 1 : highestSourcePort
+    }
+
+    /// Binds a free source port below 1024, counting down from the rotation's next one and
+    /// skipping ports in use, and connects to the host. Returns the connected socket, or throws without leaving one
     /// open.
     public func dial() throws(DialBackError) -> OwnedDescriptor {
         let socket: OwnedDescriptor
@@ -129,20 +154,19 @@ public struct DialBackDialer: Sendable {
     }
 
     private func bindSourcePort(_ descriptor: Int32) throws(DialBackError) {
-        var sourcePort = Self.highestSourcePort
-        while true {
+        var sourcePort = sourcePorts.take()
+        for _ in Self.lowestSourcePort...Self.highestSourcePort {
             let error = system.bind(descriptor, sourcePort)
             switch error {
             case 0:
                 return
-            case EADDRINUSE where sourcePort > Self.lowestSourcePort:
-                sourcePort -= 1
             case EADDRINUSE:
-                throw .noFreePort
+                sourcePort = Self.below(sourcePort)
             default:
                 throw .bindFailed(port: sourcePort, SystemError("bind", code: error))
             }
         }
+        throw .noFreePort
     }
 
     private func connect(_ descriptor: Int32) throws(DialBackError) {

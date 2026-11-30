@@ -8,7 +8,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 9
+        public static let version: UInt32 = 10
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -59,6 +59,11 @@
         /// Records the installed distribution `name` names, matched without regard to case, as
         /// the default. It starts no machine. The reply carries the stored spelling.
         case setDefault(DistroName)
+        /// Turns the switch for running Mac programs on or off for the installed distribution
+        /// `name` names, matched without regard to case, in its `distro.json`
+        /// (docs/decisions/0025-mac-commands.md). It starts no machine; turning it off ends the
+        /// distribution's running Mac programs. The reply carries the stored spelling.
+        case setInterop(DistroName, enabled: Bool)
         /// Stops the machine of the installed distribution `name` names, matched without
         /// regard to case, and ends its sessions. Replied to once the machine has stopped. A
         /// machine that is starting finishes its start first.
@@ -104,6 +109,7 @@
             case .cancel: "the cancellation"
             case .listDistributions: "listing the distributions"
             case .setDefault: "setting the default distribution"
+            case .setInterop: "switching Mac programs on or off"
             case .terminate: "terminating the distribution"
             case .watchDistributions: "watching the distributions"
             case .checkUnregister: "checking the removal"
@@ -274,6 +280,8 @@
         case distributions(DistributionList)
         /// The reply to `setDefault`, with the stored spelling of the name.
         case defaultSet(DistroName)
+        /// The reply to `setInterop`, with the stored spelling of the name and the new state.
+        case interopSet(DistroName, enabled: Bool)
         /// The reply to `terminate`, once the machine has stopped.
         case terminated(TerminateSummary)
         /// The reply to `watchDistributions`.
@@ -408,10 +416,13 @@
     public struct DistributionEntry: Codable, Equatable, Sendable {
         public var name: DistroName
         public var state: DistributionState
+        /// Whether the distribution may run Mac programs: its switch on the Mac.
+        public var interop: Bool
 
-        public init(name: DistroName, state: DistributionState) {
+        public init(name: DistroName, state: DistributionState, interop: Bool = true) {
             self.name = name
             self.state = state
+            self.interop = interop
         }
     }
 
@@ -618,11 +629,16 @@
         /// file that the client opened, or `DistroMetadata.ImportOrigin.standardInput`. The
         /// daemon records it and never opens it.
         public var archive: String
+        /// Whether the new distribution may run Mac programs. `false`, from `--set-interop
+        /// false`, is written into `distro.json` at the registration, so that the import's own
+        /// first start already runs without interop (docs/decisions/0025-mac-commands.md).
+        public var interop: Bool
 
-        public init(name: DistroName, user: String?, archive: String) {
+        public init(name: DistroName, user: String?, archive: String, interop: Bool = true) {
             self.name = name
             self.user = user
             self.archive = archive
+            self.interop = interop
         }
 
         /// Whether `archive` is one the daemon records: standard input, or an absolute path of

@@ -77,8 +77,9 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
   CPUs, and 2 GiB of memory.
 - **The dial-back listeners.** When a machine reaches the running state, the daemon sets a
   `VZVirtioSocketListener` on its vsock port 19800 (`AgentProtocol.dialBackPort`) for sessions,
-  and one on port 19801 (`AgentProtocol.forwardingPort`) for forwarded connections, each with a
-  `DialBackGate` of its own. When the machine stops, it removes both and ends every wait. The
+  one on port 19801 (`AgentProtocol.forwardingPort`) for forwarded connections, and one on port
+  19802 (`AgentProtocol.interopStreamPort`) for the streams of Mac programs, each with a
+  `DialBackGate` of its own. When the machine stops, it removes them and ends every wait. The
   listeners exist only inside the daemon's process; only the machine's guest can reach them
   (docs/security.md).
 
@@ -174,6 +175,49 @@ which answers the guest's DNS queries with the Mac's system resolver
   such as `Ubuntu-24.04: dns: answered 42 queries in 60 s: 30 with records, 8 NODATA,
   3 NXDOMAIN, 1 SERVFAIL, 0 refused, not supported, or malformed`. Names are never logged.
   Both logs record when the channel ends and why.
+
+### Mac programs from Linux
+
+Each running distribution's machine has a `MacProgramHost`
+(`Sources/MawDaemonKit/MacProgramHost.swift`), which starts the Mac programs that its guest asks
+for ([decision record 0025](decisions/0025-mac-commands.md), docs/protocol.md, "Interop";
+their security in docs/security.md, "Mac programs from Linux").
+
+- **Start and end.** The machine's handle creates it once the agent has answered `info`, after
+  the DNS relay and the forwarder, and ends it before the machine stops, however it stops. The
+  initramfs machine and the provisioning machines have none (`VirtualMachineHandle.interop`).
+- **The channel.** It opens the interop channel through the dial-back, on a task of its own, and
+  opens it again 1 second after it ends while the machine runs. A channel that ends within
+  10 seconds of its start, as one that the agent refuses does, is opened again ever more slowly,
+  doubling up to 1 minute, and an ending is logged once, with a count when another follows. When
+  the channel ends, every Mac program of the machine ends.
+- **A request.** `InteropPolicy` decides from the switch, which the host reads from
+  `distro.json` for every request, the machine's state, and the limits of decision record 0025.
+  The host registers one nonce per stream with the 19802 gate, and once every connection has
+  arrived it makes the program's pipes or pseudo-terminal, starts it
+  (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, with a
+  monitor that leads the session, on a thread of its own), records it with the guard, and
+  relays each stream with `ByteRelay` (`host` role); a
+  program that the guard cannot record is killed and refused. A request that read the switch just
+  before it was turned off is refused. It reports the exit once the
+  program's output has ended, that is once each output stream's `streamEnd` is written, or
+  250 ms after the exit. A stop is reported as `macStopped`.
+- **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
+  then the program is reaped; it stays a zombie until then, so that its group's ID cannot be
+  reused. The same happens when the guest process ends (`macEnd`), when the switch is turned
+  off, and when the machine stops.
+- **The guard.** Before the first Mac program of its run, the daemon starts
+  `mawd guard-mac-programs` (`MacProgramGuard`), the same executable, in a session of its own,
+  with a pipe from the daemon as its standard input and `/dev/null` as its standard output and
+  error, and no other descriptor of the daemon's. The daemon writes each program's process ID and
+  start time to the pipe as it starts and ends. When the pipe ends, because the daemon exited in
+  any way, a crash included, the guard sends SIGHUP to each recorded program whose start time
+  still matches, SIGKILL 2 seconds later, and exits. It ignores SIGTERM, SIGINT, and SIGHUP; the
+  daemon starts it again if it ends while the daemon runs.
+- **The log.** One line per Mac program in `mawd.log`, such as
+  `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`, and one per refusal with its
+  code, at most 20 per distribution per 10 seconds, then the count, which is also logged when the
+  window ends and when the machine stops (decision record 0025, decision 14).
 
 ### Terminating one distribution
 
@@ -315,6 +359,12 @@ its own, so that it never shares a file with a distribution's console log: a dis
   `maw.home`, so that
   `scripts/measure-mac-share.sh` can compare a cold start with and without them. `mawd install`
   neither accepts nor writes it.
+- **`--without-interop`** is a hidden option of `mawd serve` for measurements only:
+  distribution machines open no interop channel, so that `scripts/measure-interop.sh` can compare
+  a cold start and the agent's idle cost with and without Mac programs. `mawd install` neither
+  accepts nor writes it.
+- **`guard-mac-programs`** is a hidden subcommand that only the daemon starts (see "Mac programs
+  from Linux").
 - **Idle exit.** It exits after 5 minutes with no connected client and no running machine
   (`DaemonTimeouts.daemonIdle`), so that an idle daemon costs nothing.
 - **SIGTERM.** On SIGTERM (from launchd, `mawd install`, or `mawd uninstall`), SIGINT, or
@@ -358,7 +408,7 @@ Every message is an XPC dictionary (`Sources/MawXPC/InterfaceCoding.swift`):
 
 | Key | Type | Content |
 |-----|------|---------|
-| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **9**. This key never changes. |
+| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **10**. This key never changes. |
 | `body` | data | the message, JSON-encoded from the `Codable` types in `Sources/MawXPC/DaemonInterface.swift` |
 | `descriptor` | fd | only in `sessionOpened`, the guest agent connection, and in `export`, the file or standard output that `maw --export` opened |
 
@@ -378,14 +428,15 @@ there is no negotiation.
 | `install(InstallRequest)` | `installed(InstallSummary)` | Installs a distribution. The reply comes when the installation has finished; meanwhile the daemon sends `installProgress` events. `InstallRequest` holds the catalog name, an optional name to install under, the user, the password as a `Secret`, and the Mac's locale. |
 | `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. |
 | `cancel` | `cancelled(wasRunning:)` | Cancels this connection's installation, export, or import, and replies once its traces are removed; the operation's own reply is then `failure(installationCancelled)`, `failure(exportCancelled)`, or `failure(importCancelled)`. An installation or an import that has already registered the distribution finishes instead, and `wasRunning` is false; so is it for one that had already ended, successfully or not. The daemon sends the installation's own reply before this one, but in `maw` the two replies resume different tasks, which run in either order. When `wasRunning` is false, `maw` therefore waits up to 500 ms for the installation's reply and reports what it says: installed, or the failure. Without the reply, it reports that whether the distribution was installed is not known (`installationOutcomeUnknown`). |
-| `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` (`stopped`, `starting`, `running`, or `stopping`), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
+| `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` and its switch for Mac programs (`interop`) (`stopped`, `starting`, `running`, or `stopping`), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
+| `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`, absent when on), atomically. It starts no machine; turning it off ends the distribution's running Mac programs. The reply carries the stored spelling. Interface version 10. |
 | `setDefault(DistroName)` | `defaultSet(DistroName)` | Resolves the name (see "Machines") and records the stored spelling in `state.json`, which is written atomically. The reply carries the stored spelling. It starts no machine. |
 | `terminate(DistroName)` | `terminated(TerminateSummary)` | Resolves the name and stops that one machine (see "Terminating one distribution"). The reply comes once the machine has stopped. `TerminateSummary` holds whether this request stopped the machine and how many sessions ended. |
 | `checkUnregister(DistroName)` | `unregisterPossible(DistroName)` | Resolves the name and checks that no operation holds it. `maw --unregister` sends it before its question, so that a name that is not installed fails without one and the question shows the stored spelling. |
 | `unregister(DistroName)` | `unregistered(UnregisterSummary)` | Removes the distribution (see "Removing a distribution"). The reply comes once it is no longer installed. `UnregisterSummary` holds the stored name, the new default if the removed distribution was the default, and how many sessions ended. |
 | `checkExport(DistroName)` | `exportPossible(DistroName)` | Resolves the name and checks that no operation holds it and that its machine is stopped. `maw --export` sends it before it creates the file, so that a refused export creates none. |
 | `export(ExportRequest)` plus `descriptor` | `exported(ExportSummary)` | Writes the distribution's root file system to the descriptor (see "Exporting a distribution"). The reply comes when the archive is complete and the daemon has closed its copy of the descriptor; meanwhile the daemon sends `installProgress` events with the export's steps. `ExportRequest` holds the name and the format; `ExportSummary` the stored name, the format, the bytes written, and the duration. |
-| `import(ImportRequest)` plus `descriptor` | `imported(ImportSummary)` | Creates a distribution from the archive that the descriptor reads (see "Importing a distribution"). The reply comes when the distribution is registered and its first start has ended; meanwhile the daemon sends `installProgress` events with the import's steps. `ImportRequest` holds the new name, the user that `-u` names, and where the archive comes from: the absolute path of the file that the client opened, or `standard input`. `ImportSummary` holds the name, the default user and what chose it, whether the distribution became the default, the bytes of the uncompressed archive, the duration, and, when the first start failed, its error as `importStartFailed`. |
+| `import(ImportRequest)` plus `descriptor` | `imported(ImportSummary)` | Creates a distribution from the archive that the descriptor reads (see "Importing a distribution"). The reply comes when the distribution is registered and its first start has ended; meanwhile the daemon sends `installProgress` events with the import's steps. `ImportRequest` holds the new name, the user that `-u` names, whether Mac programs are switched on (`interop`; false from `--set-interop false` is written into `distro.json` at the registration, before the first start), and where the archive comes from: the absolute path of the file that the client opened, or `standard input`. `ImportSummary` holds the name, the default user and what chose it, whether the distribution became the default, the bytes of the uncompressed archive, the duration, and, when the first start failed, its error as `importStartFailed`. |
 | `watchDistributions(after: UInt64)` | `distributionSnapshot(DistributionSnapshot)` | A long poll: the reply comes at once if the daemon's latest snapshot has a sequence number greater than `after`, and otherwise when the next one exists. Makes the connection a watcher until it closes (see "Watching the distributions"). It starts no machine. |
 
 Any request can be answered with `failure(MawError)`, which carries the error unchanged; the

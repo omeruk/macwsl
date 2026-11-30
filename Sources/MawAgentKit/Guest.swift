@@ -34,7 +34,28 @@
                 }
                 _ = NetworkDNSWatch(logger: logger).start()
             }
-            return AgentConfiguration(forwarding: .guest(), dns: dns) { () throws(SystemError) in
+            // Mac programs (decision record 0025): in a distribution, under systemd, where
+            // /init copied the agent to /run/maw.
+            var interop: InteropServer?
+            if initSystem == .systemd {
+                let logger = Logger(label: "dev.maw.agent")
+                let server = InteropServer(
+                    environment: .init(
+                        callerCheck: InteropCallerCheck(system: .live(guest: .live))),
+                    logger: logger)
+                do {
+                    let listener = try InteropServer.listen()
+                    if startDetachedThread({ server.acceptClients(on: listener) }) {
+                        interop = server
+                    } else {
+                        logger.error("interop: cannot start the socket's thread")
+                    }
+                } catch {
+                    logger.error("interop: cannot listen: \(error)")
+                }
+            }
+            return AgentConfiguration(forwarding: .guest(), dns: dns, interop: interop) {
+                () throws(SystemError) in
                 let signal = initSystem.powerOffSignal
                 guard kill(1, signal) == 0 else {
                     throw SystemError("kill(1, \(signal))")

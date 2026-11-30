@@ -271,12 +271,22 @@ final class ForwardingChannel: @unchecked Sendable {
             unacknowledgedCloses += 1
             return unacknowledgedCloses
         }
+        logger.warning(
+            "\(Self.unacknowledgedCloseLine(limit: environment.streamCloseWaitLimit, sendQueueVisible: sendQueueVisible, count: count))"
+        )
+    }
+
+    /// The line for a forwarded connection that the host did not close within `limit`, the
+    /// configured limit, which it names as `ByteRelay` applies it.
+    static func unacknowledgedCloseLine(limit: Duration, sendQueueVisible: Bool, count: Int)
+        -> String
+    {
         let progress =
             sendQueueVisible
             ? "without progress" : "(its send queue could not be read, so time alone counted)"
-        logger.warning(
-            "closed a forwarded connection that the host did not close within \(environment.streamCloseWaitLimit) \(progress) (\(count) on this channel)"
-        )
+        return "closed a forwarded connection that the host did not close within "
+            + "\(ByteRelay.closeWaitLimit(limit)) "
+            + "\(progress) (\(count) on this channel)"
     }
 
     private func connectionEnded() {

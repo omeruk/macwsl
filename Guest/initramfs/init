@@ -89,6 +89,14 @@ boot_distribution() {
     mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /sysroot/run || fail_boot "cannot mount /run"
     mkdir -p /sysroot/run/maw /sysroot/run/systemd/system/sysinit.target.wants
     cp /sbin/maw-agent /sysroot/run/maw/maw-agent
+    # Mac programs (docs/decisions/0025-mac-commands.md): the binfmt_misc interpreter of Mach-O
+    # files is the agent under the name mac-exec, and systemd-binfmt registers maw's entries
+    # from /run/binfmt.d at boot and at every start. A failure costs only the direct execution
+    # of Mach-O files; `mac` still works.
+    ln -s maw-agent /sysroot/run/maw/mac-exec ||
+        echo "maw-initramfs: could not link the interpreter for Mac programs" >&2
+    /sbin/maw-agent binfmt-entries /sysroot/run/binfmt.d ||
+        echo "maw-initramfs: could not write the binfmt_misc entries for Mac programs" >&2
     cat > /sysroot/run/systemd/system/maw-agent.service << 'UNIT'
 [Unit]
 Description=maw guest agent

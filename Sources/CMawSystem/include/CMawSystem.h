@@ -49,6 +49,12 @@ typedef struct maw_spawn_options {
     /// A descriptor that the child gets as descriptor 3, not close-on-exec, or -1 for none.
     /// Every other descriptor above 2 is closed on exec.
     int inherited_fd;
+    /// macOS, with `controlling_terminal`: NULL, or where to store the program's process ID.
+    /// The session's leader then stays as a monitor, and the program is its child, leading a
+    /// process group of its own in the terminal's foreground: a group that is not orphaned,
+    /// so that the terminal's stop signals reach it. The monitor holds no descriptor, stops
+    /// when the program stops, and ends as it ends.
+    pid_t *monitored_program;
 } maw_spawn_options;
 
 /// The step at which a failed `maw_spawn` stopped.
@@ -72,6 +78,59 @@ typedef enum maw_spawn_stage {
 /// `fallback_directory` instead.
 int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *stage,
               int *fallback_error);
+
+/// The descriptors that a spawned child must consider: the soft `RLIMIT_NOFILE`, capped at
+/// `kern.maxfilesperproc` on macOS, and at least 4,096.
+int maw_descriptor_limit(void);
+
+/// macOS: starts `path` with `posix_spawn`, with every signal disposition reset to its default
+/// (`POSIX_SPAWN_SETSIGDEF` with a full set), an empty signal mask, only the three given
+/// descriptors as standard input, output, and error (`POSIX_SPAWN_CLOEXEC_DEFAULT`), and
+/// `working_directory` entered, if it is not NULL. The child leads a new process group, or a new
+/// session if `new_session` is nonzero. Returns 0 or an errno value, such as ENOENT or EACCES.
+/// Elsewhere: ENOSYS.
+int maw_spawn_program(const char *path, char *const argv[], char *const envp[],
+                      const char *working_directory, int stdin_fd, int stdout_fd, int stderr_fd,
+                      int new_session, pid_t *pid);
+
+/// macOS: the start time of process `pid`, from `sysctl` `KERN_PROC_PID`, so that a process ID
+/// that was reused can be told apart. Returns 0, ESRCH, or another errno value. Elsewhere:
+/// ENOSYS.
+int maw_process_start_time(pid_t pid, uint64_t *seconds, uint64_t *microseconds);
+
+/// The most descriptors that one message passes with `SCM_RIGHTS`.
+#define MAW_MAXIMUM_PASSED_DESCRIPTORS 4
+
+/// Listens on a Unix stream socket at `path` with mode `mode`, replacing a socket file left
+/// there, but nothing else. The descriptor is close-on-exec. Returns 0 or an errno value.
+int maw_unix_listen(const char *path, unsigned int mode, int backlog, int *fd);
+
+/// Connects to the Unix stream socket at `path`. Returns 0 or an errno value.
+int maw_unix_connect(const char *path, int *fd);
+
+/// Linux: the process ID and user ID of a Unix socket's peer when it connected
+/// (`SO_PEERCRED`). Returns 0 or an errno value; ENOSYS elsewhere.
+int maw_peer_credentials(int fd, pid_t *pid, uid_t *uid);
+
+/// Linux: a pidfd for a Unix socket's peer (`SO_PEERPIDFD`), or -1 with errno set.
+int maw_peer_pidfd(int fd);
+
+/// Linux: 0 while the process that `pidfd` names lives, otherwise an errno value (ESRCH).
+int maw_pidfd_is_alive(int pidfd);
+
+/// Sends `count` bytes, at least one, with up to `MAW_MAXIMUM_PASSED_DESCRIPTORS` descriptors
+/// (`SCM_RIGHTS`). Returns the bytes sent, or -1 with errno set.
+ssize_t maw_send_with_descriptors(int fd, const void *buffer, size_t count, const int *descriptors,
+                                  size_t descriptor_count);
+
+/// Receives up to `count` bytes and the descriptors that came with them, close-on-exec, into
+/// `descriptors`, which has room for `MAW_MAXIMUM_PASSED_DESCRIPTORS`. Returns the bytes
+/// received, 0 at the end, or -1 with errno set; EMSGSIZE when descriptors were lost.
+ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *descriptors,
+                                     size_t *descriptor_count);
+
+/// The process's environment, `NAME=value` strings ending with NULL.
+char *const *maw_environment(void);
 
 /// Opens a pseudo-terminal pair with the given window size. Both descriptors are close-on-exec,
 /// and neither becomes the caller's controlling terminal.

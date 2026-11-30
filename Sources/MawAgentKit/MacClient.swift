@@ -1,0 +1,623 @@
+import CMawSystem
+import MawCore
+import MawProtocol
+
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
+
+/// The guest's side of a Mac program (docs/decisions/0025-mac-commands.md): the agent's binary
+/// run as `mac <command>` or as `/run/maw/mac-exec`, the `binfmt_misc` interpreter of Mach-O
+/// files. It runs as the calling user, asks the agent, receives one connection per stream, and
+/// relays its own standard input, output, and error until the program ends, with its exit
+/// status.
+public enum MacClient {
+    /// How the binary was started.
+    public enum Mode: Sendable, Equatable {
+        /// `mac <command> [<argument>…]`.
+        case launcher
+        /// `mac-exec <path> <argv[0]> [<argument>…]`, from `binfmt_misc` with `P` and `F`.
+        case binfmt
+    }
+
+    /// What the client knows about its process. `current()` gathers it; tests build their own.
+    public struct Context: Sendable {
+        /// The argument vector, or `nil` if an argument is not valid UTF-8.
+        public var arguments: [String]?
+        /// The environment's valid UTF-8 entries.
+        public var environment: [String: String]
+        /// Names whose value is not valid UTF-8.
+        public var invalidEnvironmentNames: Set<String>
+        public var workingDirectory: String?
+        public var shareMounted: Bool
+        public var realPath: @Sendable (String) -> String?
+        /// Whether standard input, output, and error are terminals.
+        public var terminals: (input: Bool, output: Bool, error: Bool)
+        /// Whether standard output and standard error are the same open file.
+        public var outputIsError: Bool
+        public var windowSize: (rows: UInt16, columns: UInt16)?
+        /// Whether the process group is the terminal's; a background job runs in pipe mode.
+        public var isForeground: Bool
+
+        public init(
+            arguments: [String]?, environment: [String: String],
+            invalidEnvironmentNames: Set<String> = [], workingDirectory: String?,
+            shareMounted: Bool, realPath: @escaping @Sendable (String) -> String?,
+            terminals: (input: Bool, output: Bool, error: Bool), outputIsError: Bool,
+            windowSize: (rows: UInt16, columns: UInt16)?, isForeground: Bool = true
+        ) {
+            self.arguments = arguments
+            self.environment = environment
+            self.invalidEnvironmentNames = invalidEnvironmentNames
+            self.workingDirectory = workingDirectory
+            self.shareMounted = shareMounted
+            self.realPath = realPath
+            self.terminals = terminals
+            self.outputIsError = outputIsError
+            self.windowSize = windowSize
+            self.isForeground = isForeground
+        }
+    }
+
+    /// What the client does: send a request, after printing its notices, or fail at once.
+    public enum Plan: Equatable, Sendable {
+        case request(MacStart, notices: [String])
+        case fail(status: Int32, message: String)
+    }
+
+    public static let usage =
+        "usage: mac <command> [<argument>...]\n"
+        + "Runs <command> on the Mac, as you, with this terminal and these streams.\n"
+
+    /// Builds the request, or the failure, from `context`. A pure function.
+    public static func plan(mode: Mode, context: Context) -> Plan {
+        guard let argv = context.arguments else {
+            return .fail(status: 126, message: message(for: .notUTF8, program: "mac"))
+        }
+        let program: MacProgram
+        let arguments: [String]
+        switch mode {
+        case .launcher:
+            guard argv.count >= 2, !argv[1].isEmpty else {
+                return .fail(status: 2, message: usage)
+            }
+            program = .named(argv[1])
+            arguments = Array(argv.dropFirst())
+        case .binfmt:
+            guard argv.count >= 3 else {
+                return .fail(status: 126, message: message(for: .invalidRequest, program: "mac"))
+            }
+            // The kernel passes the path as the caller gave it, relative or through a link.
+            guard let real = context.realPath(argv[1]), context.shareMounted,
+                MacShare.contains(linuxPath: real)
+            else {
+                return .fail(status: 126, message: message(for: .notShared, program: argv[1]))
+            }
+            program = .shared(real)
+            arguments = Array(argv.dropFirst(2))
+        }
+        var notices: [String] = []
+        let mawenv = context.environment["MAWENV"] ?? ""
+        let named = mawenv.split(separator: ":").map(String.init)
+        if named.contains(where: { context.invalidEnvironmentNames.contains($0) }) {
+            return .fail(status: 126, message: message(for: .notUTF8, program: "mac"))
+        }
+        let variables: [String: String]
+        do {
+            let requested = try MacEnvironment.requested(
+                mawenv: mawenv, guest: context.environment)
+            variables = requested.variables
+            for name in requested.ignored {
+                notices.append("mac: MAWENV's \(name) is set by the Mac and is not passed on\n")
+            }
+        } catch {
+            return .fail(status: 126, message: "mac: \(error.description)\n")
+        }
+        let directory = context.workingDirectory ?? "/"
+        if !MacShare.contains(linuxPath: directory) || !context.shareMounted {
+            notices.append(
+                "mac: \(directory) is not shared with the Mac; starting in the Mac's home "
+                    + "directory.\n")
+        }
+        var terminal: MacTerminal?
+        if context.terminals.input && context.terminals.output && context.isForeground {
+            let type = context.environment["TERM"].flatMap {
+                MacEnvironment.isTerminalType($0) ? $0 : nil
+            }
+            let size = context.windowSize ?? (24, 80)
+            terminal = MacTerminal(
+                rows: max(size.rows, 1), columns: max(size.columns, 1), type: type,
+                standardError: context.terminals.error)
+        }
+        let start = MacStart(
+            program: program, arguments: arguments, environment: variables,
+            workingDirectory: directory.hasPrefix("/") ? directory : "/", terminal: terminal,
+            sharedOutput: terminal == nil && context.outputIsError)
+        return .request(start, notices: notices)
+    }
+
+    /// The line that the client prints for `refusal`.
+    public static func message(for refusal: MacRefusal, reason: String? = nil, program: String)
+        -> String
+    {
+        let text: String
+        switch refusal {
+        case .switchedOff:
+            text =
+                "Mac programs are switched off for this distribution on the Mac; to switch them "
+                + "on, run maw --manage <distro> --set-interop true on the Mac"
+        case .userNotAllowed:
+            text = "only root and the distribution's default user may run Mac programs"
+        case .otherNamespace:
+            text = "Mac programs cannot be started from a container or another namespace"
+        case .unreachable:
+            text = "the Mac cannot be reached from this distribution right now; try again"
+        case .machineStopping:
+            text = "the virtual machine is stopping"
+        case .tooManyPrograms:
+            text = "64 Mac programs already run in this distribution; wait for one to end"
+        case .tooManyStarts:
+            text = "Mac programs are started too fast; wait a moment and try again"
+        case .busy:
+            text = "too many Mac programs are starting at once; try again"
+        case .argumentsTooLarge:
+            text = "the arguments are too long for the Mac: at most 4,096 arguments and 256 KiB"
+        case .notUTF8:
+            text =
+                "an argument or a variable that MAWENV names is not valid UTF-8, which the "
+                + "Mac needs"
+        case .invalidEnvironment:
+            text = "the variables that MAWENV names, or TERM, cannot be passed to the Mac"
+        case .notShared:
+            text = "\(program) is outside /mnt/mac; only Mac programs under /mnt/mac run on the Mac"
+        case .notFound:
+            text = "\(program): not found on the Mac"
+        case .notExecutable:
+            text = "\(program): \(reason ?? "cannot be run on the Mac")"
+        case .invalidRequest:
+            text = "the request was refused as malformed"
+        }
+        return "mac: " + DisplayableText.make(text, replacement: "?", byteLimit: 512) + "\n"
+    }
+
+    /// Ends the process by `signal`, as the Mac program ended, so that the shell's `$?` is 128
+    /// plus its Linux number and bash stops a loop at Ctrl-C, as sudo does: the signal's default
+    /// disposition, unblocked, and no core file. A signal whose default does not end a process
+    /// leaves the status instead.
+    public static func end(by signal: Signal) -> Never {
+        var limit = rlimit(rlim_cur: 0, rlim_max: 0)
+        #if canImport(Glibc)
+            _ = setrlimit(__rlimit_resource_t(RLIMIT_CORE.rawValue), &limit)
+        #else
+            _ = setrlimit(RLIMIT_CORE, &limit)
+        #endif
+        let number = signal.localNumber
+        #if canImport(Darwin)
+            _ = Darwin.signal(number, SIG_DFL)
+        #elseif canImport(Glibc)
+            _ = Glibc.signal(number, SIG_DFL)
+        #elseif canImport(Musl)
+            _ = Musl.signal(number, SIG_DFL)
+        #endif
+        var set = sigset_t()
+        sigemptyset(&set)
+        sigaddset(&set, number)
+        pthread_sigmask(SIG_UNBLOCK, &set, nil)
+        raise(number)
+        exit(128 + signal.linuxNumber)
+    }
+
+    /// A copy of `descriptor` for a relay, or `/dev/null` if the process does not have it
+    /// open, as in `mac cat <&-`: the Mac program then reads its input's end at once, and its
+    /// output is discarded, rather than waiting for input that never comes. Internal for tests.
+    static func copy(of descriptor: Int32, writing: Bool) -> OwnedDescriptor {
+        // A terminal or a pipe is read through a nonblocking open file description of its own,
+        // which leaves the shell's flags alone: a byte that another reader, such as `less`, takes
+        // first after poll(2) then makes read(2) return EAGAIN instead of blocking the client.
+        var copy: Int32 = -1
+        var info = stat()
+        let shared = fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFIFO
+        if !writing, isatty(descriptor) == 1 || shared {
+            copy = open("/proc/self/fd/\(descriptor)", O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)
+        }
+        if copy < 0 { copy = dup(descriptor) }
+        if copy >= 0 { return OwnedDescriptor(copy) }
+        return OwnedDescriptor(open("/dev/null", (writing ? O_WRONLY : O_RDONLY) | O_CLOEXEC))
+    }
+
+    /// The signals that the client passes on to the Mac program by name.
+    static let forwarded: [Signal] = [.hup, .int, .quit, .term, .usr1, .usr2, .alrm]
+}
+
+#if os(Linux)
+    extension MacClient {
+        /// Gathers the context of this process.
+        public static func current() -> Context {
+            var arguments: [String]? = []
+            for index in 0..<Int(CommandLine.argc) {
+                guard let pointer = CommandLine.unsafeArgv[index],
+                    let argument = String(validatingCString: pointer)
+                else {
+                    arguments = nil
+                    break
+                }
+                arguments?.append(argument)
+            }
+            var environment: [String: String] = [:]
+            var invalid: Set<String> = []
+            var entry = maw_environment()!
+            while let pointer = entry.pointee {
+                let bytes = Array(UnsafeBufferPointer(start: pointer, count: strlen(pointer)))
+                    .map { UInt8(bitPattern: $0) }
+                if let equals = bytes.firstIndex(of: UInt8(ascii: "=")) {
+                    let name = String(decoding: bytes[..<equals], as: UTF8.self)
+                    if let value = String(validating: bytes[(equals + 1)...], as: UTF8.self) {
+                        environment[name] = value
+                    } else {
+                        invalid.insert(name)
+                    }
+                }
+                entry += 1
+            }
+            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+            let directory = getcwd(&buffer, buffer.count).flatMap { String(validatingCString: $0) }
+            var rows: UInt16 = 0
+            var columns: UInt16 = 0
+            let size =
+                maw_get_window_size(STDOUT_FILENO, &rows, &columns) == 0 ? (rows, columns) : nil
+            var output = stat()
+            var error = stat()
+            let sameFile =
+                fstat(STDOUT_FILENO, &output) == 0 && fstat(STDERR_FILENO, &error) == 0
+                && output.st_dev == error.st_dev && output.st_ino == error.st_ino
+            return Context(
+                arguments: arguments, environment: environment, invalidEnvironmentNames: invalid,
+                workingDirectory: directory,
+                shareMounted: readBytes("/proc/self/mountinfo", limit: 1 << 20).map {
+                    MountTable.showsMacShare(mountinfo: String(decoding: $0, as: UTF8.self))
+                } ?? true,
+                realPath: { path in
+                    guard let resolved = realpath(path, nil) else { return nil }
+                    defer { free(resolved) }
+                    return String(validatingCString: resolved)
+                },
+                terminals: (isatty(0) == 1, isatty(1) == 1, isatty(2) == 1),
+                outputIsError: sameFile, windowSize: size.map { (rows: $0.0, columns: $0.1) },
+                isForeground: tcgetpgrp(STDIN_FILENO) == getpgrp())
+        }
+    }
+#endif
+
+extension MacClient {
+    /// Where a run's standard streams are; the process's own, or a test's.
+    public struct Streams: Sendable {
+        public var input: Int32
+        public var output: Int32
+        public var error: Int32
+
+        public init(
+            input: Int32 = STDIN_FILENO, output: Int32 = STDOUT_FILENO, error: Int32 = STDERR_FILENO
+        ) {
+            self.input = input
+            self.output = output
+            self.error = error
+        }
+    }
+
+    /// How a run ends: with a status, or, when the Mac program ended by a signal, by that
+    /// signal, so that a shell sees its child end as it would see a Linux program end.
+    public enum Ending: Equatable, Sendable {
+        case status(Int32)
+        case signal(Signal)
+    }
+
+    /// Runs `start` through the agent's socket at `socketPath` and returns how the client is to
+    /// end. With `handlesSignals`, it passes the process's signals on to the Mac program, which
+    /// only the binary itself does: it blocks them in every thread.
+    public static func run(
+        _ start: MacStart, notices: [String], socketPath: String = AgentProtocol.interopSocketPath,
+        streams: Streams = Streams(), handlesSignals: Bool = true
+    ) -> Ending {
+        for notice in notices { try? writeAll(Array(notice.utf8), to: streams.error) }
+        let name = programName(start)
+        var descriptor: Int32 = -1
+        guard maw_unix_connect(socketPath, &descriptor) == 0 else {
+            report(.unreachable, program: name, to: streams.error)
+            return .status(126)
+        }
+        let session = Session(
+            agent: OwnedDescriptor(descriptor), start: start, streams: streams, name: name)
+        if handlesSignals { session.handleSignals() }
+        return session.run()
+    }
+
+    static func programName(_ start: MacStart) -> String {
+        switch start.program {
+        case .named(let name): name
+        case .shared(let path): path
+        }
+    }
+
+    static func report(
+        _ refusal: MacRefusal, reason: String? = nil, program: String, to descriptor: Int32
+    ) {
+        try? writeAll(
+            Array(message(for: refusal, reason: reason, program: program).utf8), to: descriptor)
+    }
+
+    /// One run: the conversation with the agent, the relays, and the terminal.
+    final class Session: @unchecked Sendable {
+        let agent: OwnedDescriptor
+        let start: MacStart
+        let streams: Streams
+        let name: String
+        private let lock = ConditionLock()
+        private let writeLock = ConditionLock()
+        private var started = false
+        private var pendingSignals: [Signal] = []
+        private var relays: [ByteRelay] = []
+        private var readers: [ByteRelay] = []
+        private var openRelays = 0
+        private var savedTerminal: termios?
+        private var raw = false
+        private var ended = false
+
+        init(agent: OwnedDescriptor, start: MacStart, streams: Streams, name: String) {
+            self.agent = agent
+            self.start = start
+            self.streams = streams
+            self.name = name
+        }
+
+        func run() -> Ending {
+            signal(SIGPIPE, SIG_IGN)
+            send(.macStart(start))
+            let ending = converse()
+            lock.withLock { ended = true }
+            restoreTerminal()
+            return ending
+        }
+
+        private func send(_ message: ControlMessage) {
+            writeLock.withLock {
+                try? writeAll(Frame.control(message).encoded, to: agent.rawValue)
+            }
+        }
+
+        private func converse() -> Ending {
+            var decoder = FrameDecoder()
+            var passed: [Int32] = []
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            var fds = [Int32](repeating: -1, count: Int(MAW_MAXIMUM_PASSED_DESCRIPTORS))
+            while true {
+                var count = 0
+                let received = buffer.withUnsafeMutableBytes { bytes in
+                    fds.withUnsafeMutableBufferPointer { fds in
+                        maw_receive_with_descriptors(
+                            agent.rawValue, bytes.baseAddress, bytes.count, fds.baseAddress, &count)
+                    }
+                }
+                if received < 0, errno == EINTR { continue }
+                passed += fds.prefix(count)
+                guard received > 0 else {
+                    // The agent ended the conversation without the program's end.
+                    for descriptor in passed { close(descriptor) }
+                    let wasStarted = lock.withLock { started }
+                    if wasStarted {
+                        try? writeAll(
+                            Array("mac: the connection to the Mac was lost\n".utf8),
+                            to: streams.error)
+                        return .status(255)
+                    }
+                    MacClient.report(.unreachable, program: name, to: streams.error)
+                    return .status(126)
+                }
+                decoder.append(buffer[..<received])
+                while let frame = try? decoder.nextFrame() {
+                    switch try? frame.controlMessage() {
+                    case .macRefused(_, let refusal, let reason):
+                        MacClient.report(refusal, reason: reason, program: name, to: streams.error)
+                        return .status(refusal.status)
+                    case .macStreams(let streamCount):
+                        guard passed.count >= Int(streamCount),
+                            Int(streamCount) == start.streams.count
+                        else {
+                            MacClient.report(.unreachable, program: name, to: streams.error)
+                            return .status(126)
+                        }
+                        let connections = Array(passed.prefix(Int(streamCount)))
+                        passed.removeFirst(Int(streamCount))
+                        startRelays(connections)
+                    case .macStarted:
+                        let queued = lock.withLock { () -> [Signal] in
+                            started = true
+                            defer { pendingSignals = [] }
+                            return pendingSignals
+                        }
+                        for signal in queued { send(.macSignal(id: 0, signal: signal)) }
+                    case .macStopped:
+                        stopAsTheProgramDid()
+                    case .macExited(_, let exit):
+                        finish()
+                        switch exit {
+                        case .code(let code): return .status(code)
+                        case .signal(let signal): return .signal(signal)
+                        }
+                    default:
+                        try? writeAll(
+                            Array("mac: the agent broke the protocol\n".utf8), to: streams.error)
+                        return .status(255)
+                    }
+                }
+            }
+        }
+
+        /// Relays each stream's connection to this process's own descriptor, never made
+        /// nonblocking (`ByteRelay.Plain.inherited`).
+        private func startRelays(_ connections: [Int32]) {
+            takeTerminal()
+            // A terminal is read in the foreground only: in a background job the client would
+            // stop by SIGTTIN at the shell's input, which poll(2) reports there too, although
+            // the Mac program may never read.
+            let input = streams.input
+            let foreground: (@Sendable () -> Bool)? =
+                isatty(input) == 1 ? { @Sendable in tcgetpgrp(input) == getpgrp() } : nil
+            for (stream, connection) in zip(start.streams, connections) {
+                let plain: ByteRelay.Plain
+                switch stream {
+                case .terminal:
+                    plain = .inherited(
+                        reader: MacClient.copy(of: streams.input, writing: false),
+                        writer: MacClient.copy(of: streams.output, writing: true),
+                        readsWhen: foreground)
+                case .input:
+                    plain = .inherited(
+                        reader: MacClient.copy(of: streams.input, writing: false), writer: nil,
+                        readsWhen: foreground)
+                case .output:
+                    plain = .inherited(
+                        reader: nil, writer: MacClient.copy(of: streams.output, writing: true))
+                case .error:
+                    plain = .inherited(
+                        reader: nil, writer: MacClient.copy(of: streams.error, writing: true))
+                }
+                lock.withLock { openRelays += 1 }
+                let relay = ByteRelay.start(
+                    plain, stream: OwnedDescriptor(connection),
+                    role: .guest(closeWaitLimit: AgentProtocol.streamCloseWaitLimit)
+                ) { [self] _ in
+                    lock.withLock {
+                        openRelays -= 1
+                        lock.broadcast()
+                    }
+                }
+                guard let relay else {
+                    lock.withLock { openRelays -= 1 }
+                    continue
+                }
+                lock.withLock {
+                    relays.append(relay)
+                    if stream == .terminal || stream == .input { readers.append(relay) }
+                }
+            }
+        }
+
+        /// The program has ended: input is no longer taken, and the output's rest arrives.
+        private func finish() {
+            let readers = lock.withLock { self.readers }
+            for reader in readers { reader.finishSending() }
+            lock.withLock {
+                while openRelays > 0 { lock.wait() }
+            }
+        }
+
+        // MARK: The terminal
+
+        private var isForeground: Bool { tcgetpgrp(streams.input) == getpgrp() }
+
+        /// In terminal mode, makes the terminal raw, in the foreground only: a background job
+        /// may not change it. After `bg`, a thread waits for `fg`, which sends it no SIGCONT.
+        private func takeTerminal() {
+            guard start.terminal != nil else { return }
+            guard isForeground else {
+                _ = startDetachedThread { [self] in
+                    while !isForeground {
+                        if lock.withLock({ ended }) { return }
+                        usleep(100_000)
+                    }
+                    takeTerminal()
+                    sendWindowSize()
+                }
+                return
+            }
+            var settings = termios()
+            let first = lock.withLock { () -> Bool in
+                guard !raw, !ended, tcgetattr(streams.input, &settings) == 0 else { return false }
+                raw = true
+                savedTerminal = settings
+                return true
+            }
+            guard first else { return }
+            cfmakeraw(&settings)
+            _ = tcsetattr(streams.input, TCSANOW, &settings)
+        }
+
+        private func restoreTerminal() {
+            let saved = lock.withLock { () -> termios? in
+                defer { raw = false }
+                return raw ? savedTerminal : nil
+            }
+            guard var settings = saved else { return }
+            _ = tcsetattr(streams.input, TCSANOW, &settings)
+        }
+
+        /// The Mac program stopped: the client stops by SIGTSTP, as a Linux program at Ctrl-Z.
+        private func stopAsTheProgramDid() {
+            restoreTerminal()
+            var set = sigset_t()
+            sigemptyset(&set)
+            sigaddset(&set, SIGTSTP)
+            pthread_sigmask(SIG_UNBLOCK, &set, nil)
+            raise(SIGTSTP)
+            pthread_sigmask(SIG_BLOCK, &set, nil)
+        }
+
+        private func sendWindowSize() {
+            var rows: UInt16 = 0
+            var columns: UInt16 = 0
+            guard start.terminal != nil,
+                maw_get_window_size(streams.output, &rows, &columns) == 0, rows > 0, columns > 0
+            else { return }
+            send(.macResize(id: 0, size: TerminalSize(rows: rows, columns: columns)))
+        }
+
+        // MARK: Signals
+
+        /// Blocks the signals that the client passes on, in every thread that it starts from
+        /// now on, and waits for them on a thread of its own.
+        func handleSignals() {
+            var set = sigset_t()
+            sigemptyset(&set)
+            for signal in MacClient.forwarded + [.winch, .tstp, .cont] {
+                sigaddset(&set, signal.localNumber)
+            }
+            pthread_sigmask(SIG_BLOCK, &set, nil)
+            let blocked = set
+            _ = startDetachedThread { [self] in
+                var set = blocked
+                while true {
+                    var number: Int32 = 0
+                    guard sigwait(&set, &number) == 0, let signal = Signal(localNumber: number)
+                    else { continue }
+                    received(signal)
+                }
+            }
+        }
+
+        private func received(_ signal: Signal) {
+            switch signal {
+            case .winch:
+                sendWindowSize()
+            case .cont:
+                // `fg` gives the terminal back before SIGCONT; `bg` does not.
+                takeTerminal()
+                sendWindowSize()
+                forward(.cont)
+            default:
+                forward(signal)
+            }
+        }
+
+        private func forward(_ signal: Signal) {
+            let now = lock.withLock { () -> Bool in
+                if !started { pendingSignals.append(signal) }
+                return started
+            }
+            if now { send(.macSignal(id: 0, signal: signal)) }
+        }
+    }
+}

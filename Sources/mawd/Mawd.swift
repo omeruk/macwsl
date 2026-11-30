@@ -15,7 +15,9 @@ struct Mawd: AsyncParsableCommand {
             with "mawd uninstall".
             """,
         version: MawVersion.current,
-        subcommands: [Install.self, Uninstall.self, Serve.self, DebugBoot.self]
+        subcommands: [
+            Install.self, Uninstall.self, Serve.self, DebugBoot.self, GuardMacPrograms.self,
+        ]
     )
 
     static func main() async {

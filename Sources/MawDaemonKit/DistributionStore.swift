@@ -152,6 +152,25 @@
             }
         }
 
+        /// Sets the switch for running Mac programs of the installed distribution `name`, in its
+        /// `distro.json`, written atomically. Throws `distributionNotInstalled` if it is not
+        /// installed.
+        public func setInterop(_ enabled: Bool, for name: DistroName) throws(MawError) {
+            try Self.stateLock.withLock { () throws(MawError) in
+                guard var metadata = try metadata(for: name), metadata.name == name else {
+                    throw .distributionNotInstalled(name)
+                }
+                metadata.interop = enabled ? nil : false
+                let file = paths.metadataFile(for: name)
+                do {
+                    try metadata.encoded().write(to: file, options: .atomic)
+                } catch {
+                    throw .fileNotAccessible(
+                        path: file.path(percentEncoded: false), reason: error.localizedDescription)
+                }
+            }
+        }
+
         /// Records `name` as the default if it is installed, checked in the same step as the
         /// write, so that a removal that moves `name` away cannot come between them. Throws
         /// `distributionNotInstalled` otherwise.

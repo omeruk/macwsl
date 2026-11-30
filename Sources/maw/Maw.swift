@@ -23,9 +23,10 @@ struct Maw: AsyncParsableCommand {
             maw --list --online
             maw --set-default <distro>
             maw --terminate <distro>
+            maw --manage <distro> --set-interop <true|false>
             maw --shutdown
             maw --export <distro> <file> [--format tar | tar.gz | tar.xz]
-            maw --import <distro> <file> [-u <user>]
+            maw --import <distro> <file> [-u <user>] [--set-interop false]
             maw --unregister <distro> [--yes]
             maw --status
             maw --version
@@ -62,6 +63,13 @@ struct Maw: AsyncParsableCommand {
             from standard input for -. Its sessions \
             run as the user that -u names, or else the default user of the archive's \
             /etc/maw.conf or /etc/wsl.conf, or else root.
+
+            Processes of root and of the default user in a distribution can run programs on \
+            your Mac, as you, through mac <command> or a Mac program under /mnt/mac. \
+            --manage <distro> --set-interop false turns this off for that distribution, without \
+            starting it, and ends its running Mac programs. Import an archive whose source you \
+            do not trust with --set-interop false, so that its first start already runs \
+            without it.
 
             Examples:
               maw --install Ubuntu-24.04          Install Ubuntu 24.04.
@@ -138,6 +146,8 @@ struct Maw: AsyncParsableCommand {
             try await Self.setDefault(name)
         case .terminate(let name):
             try await Self.terminate(name)
+        case .setInterop(let name, let enabled):
+            try await Self.setInterop(name, enabled: enabled)
         case .unregister(let name, let yes):
             try await UnregisterCommand(name: name, yes: yes).run()
         case .export(let name, let file, let format):
@@ -145,8 +155,10 @@ struct Maw: AsyncParsableCommand {
             if status != 0 {
                 throw ExitCode(status)
             }
-        case .importDistro(let name, let file, let user):
-            let status = try await ImportCommand(name: name, file: file, user: user).run()
+        case .importDistro(let name, let file, let user, let interop):
+            let status = try await ImportCommand(
+                name: name, file: file, user: user, interop: interop
+            ).run()
             if status != 0 {
                 throw ExitCode(status)
             }
@@ -215,6 +227,14 @@ struct Maw: AsyncParsableCommand {
         let client = try await DaemonClient.connect()
         defer { client.close() }
         try await client.setDefault(name)
+    }
+
+    /// `--manage <distro> --set-interop`. Prints nothing. The daemon checks the name and
+    /// writes the switch into `distro.json`; it starts no machine.
+    static func setInterop(_ name: DistroName, enabled: Bool) async throws {
+        let client = try await DaemonClient.connect()
+        defer { client.close() }
+        try await client.setInterop(name, enabled: enabled)
     }
 
     /// `--terminate`. Prints nothing, and returns once the machine has stopped. Unlike
@@ -359,6 +379,23 @@ struct ManagingOptions: ParsableArguments {
         help: ArgumentHelp("Stop <distro>'s virtual machine.", valueName: "distro"),
         transform: { try DistroName($0) })
     var terminate: DistroName?
+
+    @Option(
+        name: CLIOption.manage.names,
+        parsing: .unconditional,
+        help: ArgumentHelp(
+            "Change a setting of <distro>, as --set-interop names it.", valueName: "distro"),
+        transform: { try DistroName($0) })
+    var manage: DistroName?
+
+    @Option(
+        name: CLIOption.setInterop.names,
+        parsing: .unconditional,
+        help: ArgumentHelp(
+            "With --manage or --import: whether the distribution may run Mac programs.",
+            discussion: "true or false. Without it, a distribution may.",
+            valueName: "true|false"))
+    var setInterop: String?
 
     @Flag(name: CLIOption.shutdown.names, help: "Stop every running distribution.")
     var shutdown = false

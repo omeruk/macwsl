@@ -92,6 +92,9 @@
         /// `AgentProtocol.forwardingPort`. A gate of its own, so that forwarded connections
         /// and sessions never take each other's places (docs/decisions/0023).
         public nonisolated let forwardingGate: DialBackGate
+        /// Admits the connections that the agent dials for the streams of Mac programs, on
+        /// `AgentProtocol.interopStreamPort`, with budgets of their own (docs/decisions/0025).
+        public nonisolated let interopGate: DialBackGate
 
         public private(set) var state: State = .stopped
 
@@ -102,6 +105,7 @@
         private var delegate: Delegate?
         private var dialBackListener: (VZVirtioSocketListener, DialBackListenerDelegate)?
         private var forwardingListener: (VZVirtioSocketListener, DialBackListenerDelegate)?
+        private var interopListener: (VZVirtioSocketListener, DialBackListenerDelegate)?
         private var hasStarted = false
         private var stopWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
         private let logger = Logger.virtualization
@@ -135,6 +139,11 @@
                 Logger.virtualization.notice(
                     "\(name, privacy: .public): forwarding: \(message, privacy: .public)")
                 console.note("forwarding: \(message)")
+            }
+            interopGate = DialBackGate { [console, name] message in
+                Logger.virtualization.notice(
+                    "\(name, privacy: .public): interop: \(message, privacy: .public)")
+                console.note("interop: \(message)")
             }
         }
 
@@ -214,6 +223,7 @@
             }
             dialBackListener = listen(dialBackGate, on: AgentProtocol.dialBackPort)
             forwardingListener = listen(forwardingGate, on: AgentProtocol.forwardingPort)
+            interopListener = listen(interopGate, on: AgentProtocol.interopStreamPort)
         }
 
         // MARK: Stopping
@@ -459,6 +469,7 @@
             transition(to: finalState)
             dialBackGate.close()
             forwardingGate.close()
+            interopGate.close()
             let device = machine?.socketDevices.first as? VZVirtioSocketDevice
             if dialBackListener != nil {
                 device?.removeSocketListener(forPort: AgentProtocol.dialBackPort)
@@ -467,6 +478,10 @@
             if forwardingListener != nil {
                 device?.removeSocketListener(forPort: AgentProtocol.forwardingPort)
                 forwardingListener = nil
+            }
+            if interopListener != nil {
+                device?.removeSocketListener(forPort: AgentProtocol.interopStreamPort)
+                interopListener = nil
             }
             for waiter in stopWaiters.values {
                 waiter.resume(returning: true)

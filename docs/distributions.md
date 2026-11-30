@@ -245,6 +245,42 @@ Mac's VPNs, its scoped resolvers under `/etc/resolver/`, and its other DNS setti
   directly, without a cache. A distribution that replaced the link with a file of its own uses
   the servers in that file.
 
+## Running Mac programs
+
+Root and the default user of a distribution can run programs on the Mac, as the owner, with
+their standard streams, terminal, signals, and exit status
+([decision record 0025](decisions/0025-mac-commands.md); who may, and what it gives a
+distribution, in [docs/security.md](security.md), "Mac programs from Linux"). A distribution
+sees:
+
+- **`mac <command> [<argument>…]`**, the link `/usr/local/bin/mac` → `/run/maw/maw-agent`, which
+  the agent makes at its start as it makes `mawpath`'s, and leaves alone if something else has
+  the name. `<command>` is a Mac path, or a name that the Mac's fixed `PATH` finds:
+  `mac sw_vers`, `mac /usr/bin/true`. The arguments reach the Mac program unchanged;
+  `mawpath -m` translates a path by hand.
+- **Mach-O files under `/mnt/mac`** run directly, through the `binfmt_misc` entries
+  `maw-macho-arm64` and `maw-macho-universal` in `/run/binfmt.d/maw-macos.conf`, which the
+  initramfs writes at every boot and the distribution's systemd-binfmt registers; their
+  interpreter is `/run/maw/mac-exec`. A Mach-O file elsewhere, such as in `/tmp`, is refused,
+  because it has no Mac path. After `systemctl stop systemd-binfmt` the entries are gone until
+  its next start; `mac` works without them.
+- **`/run/maw/interop.sock`**, the agent's socket for both.
+- **`MAWENV`**, colon-separated names of variables to pass to the Mac program with their
+  values, as `WSLENV` does but without its flags: paths in variables are not translated. The
+  Mac program's other variables are fixed (decision record 0025, decision 9).
+- **The working directory**: a directory under `/mnt/mac` is the Mac directory that it shares;
+  any other is the Mac's home directory, with a notice.
+- **A terminal**: when standard input and standard output are terminals, the Mac program runs
+  in a terminal on the Mac, so `mac top` and `mac vim` work; otherwise each stream is a pipe on
+  the Mac, so `echo x | mac ls` lists one name per line.
+
+The only file on the distribution's disk is the link `/usr/local/bin/mac`; everything else is
+under `/run`. The link dangles while the distribution does not run, and an export contains it.
+`maw --manage <name> --set-interop false` switches Mac programs off for a distribution, and
+`maw --import … --set-interop false` imports one with them off. Neither is a boundary against
+the distribution's root or default user, who can switch them on again by writing `distro.json`
+through `/mnt/mac` ([docs/security.md](security.md), "Mac programs from Linux").
+
 ## Sessions
 
 A session runs as the distribution's default user, `[user] default` in `/etc/maw.conf`, or as

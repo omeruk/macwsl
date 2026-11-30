@@ -141,7 +141,12 @@ import Testing
     @Test func listsItsSubcommands() {
         #expect(
             Mawd.configuration.subcommands.map { $0.configuration.commandName }
-                == ["install", "uninstall", "serve", "debug-boot"])
+                == ["install", "uninstall", "serve", "debug-boot", "guard-mac-programs"])
+    }
+
+    @Test func hidesTheGuardFromItsHelp() {
+        #expect(!GuardMacPrograms.configuration.shouldDisplay)
+        #expect(!Mawd.helpMessage().contains("guard-mac-programs"))
     }
 }
 

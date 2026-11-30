@@ -26,6 +26,18 @@ extension Maw {
                 "\(CLIOption.format.displayName) can only be used with "
                     + "\(CLIOption.export.displayName).")
         }
+        if managing.setInterop != nil,
+            !(request.map {
+                switch $0 {
+                case .manage, .importDistro: true
+                default: false
+                }
+            } ?? false)
+        {
+            throw ValidationError(
+                "\(CLIOption.setInterop.displayName) can only be used with "
+                    + "\(CLIOption.manage.displayName) or \(CLIOption.import.displayName).")
+        }
         if managing.yes,
             !(request.map { if case .unregister = $0 { true } else { false } } ?? false)
         {
@@ -76,6 +88,14 @@ extension Maw {
         case .terminate(let name):
             try expectNoOperands(after: CLIOption.terminate.displayName)
             return .terminate(name)
+        case .manage(let name):
+            try expectNoOperands(after: CLIOption.manage.displayName)
+            guard let enabled = try interopValue() else {
+                throw ValidationError(
+                    "\(CLIOption.manage.displayName) needs what to change: "
+                        + "maw --manage <distro> --set-interop <true|false>.")
+            }
+            return .setInterop(name, enabled: enabled)
         case .shutdown:
             try expectNoOperands(after: CLIOption.shutdown.displayName)
             return .shutdown
@@ -86,7 +106,7 @@ extension Maw {
         case .importDistro(let name):
             return .importDistro(
                 name, file: try fileOperand(for: CLIOption.import, purpose: "read"),
-                user: running.user)
+                user: running.user, interop: try interopValue() ?? true)
         case .unregister(let name):
             try expectNoOperands(after: CLIOption.unregister.displayName)
             return .unregister(name, yes: managing.yes)
@@ -99,6 +119,19 @@ extension Maw {
         }
     }
 
+    /// `--set-interop`'s value: `true` or `false`, as `wsl --manage` takes them, or `nil` when
+    /// it is not given.
+    private func interopValue() throws -> Bool? {
+        guard let value = managing.setInterop else { return nil }
+        switch value {
+        case "true": return true
+        case "false": return false
+        default:
+            throw ValidationError(
+                "\(CLIOption.setInterop.displayName) takes true or false, not '\(value)'.")
+        }
+    }
+
     /// Every action the user asked for, in a fixed order. More than one is an error.
     private var requests: [Request] {
         var requests: [Request] = []
@@ -106,6 +139,7 @@ extension Maw {
         if managing.list { requests.append(.list) }
         if let name = managing.setDefault { requests.append(.setDefault(name)) }
         if let name = managing.terminate { requests.append(.terminate(name)) }
+        if let name = managing.manage { requests.append(.manage(name)) }
         if managing.shutdown { requests.append(.shutdown) }
         if let name = managing.export { requests.append(.export(name)) }
         if let name = managing.import { requests.append(.importDistro(name)) }
@@ -209,6 +243,7 @@ private enum Request {
     case list
     case setDefault(DistroName)
     case terminate(DistroName)
+    case manage(DistroName)
     case shutdown
     case export(DistroName)
     case importDistro(DistroName)
@@ -224,6 +259,7 @@ private enum Request {
         case .list: CLIOption.list.displayName
         case .setDefault: CLIOption.setDefault.displayName
         case .terminate: CLIOption.terminate.displayName
+        case .manage: CLIOption.manage.displayName
         case .shutdown: CLIOption.shutdown.displayName
         case .export: CLIOption.export.displayName
         case .importDistro: CLIOption.import.displayName
