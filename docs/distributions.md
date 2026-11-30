@@ -277,7 +277,9 @@ sees:
 The only file on the distribution's disk is the link `/usr/local/bin/mac`; everything else is
 under `/run`. The link dangles while the distribution does not run, and an export contains it.
 `maw --manage <name> --set-interop false` switches Mac programs off for a distribution, and
-`maw --import … --set-interop false` imports one with them off.
+`maw --import … --set-interop false` imports one with them off. Neither is a boundary against
+the distribution's root or default user, who can switch them on again by writing `distro.json`
+through `/mnt/mac` ([docs/security.md](security.md), "Mac programs from Linux").
 
 ## Sessions
 

@@ -366,7 +366,10 @@ belong to pull request B and are recorded in decision record 0026.
     afterwards would come after the archive's programs had run with interop on. `maw --import
     <name> <archive> --set-interop false` therefore has the daemon write `interop: false` into
     `distro.json` at the registration, and the import's first start already runs without
-    interop. Without the option, interop is on (decision 1).
+    interop. Without the option, interop is on (decision 1). The option records the owner's
+    choice; it does not protect the Mac from the archive, whose programs, as root or as the
+    default user, can turn interop on again by writing `distro.json` through `/mnt/mac`
+    (security model, item 1).
 
 14. **Logging.** At the end of each Mac program, `mawd.log` records one line, such as
     `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`: the last component of
@@ -522,8 +525,10 @@ added to the cold start.
 ## Consequences
 
 - A distribution's processes can run Mac programs as the owner from its first boot, an
-  imported archive's included, unless it is imported with `--set-interop false`
-  ([docs/security.md](../security.md)).
+  imported archive's included. `--set-interop false` on the import turns Mac programs off,
+  but the archive's programs, as root or as the default user, can turn them on again by writing
+  `distro.json` through `/mnt/mac`; importing an archive remains running its programs on the
+  Mac as the owner ([docs/security.md](../security.md)).
 - `mac`, the entries, and the agent's socket exist only while the machine runs; the link
   `/usr/local/bin/mac` stays on the disk and dangles while the distribution does not run, as
   `mawpath` does.
