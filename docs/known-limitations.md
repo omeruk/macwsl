@@ -603,6 +603,13 @@ from `main`.
 
 ## No phase yet
 
+- **macOS answers `SEEK_DATA` and `SEEK_HOLE` wrongly on APFS-compressed files.**
+  - **Seen:** Below the end of a compressed file, macOS answers both with `ENXIO`, on the Mac
+    and through the share. maw's kernel works around it in the guest; programs on the Mac that
+    ask where a file's data is are not maw's to change.
+  - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md).
+  - **Phase:** None. A report to Apple through Feedback Assistant is drafted; whether to file it
+    is the owner's decision. The patch can be removed when macOS answers correctly.
 - **`mac` shares typed input with other readers of the terminal.**
   - **Seen:** In pipe mode with the terminal as standard input, as in `mac git log | less`,
     the client relays what is typed to the Mac program, so keystrokes are divided between it
