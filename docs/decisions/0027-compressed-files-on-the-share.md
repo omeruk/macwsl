@@ -73,11 +73,16 @@ file systems; `cp` then reads and writes. Into the share it copied the compresse
    (`writeback_cache`) is the guest's size used. At or past the end, the answer stays `ENXIO`.
    Below the end, a `SEEK_DATA` is answered with the offset and a `SEEK_HOLE` with the size: the
    rest of the file is data, as the kernel already treats every file of a server without
-   `FUSE_LSEEK`. If the `SEEK_HOLE` request or the size fetch fails, `lseek` returns that error,
-   as it does when its first request fails: the server's `ENXIO` may be the wrong answer of a
-   compressed file, and passing it on would let `cp` write zeros again. `fuse_lseek` and the
-   new code send `FUSE_LSEEK` through one function, so that a change to the request in a later
-   kernel stops the patch from applying instead of leaving a second copy behind.
+   `FUSE_LSEEK`. If the `SEEK_HOLE` request fails with an error other than `ENXIO`, or the size
+   fetch fails, `lseek` returns that error, as it returns an error of its first request other
+   than `ENOSYS`: the server's `ENXIO` may be the wrong answer of a compressed file, and passing
+   it on would let `cp` write zeros again. This applies to `ENOSYS` from the `SEEK_HOLE` request
+   too, which only a server that implements `FUSE_LSEEK` for one `whence` and not the other
+   would give; such a server's correct `ENXIO` to `SEEK_DATA` would then reach the program as
+   `ENOSYS` ([docs/known-limitations.md](../known-limitations.md), "No phase yet").
+   `fuse_lseek` and the new code send `FUSE_LSEEK` through one function, so that a change to the
+   request in a later kernel stops the patch from applying instead of leaving a second copy
+   behind.
 
    The kernel's answers below the end, in the measured cases. `MacShareIntegrationTests`
    checks each of them against the kernel that runs, on every integration run; pull request
@@ -92,11 +97,12 @@ file systems; `cp` then reads and writes. Into the share it copied the compresse
 
    A correct server's answers are never changed while its requests succeed. The new code runs
    only after an `ENXIO`, and for a correct server it returns `ENXIO` again; if one of the
-   further requests fails, `lseek` returns that error, as it would if the first request had
-   failed. That costs, for `SEEK_DATA`, one `SEEK_HOLE` request and, unless that request answers
-   the offset or less or fails, one request for the file's attributes; for `SEEK_HOLE`, one
-   request for the file's attributes. Other answers do not reach it. The patch applies to every
-   FUSE file system, because that holds for each of them.
+   further requests fails as described above, `lseek` returns that error, also where the
+   server's `ENXIO` was right, for example at the end of a file whose size cannot be fetched.
+   That costs, for `SEEK_DATA`, one `SEEK_HOLE` request and, unless that request answers the
+   offset or less or fails with an error other than `ENXIO`, one request for the file's
+   attributes; for `SEEK_HOLE`, one request for the file's attributes. Other answers do not
+   reach it. The patch applies to every FUSE file system, because that holds for each of them.
 
    When the file changes on the Mac between these requests, the answer is right for the file as
    it was at one of them, as any answer about a file that another system is changing can only

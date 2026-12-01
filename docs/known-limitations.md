@@ -610,6 +610,19 @@ from `main`.
   - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md).
   - **Phase:** None. A report to Apple through Feedback Assistant is drafted; whether to file it
     is the owner's decision. The patch can be removed when macOS answers correctly.
+- **A FUSE server that answers `SEEK_HOLE` with `ENOSYS` after `SEEK_DATA` with `ENXIO`.**
+  - **Seen:** Found by reading the code in the review of pull request #42; not reproduced. When
+    a server answers `SEEK_DATA` with `ENXIO` and then the kernel's `SEEK_HOLE` request at the
+    same offset with an error other than `ENXIO`, such as `ENOSYS` or `EINVAL`, maw's kernel
+    patch returns that error, where the server's `ENXIO` may have been right. No server is
+    known to do this: Apple's virtiofs server answers `SEEK_HOLE`, and a server without
+    `FUSE_LSEEK` answers the first request with `ENOSYS`, so the patch's code never runs for
+    it. The patch's description says that `lseek` returns such errors "as it does when
+    fuse_lseek's own request fails", which is not exact for `ENOSYS`.
+  - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md),
+    decision 1; `Guest/kernel/patches/0002-fuse-lseek-unknown-holes.patch`.
+  - **Phase:** None. A kernel patch that treats `ENOSYS` from that request as the server's
+    `ENXIO` waits for a server that gives it.
 - **`mac` shares typed input with other readers of the terminal.**
   - **Seen:** In pipe mode with the terminal as standard input, as in `mac git log | less`,
     the client relays what is typed to the Mac program, so keystrokes are divided between it
