@@ -163,6 +163,10 @@ its machine starts again.
 - **A failed mount** never stops the boot: sessions work, the console log has a line
   `maw-initramfs: /mnt/mac is not mounted: <reason>`, and the distributions screen shows no
   `mounts` row.
+- **Compressed files and holes.** macOS cannot say where the data of a file that APFS stores
+  compressed is, so maw's kernel treats such a file as data from start to end, and `cp`,
+  `install`, `mv`, and `tar -S` copy its bytes. Files with real holes keep them in such copies
+  ([decision record 0027](decisions/0027-compressed-files-on-the-share.md)).
 - **Mount options.** `virtiofs maw-mac` with `nosuid`, `nodev`, and `uid=` and `gid=` of the
   default user, as `/proc/self/mountinfo` shows them. A default user whose uid or gid is
   4294967295, which the kernel refuses as an owner, gives root's ownership, as one that cannot be
