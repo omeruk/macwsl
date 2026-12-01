@@ -56,7 +56,7 @@ file systems; `cp` then reads and writes. Into the share it copied the compresse
 
 | Option | Real holes | Speed | Maintenance |
 |--------|-----------|-------|-------------|
-| A kernel patch to FUSE's `lseek`: below the end, treat `ENXIO` as "cannot tell" unless `SEEK_HOLE` at the same offset answers the offset | kept | unchanged, except up to two more requests after an `ENXIO` | two new functions of about 60 lines, and `fuse_lseek` changed to use one of them |
+| A kernel patch to FUSE's `lseek`: below the end, treat `ENXIO` as "cannot tell" unless `SEEK_HOLE` at the same offset answers the offset | kept | unchanged, except up to two more requests after an `ENXIO` | about 60 lines: `fuse_lseek`'s request moved into a new `fuse_lseek_ask`, a new `fuse_lseek_enxio`, and `fuse_lseek` calling both |
 | A kernel patch that turns off `FUSE_LSEEK` for virtiofs, so that every file is data | lost: a copy of a sparse file is as large as its size | holes are read as zeros through the share | about 10 lines |
 | A mount option | Linux 6.18's virtiofs accepts only `dax`, so an option means the patch above, chosen per mount | as above | as above, and a setting |
 | A change in the agent | the agent does not see other programs' `lseek`; it could only put a FUSE file system of its own in front of the share, or preload a library, which does not reach static programs | every read through user space | large |
@@ -66,16 +66,21 @@ file systems; `cp` then reads and writes. Into the share it copied the compresse
 
 1. **maw's kernel carries a second patch**, `Guest/kernel/patches/0002-fuse-lseek-unknown-holes.patch`,
    in `fs/fuse/file.c`. When the server answers `SEEK_DATA` with `ENXIO`, the kernel asks for
-   `SEEK_HOLE` at the same offset, and an answer of the offset itself keeps `ENXIO`. Otherwise,
-   and when the server answers `SEEK_HOLE` with `ENXIO`, the kernel marks the file's size stale
-   and fetches it from the server, so that a size cached in the guest cannot decide. At or past
-   the end, the answer stays `ENXIO`. Below it, a `SEEK_DATA` is answered with the offset and a
+   `SEEK_HOLE` at the same offset, and an answer at or below the offset keeps `ENXIO`.
+   Otherwise, and when the server answers `SEEK_HOLE` with `ENXIO`, the kernel marks the file's
+   size stale and fetches it from the server, so that a size cached in the guest cannot decide;
+   only where the guest's own cached writes make its size the one that counts
+   (`writeback_cache`) is the guest's size used. At or past the end, the answer stays `ENXIO`.
+   If the `SEEK_HOLE` request fails with another error, or the size cannot be fetched, the
+   server's `ENXIO` stands, as without the patch. Below it, a `SEEK_DATA` is answered with the offset and a
    `SEEK_HOLE` with the size: the rest of the file is data, as the kernel already treats every
    file of a server without `FUSE_LSEEK`. `fuse_lseek` and the new code send `FUSE_LSEEK`
    through one function, so that a change to the request in a later kernel stops the patch from
    applying instead of leaving a second copy behind.
 
-   The kernel's answers below the end, in the measured cases:
+   The kernel's answers below the end, in the measured cases. `MacShareIntegrationTests`
+   checks each of them against the kernel that runs, on every integration run; pull request
+   #42 lists the runs with each revision of the patch.
 
    | File | `SEEK_DATA` | `SEEK_HOLE` |
    |------|-------------|-------------|
@@ -86,7 +91,7 @@ file systems; `cp` then reads and writes. Into the share it copied the compresse
 
    A correct server's answers are never changed. The new code runs only after an `ENXIO`, and
    for a correct server it returns `ENXIO` again. That costs, for `SEEK_DATA`, one `SEEK_HOLE`
-   request and, unless it answers the offset, one request for the file's attributes; for
+   request and, unless it answers the offset or less, one request for the file's attributes; for
    `SEEK_HOLE`, one request for the file's attributes. Other answers do not reach it. The patch
    applies to every FUSE file system, because that holds for each of them.
 
