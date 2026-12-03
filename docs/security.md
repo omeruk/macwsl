@@ -734,11 +734,11 @@ Since phase 09, a process in a running distribution can start a program on the M
   client sends only signals and window sizes: a frame that cannot be decoded, any other
   message, or more than 64 KiB buffered ends the client's connection, and with it the Mac
   program. Before each read the agent keeps only the client's unread bytes, in storage of their
-  own size, so that a client that stays connected holds at most 68 KiB of the agent's memory
-  while the agent waits for its bytes (the limit and a read buffer of 4 KiB). Before its
-  request, a client can make the agent hold a frame of up to 1 MiB and one read of 64 KiB, in
-  storage of up to twice that size, for 2 seconds. Guest root can remove the socket or put its
-  own in its place.
+  own size, and keeps no copy of the request, so that a client that stays connected holds at
+  most 68 KiB of the agent's buffers while the agent waits for its bytes (the limit and a read
+  buffer of 4 KiB). Before its request, a client can make the agent hold a frame of up to
+  1 MiB and one read of 64 KiB, in storage of up to twice that size, for 2 seconds. Guest root
+  can remove the socket or put its own in its place.
 - **Port 19802.** The agent dials each stream's connection to the machine's vsock port 19802
   (`AgentProtocol.interopStreamPort`), which a third `DialBackGate` admits with the checks of
   port 19800 (see "The dial-back listener") and budgets of its own. The agent sends the nonce,

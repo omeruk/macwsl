@@ -413,11 +413,12 @@ client        agent                                        host
    `macExited`, the agent sends `macEnd`, and the host ends the program. A client that sends,
    after its request, a frame that cannot be decoded, any other message, or more than 64 KiB
    that do not complete a frame (`InteropServer.maximumBufferedAfterRequest`) is ended in the
-   same way: the agent sends `macEnd` and closes its connection. A client that receives a frame
-   that cannot be decoded, or a message that the agent does not send, reports that the agent
-   broke the protocol and ends with status 255. When the channel ends,
-   the agent refuses the requests that have not started with `unreachable` and closes the
-   other clients' connections, and the host ends every program of the machine.
+   same way: the agent sends `macEnd`, unless the program has already ended, and closes its
+   connection. A client that receives a frame that cannot be decoded, or a message that the
+   agent does not send, reports that the agent broke the protocol and ends with status 255.
+   When the channel ends, the agent refuses the requests that have not started with
+   `unreachable` and closes the other clients' connections, and the host ends every program of
+   the machine.
 5. **Any other message** on the channel, in either direction, is a protocol violation, and
    closes it.
 
