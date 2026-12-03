@@ -10,19 +10,6 @@ request #19 lists under "Review results". Commits from the branch of pull reques
 cited, because that pull request was squash-merged and its branch commits are not reachable
 from `main`.
 
-## A fix/ branch before phase 09 B
-
-- **`DNSRelayTests.refusesQueriesBeyondTheRate` depends on time.**
-  - **Seen:** The test sends three queries, one after another, to a relay with a rate of one
-    query per second and a burst of two, and expects the third to be refused. When the three
-    take more than a second, as beside a heavy group of tests on a loaded runner, the bucket
-    has refilled by the third, and the test fails.
-  - **Evidence:** CI run 46182531556 of pull request #41, both attempts: the three queries took
-    3.7 to 3.9 seconds beside the host's and the interop server's tests, which `f3e91fa` then
-    moved into the load group; `Tests/MawDaemonKitTests/DNSRelayTests.swift`,
-    `refusesQueriesBeyondTheRate`.
-  - **Phase:** a fix/ branch from `main` before phase 09 B. It is not A's to fix.
-
 ## Phase 08: Networking
 
 - **`localhost` forwarding was not checked with a VPN connected.**
