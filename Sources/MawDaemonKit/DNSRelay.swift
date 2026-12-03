@@ -27,6 +27,9 @@
             public var reportInterval: Duration
             /// The clock for the rate and the count line; tests move it forward.
             public var now: @Sendable () -> ContinuousClock.Instant
+            /// Waits out `answerTimeout` for one query, and ends early when its task is cancelled;
+            /// tests end the wait themselves.
+            public var answerDeadline: @Sendable (Duration) async -> Void
 
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
@@ -34,7 +37,10 @@
                 maximumInFlight: Int = AgentProtocol.maximumDNSQueriesInFlight,
                 rate: Int = 500, burst: Int = 1_000, answerTimeout: Duration = .seconds(4),
                 reportInterval: Duration = .seconds(60),
-                now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+                answerDeadline: @escaping @Sendable (Duration) async -> Void = {
+                    try? await Task.sleep(for: $0)
+                }
             ) {
                 self.openChannel = openChannel
                 self.resolver = resolver
@@ -45,6 +51,7 @@
                 self.answerTimeout = answerTimeout
                 self.reportInterval = reportInterval
                 self.now = now
+                self.answerDeadline = answerDeadline
             }
         }
 
@@ -257,9 +264,10 @@
             tokens -= 1
             inFlight += 1
             let answerer = self.answerer
-            let timeout = environment.answerTimeout
+            let (timeout, deadline) = (environment.answerTimeout, environment.answerDeadline)
             Task { [weak self] in
-                let response = await Self.respond(to: query, with: answerer, within: timeout)
+                let response = await Self.respond(
+                    to: query, with: answerer, within: timeout, waiting: deadline)
                 await self?.answered(response, tag: tag, on: link)
             }
         }
@@ -286,12 +294,13 @@
         /// The response to `query`, or SERVFAIL when the answer does not come within `timeout`
         /// or does not fit in a DNS message.
         static func respond(
-            to query: DNSQuery, with answerer: DNSAnswerer, within timeout: Duration
+            to query: DNSQuery, with answerer: DNSAnswerer, within timeout: Duration,
+            waiting deadline: @escaping @Sendable (Duration) async -> Void
         ) async -> [UInt8] {
             let answer = await withTaskGroup(of: (DNSResponseCode, [DNSRecord])?.self) { group in
                 group.addTask { await answerer.answer(query) }
                 group.addTask {
-                    try? await Task.sleep(for: timeout)
+                    await deadline(timeout)
                     return nil
                 }
                 let first = await group.next() ?? nil

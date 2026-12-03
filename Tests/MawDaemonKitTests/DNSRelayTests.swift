@@ -174,13 +174,39 @@ import os
         await relay.stop()
     }
 
+    /// The answer deadline, which passes only when the test says so.
+    final class Deadline: Sendable {
+        private let waited = OSAllocatedUnfairLock(initialState: [Duration]())
+        private let passes: AsyncStream<Void>
+        private let continuation: AsyncStream<Void>.Continuation
+
+        init() {
+            (passes, continuation) = AsyncStream.makeStream(of: Void.self)
+        }
+
+        /// The timeouts waited for so far.
+        var timeouts: [Duration] { waited.withLock { $0 } }
+
+        /// Waits until `pass()`, or until the task is cancelled. One query at a time.
+        func wait(_ timeout: Duration) async {
+            waited.withLock { $0.append(timeout) }
+            for await _ in passes { return }
+        }
+
+        func pass() {
+            continuation.finish()
+        }
+    }
+
     @Test func refusesQueriesBeyondTheLimitInFlightAndAnswersSERVFAILAfterTheDeadline()
         async throws
     {
         let agent = FakeAgent()
+        let deadline = Deadline()
         let relay = try Self.relay(agent, resolver: FakeResolver(hangs: true)) {
             $0.maximumInFlight = 1
             $0.answerTimeout = .milliseconds(300)
+            $0.answerDeadline = { await deadline.wait($0) }
         }
         await relay.start()
         #expect(await agent.waitForChannel())
@@ -190,6 +216,8 @@ import os
         let first = try #require(agent.answer())
         #expect(first.tag == 2)
         #expect(DNSResponse.code(of: first.response) == .refused)
+        #expect(await Self.eventually { deadline.timeouts == [.milliseconds(300)] })
+        deadline.pass()
         let second = try #require(agent.answer())
         #expect(second.tag == 1)
         #expect(DNSResponse.code(of: second.response) == .serverFailure)
