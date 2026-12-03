@@ -730,8 +730,13 @@ Since phase 09, a process in a running distribution can start a program on the M
   keeps working. Phase 10 registers Rosetta's entry in the same way, under its own name.
 - **The agent's socket.** `/run/maw/interop.sock`, mode 0666, owned by root, so that every guest
   user gets a precise refusal. The agent admits at most 64 clients at once and gives each
-  2 seconds for its request, so that no process can hold its places. Guest root can remove the
-  socket or put its own in its place.
+  2 seconds for its request, so that no process can hold its places. After the request, a
+  client sends only signals and window sizes: a frame that cannot be decoded, any other
+  message, or more than 64 KiB buffered ends the client's connection, and with it the Mac
+  program, so that a client holds at most 68 KiB of the agent's buffer (the limit and one read
+  of 4 KiB) for as long as it stays connected, and before its request at most one frame of
+  1 MiB and one read of 64 KiB, for 2 seconds. Guest root can remove the socket or put its own
+  in its place.
 - **Port 19802.** The agent dials each stream's connection to the machine's vsock port 19802
   (`AgentProtocol.interopStreamPort`), which a third `DialBackGate` admits with the checks of
   port 19800 (see "The dial-back listener") and budgets of its own. The agent sends the nonce,
