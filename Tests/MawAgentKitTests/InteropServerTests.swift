@@ -364,6 +364,78 @@ enum InteropServerTests {
             #expect(fixture.server.clientCount == 0)
         }
 
+        /// `MacClient.run` against an agent that sends a frame that cannot be decoded, before
+        /// and after the program's start, and keeps the connection open: the client reports that
+        /// the agent broke the protocol and ends with 255.
+        @Test(arguments: [false, true])
+        func endsTheClientOnAnAgentsFrameThatCannotBeDecoded(afterStart: Bool) throws {
+            let path = FileManager.default.temporaryDirectory.appending(
+                path: "maw-\(UInt32.random(in: 0...UInt32.max)).sock"
+            ).path(percentEncoded: false)
+            let listener = try InteropServer.listen(at: path)
+            defer {
+                listener.close()
+                unlink(path)
+            }
+            var errorPipe: [Int32] = [-1, -1]
+            try #require(maw_pipe(&errorPipe) == 0)
+            final class Outcome: @unchecked Sendable {
+                let lock = ConditionLock()
+                var status: MacClient.Ending?
+            }
+            let outcome = Outcome()
+            // No input, output, or streams: the agent never sends them.
+            let streams = MacClient.Streams(input: -1, output: -1, error: errorPipe[1])
+            let start = MacStart(
+                program: .named("cat"), arguments: ["cat"], workingDirectory: "/mnt/mac")
+            #expect(
+                startDetachedThread {
+                    let code = MacClient.run(
+                        start, notices: [], socketPath: path, streams: streams,
+                        handlesSignals: false)
+                    outcome.lock.withLock { outcome.status = code }
+                })
+            var ready = pollfd(fd: listener.rawValue, events: Int16(POLLIN), revents: 0)
+            try #require(poll(&ready, 1, 5_000) > 0, "the client did not connect")
+            let agent = OwnedDescriptor(accept(listener.rawValue, nil, nil))
+            try #require(agent.rawValue >= 0)
+            guard case .macStart = try Reader(agent).next().0 else {
+                Issue.record("expected macStart")
+                agent.close()
+                return
+            }
+            var bytes: [UInt8] = []
+            if afterStart { bytes += Frame.control(.macStarted(id: 0)).encoded }
+            try writeAll(bytes + [0x00, 0x00, 0x00, 0x00, 0xEE], to: agent.rawValue)
+            func waitForTheClient() -> MacClient.Ending? {
+                let deadline = ContinuousClock.now + Self.endWait
+                while outcome.lock.withLock({ outcome.status }) == nil,
+                    ContinuousClock.now < deadline
+                {
+                    usleep(10_000)
+                }
+                return outcome.lock.withLock { outcome.status }
+            }
+            let ending = waitForTheClient()
+            #expect(ending == .status(255), "the client went on reading after the frame")
+            var message = [UInt8](repeating: 0, count: 256)
+            var count = 0
+            var readable = pollfd(fd: errorPipe[0], events: Int16(POLLIN), revents: 0)
+            if ending != nil, poll(&readable, 1, 1_000) > 0 {
+                count = max(read(errorPipe[0], &message, message.count), 0)
+            }
+            #expect(
+                String(decoding: message.prefix(count), as: UTF8.self)
+                    == "mac: the agent broke the protocol\n")
+            // A client still running ends at the connection's end; until it has, its descriptors
+            // stay open, so that it never writes to a number that another test has reused.
+            agent.close()
+            if ending != nil || waitForTheClient() != nil {
+                close(errorPipe[0])
+                close(errorPipe[1])
+            }
+        }
+
         /// `MacClient.run` against the agent: its standard input reaches the Mac side, the Mac
         /// side's output reaches its standard output, and it returns the program's status, or
         /// the signal that ended it, by which the binary then ends itself.
