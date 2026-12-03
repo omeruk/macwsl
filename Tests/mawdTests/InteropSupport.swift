@@ -19,12 +19,7 @@ extension MawIntegration {
     static func macProcesses(containing token: String, executable: String = "/bin/sleep")
         -> [pid_t]
     {
-        let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
-        let listed = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        guard listed > 0 else { return [] }
-        return pids.prefix(Int(listed)).filter { pid in
+        processIDs().filter { pid in
             guard pid > 0, pid != getpid() else { return false }
             var name: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
             var size = 0
@@ -37,6 +32,44 @@ extension MawIntegration {
             return path == executable
                 && String(decoding: text.map { $0 == 0 ? 0x20 : $0 }, as: UTF8.self).contains(token)
         }
+    }
+
+    /// The Mac processes of `executable` that have `argument` as one of their arguments, exactly,
+    /// from the kernel's process table (`KERN_PROCARGS2`). It starts no program.
+    static func macProcesses(withArgument argument: String, executable: String = "/bin/sleep")
+        -> [pid_t]
+    {
+        processIDs().filter { pid in
+            guard pid > 0, pid != getpid() else { return false }
+            var name: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+            var size = 0
+            guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 0 else { return false }
+            var buffer = [UInt8](repeating: 0, count: size)
+            guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0,
+                size > MemoryLayout<Int32>.size
+            else { return false }
+            let argc = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+            // argc, then the executable's path, NUL-terminated and padded with NULs, then the
+            // arguments, each NUL-terminated, then the environment. An empty argument would be
+            // skipped here; the tests pass none.
+            let fields = buffer.prefix(size).dropFirst(MemoryLayout<Int32>.size).split(
+                separator: 0)
+            guard let path = fields.first, String(decoding: path, as: UTF8.self) == executable
+            else { return false }
+            return fields.dropFirst().prefix(max(argc, 0)).dropFirst().contains {
+                String(decoding: $0, as: UTF8.self) == argument
+            }
+        }
+    }
+
+    /// Every process ID in the kernel's process table.
+    private static func processIDs() -> [pid_t] {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let listed = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard listed > 0 else { return [] }
+        return Array(pids.prefix(Int(listed)))
     }
 
     /// Waits until a Mac process with `token` exists, or `timeout` has passed.

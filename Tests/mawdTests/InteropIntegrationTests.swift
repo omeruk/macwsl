@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MawProtocol
 import Testing
 
 /// Mac programs from Linux (docs/decisions/0025-mac-commands.md) on the test distribution. The
@@ -426,6 +427,63 @@ struct InteropIntegrationTests {
     }
 
     // MARK: The end of a Mac program
+
+    /// A guest process asks the agent's socket for `/bin/sleep` itself, waits for the program's
+    /// start, then sends a frame header that cannot be decoded and 1,000 bytes: the agent
+    /// closes the connection, the Mac program ends, and the agent serves the next request.
+    @Test func endsTheMacProgramOnAFrameThatCannotBeDecoded() async throws {
+        // An argument that no other process on the Mac has: the program is found by it alone,
+        // and no other process is touched.
+        let argument = "37.25\(MawIntegration.runToken())"
+        let request = Frame.control(
+            .macStart(
+                MacStart(
+                    program: .named("/bin/sleep"), arguments: ["/bin/sleep", argument],
+                    workingDirectory: "/mnt/mac"))
+        ).encoded
+        let client = """
+            import socket, sys
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(30)
+            s.connect("/run/maw/interop.sock")
+            s.sendall(bytes.fromhex(sys.argv[1]))
+            seen = b""
+            while b"macStarted" not in seen:
+                chunk = s.recv(4096)
+                if not chunk:
+                    print("ended before the start")
+                    sys.exit(1)
+                seen += chunk
+            s.sendall(bytes([0, 0, 0, 0, 0xEE]) + b"A" * 1000)
+            s.settimeout(10)
+            try:
+                while s.recv(4096):
+                    pass
+                print("closed")
+            except ConnectionResetError:
+                print("closed")
+            except socket.timeout:
+                print("open")
+            """
+        let session = try maw.start([
+            "-d", maw.distribution, "-e", "python3", "-I", "-c", client,
+            request.map { String(format: "%02x", $0) }.joined(),
+        ])
+        defer { session.signal(SIGTERM) }
+        let started = await maw.eventually(within: .seconds(30)) {
+            !MawIntegration.macProcesses(withArgument: argument).isEmpty
+        }
+        let ended = await maw.eventually(within: .seconds(10)) {
+            MawIntegration.macProcesses(withArgument: argument).isEmpty
+        }
+        for pid in MawIntegration.macProcesses(withArgument: argument) { kill(pid, SIGKILL) }
+        let result = await session.waitForExit(timeout: .seconds(30))
+        #expect(started, "\(text(result))")
+        #expect(ended)
+        #expect(result.status == 0 && lines(result) == ["closed"], "\(text(result))")
+        let next = try await maw.guestShell("mac /usr/bin/true; echo \"status $?\"")
+        #expect(lines(next) == ["status 0"], "\(text(next))")
+    }
 
     /// The guest process killed: its Mac program ends.
     @Test func endsTheMacProgramWhenTheGuestProcessIsKilled() async throws {
