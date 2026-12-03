@@ -369,6 +369,53 @@ enum InteropServerTests {
         /// the agent broke the protocol and ends with 255.
         @Test(arguments: [false, true])
         func endsTheClientOnAnAgentsFrameThatCannotBeDecoded(afterStart: Bool) throws {
+            let (ending, error) = try Self.runAgainstAFakeAgent { agent in
+                var bytes: [UInt8] = []
+                if afterStart { bytes += Frame.control(.macStarted(id: 0)).encoded }
+                try writeAll(bytes + [0x00, 0x00, 0x00, 0x00, 0xEE], to: agent.rawValue)
+            }
+            #expect(ending == .status(255), "the client went on reading after the frame")
+            #expect(error == "mac: the agent broke the protocol\n")
+        }
+
+        /// A descriptor that the agent passes with a refusal, or with a count of streams that
+        /// does not match the request, is closed when the client ends.
+        @Test(arguments: [false, true])
+        func closesThePassedDescriptorsThatItDoesNotUse(refused: Bool) throws {
+            var pair: [Int32] = [-1, -1]
+            try #require(maw_socketpair(&pair) == 0)
+            let kept = OwnedDescriptor(pair[1])
+            defer { kept.close() }
+            let message: ControlMessage =
+                refused
+                ? .macRefused(id: 0, refusal: .notFound, reason: nil) : .macStreams(count: 1)
+            let (ending, _) = try Self.runAgainstAFakeAgent { agent in
+                let bytes = Frame.control(message).encoded
+                let sent = bytes.withUnsafeBytes { buffer in
+                    [pair[0]].withUnsafeBufferPointer { fds in
+                        maw_send_with_descriptors(
+                            agent.rawValue, buffer.baseAddress, buffer.count, fds.baseAddress,
+                            fds.count)
+                    }
+                }
+                close(pair[0])
+                try #require(sent == bytes.count)
+            }
+            #expect(ending == .status(refused ? MacRefusal.notFound.status : 126))
+            // The client's copy was the last one open: its close ends the other side.
+            var request = pollfd(fd: kept.rawValue, events: Int16(POLLIN), revents: 0)
+            try #require(poll(&request, 1, 1_000) > 0, "the client kept the passed descriptor")
+            var byte: UInt8 = 0
+            #expect(read(kept.rawValue, &byte, 1) == 0)
+        }
+
+        /// Runs `MacClient.run` for `cat` in pipe mode against a fake agent that the test plays:
+        /// once the request has arrived, `send` writes what the agent sends, and the connection
+        /// stays open until the client has ended or `endWait` has passed. Returns the client's
+        /// ending, `nil` if it has not ended, and what it wrote to its standard error.
+        static func runAgainstAFakeAgent(_ send: (OwnedDescriptor) throws -> Void) throws -> (
+            MacClient.Ending?, String
+        ) {
             let path = FileManager.default.temporaryDirectory.appending(
                 path: "maw-\(UInt32.random(in: 0...UInt32.max)).sock"
             ).path(percentEncoded: false)
@@ -384,7 +431,7 @@ enum InteropServerTests {
                 var status: MacClient.Ending?
             }
             let outcome = Outcome()
-            // No input, output, or streams: the agent never sends them.
+            // No input or output: the tests start no relay.
             let streams = MacClient.Streams(input: -1, output: -1, error: errorPipe[1])
             let start = MacStart(
                 program: .named("cat"), arguments: ["cat"], workingDirectory: "/mnt/mac")
@@ -395,18 +442,6 @@ enum InteropServerTests {
                         handlesSignals: false)
                     outcome.lock.withLock { outcome.status = code }
                 })
-            var ready = pollfd(fd: listener.rawValue, events: Int16(POLLIN), revents: 0)
-            try #require(poll(&ready, 1, 5_000) > 0, "the client did not connect")
-            let agent = OwnedDescriptor(accept(listener.rawValue, nil, nil))
-            try #require(agent.rawValue >= 0)
-            guard case .macStart = try Reader(agent).next().0 else {
-                Issue.record("expected macStart")
-                agent.close()
-                return
-            }
-            var bytes: [UInt8] = []
-            if afterStart { bytes += Frame.control(.macStarted(id: 0)).encoded }
-            try writeAll(bytes + [0x00, 0x00, 0x00, 0x00, 0xEE], to: agent.rawValue)
             func waitForTheClient() -> MacClient.Ending? {
                 let deadline = ContinuousClock.now + Self.endWait
                 while outcome.lock.withLock({ outcome.status }) == nil,
@@ -416,17 +451,26 @@ enum InteropServerTests {
                 }
                 return outcome.lock.withLock { outcome.status }
             }
-            let ending = waitForTheClient()
-            #expect(ending == .status(255), "the client went on reading after the frame")
+            var ready = pollfd(fd: listener.rawValue, events: Int16(POLLIN), revents: 0)
+            try #require(poll(&ready, 1, 5_000) > 0, "the client did not connect")
+            let agent = OwnedDescriptor(accept(listener.rawValue, nil, nil))
+            try #require(agent.rawValue >= 0)
+            var ending: MacClient.Ending?
             var message = [UInt8](repeating: 0, count: 256)
             var count = 0
-            var readable = pollfd(fd: errorPipe[0], events: Int16(POLLIN), revents: 0)
-            if ending != nil, poll(&readable, 1, 1_000) > 0 {
-                count = max(read(errorPipe[0], &message, message.count), 0)
+            do {
+                guard case .macStart = try Reader(agent).next().0 else {
+                    throw ConnectionError.unexpectedMessage("expected macStart")
+                }
+                try send(agent)
+                ending = waitForTheClient()
+                var readable = pollfd(fd: errorPipe[0], events: Int16(POLLIN), revents: 0)
+                if ending != nil, poll(&readable, 1, 1_000) > 0 {
+                    count = max(read(errorPipe[0], &message, message.count), 0)
+                }
+            } catch {
+                Issue.record(error)
             }
-            #expect(
-                String(decoding: message.prefix(count), as: UTF8.self)
-                    == "mac: the agent broke the protocol\n")
             // A client still running ends at the connection's end; until it has, its descriptors
             // stay open, so that it never writes to a number that another test has reused.
             agent.close()
@@ -434,6 +478,7 @@ enum InteropServerTests {
                 close(errorPipe[0])
                 close(errorPipe[1])
             }
+            return (ending, String(decoding: message.prefix(count), as: UTF8.self))
         }
 
         /// `MacClient.run` against the agent: its standard input reaches the Mac side, the Mac

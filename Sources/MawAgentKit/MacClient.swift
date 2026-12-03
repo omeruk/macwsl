@@ -427,12 +427,14 @@ extension MacClient {
                     }
                     switch try? frame.controlMessage() {
                     case .macRefused(_, let refusal, let reason):
+                        for descriptor in passed { close(descriptor) }
                         MacClient.report(refusal, reason: reason, program: name, to: streams.error)
                         return .status(refusal.status)
                     case .macStreams(let streamCount):
                         guard passed.count >= Int(streamCount),
                             Int(streamCount) == start.streams.count
                         else {
+                            for descriptor in passed { close(descriptor) }
                             MacClient.report(.unreachable, program: name, to: streams.error)
                             return .status(126)
                         }
