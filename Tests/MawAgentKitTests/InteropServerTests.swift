@@ -20,6 +20,14 @@ enum InteropServerTests {
     @Suite(.serialized, .timeLimit(.minutes(2))) struct Load {
         static let patience = Duration.seconds(20)
 
+        /// Ignores SIGPIPE in the test process, as the agent does (`Sources/maw-agent/main.swift`),
+        /// before each test: the server's threads outlive a test, and a write to a connection
+        /// that the test has closed, such as `macEnd` on the channel after a refusal, fails with
+        /// `EPIPE` instead of ending the process.
+        init() {
+            signal(SIGPIPE, SIG_IGN)
+        }
+
         final class Host: @unchecked Sendable {
             let lock = ConditionLock()
             var dialed: [OwnedDescriptor] = []
@@ -330,13 +338,6 @@ enum InteropServerTests {
             let fixture = try Self.fixture()
             let channel = try #require(fixture.channel)
             let client = try Self.connect(fixture.path)
-            #if canImport(Darwin)
-                // The agent may close the connection before it has read every byte.
-                var on: Int32 = 1
-                _ = setsockopt(
-                    client.rawValue, SOL_SOCKET, SO_NOSIGPIPE, &on,
-                    socklen_t(MemoryLayout<Int32>.size))
-            #endif
             try Self.send(.macStart(Self.request), to: client)
             guard
                 case .macStart(let start) = try channel.receiveControl(
@@ -345,6 +346,7 @@ enum InteropServerTests {
                 Issue.record("expected macStart")
                 return
             }
+            // The agent may close the connection before it has read every byte.
             try? writeAll(bytes, to: client.rawValue)
             #expect(
                 try channel.receiveControl(until: .now + Self.endWait, expecting: "macEnd")
