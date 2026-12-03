@@ -174,7 +174,8 @@ import os
         await relay.stop()
     }
 
-    /// The answer deadline, which passes only when the test says so.
+    /// The answer deadline, which passes only when the test says so. It serves one query's
+    /// wait: the waits share one stream, which a cancelled wait or `pass()` ends for all.
     final class Deadline: Sendable {
         private let waited = OSAllocatedUnfairLock(initialState: [Duration]())
         private let passes: AsyncStream<Void>
@@ -187,7 +188,7 @@ import os
         /// The timeouts waited for so far.
         var timeouts: [Duration] { waited.withLock { $0 } }
 
-        /// Waits until `pass()`, or until the task is cancelled. One query at a time.
+        /// Waits until `pass()`, or until the task is cancelled.
         func wait(_ timeout: Duration) async {
             waited.withLock { $0.append(timeout) }
             for await _ in passes { return }
@@ -208,6 +209,9 @@ import os
             $0.answerTimeout = .milliseconds(300)
             $0.answerDeadline = { await deadline.wait($0) }
         }
+        // Ends the wait even when an expectation below fails, so that no answer task outlives
+        // the test.
+        defer { deadline.pass() }
         await relay.start()
         #expect(await agent.waitForChannel())
         agent.query(Self.query("slow.example"), tag: 1)

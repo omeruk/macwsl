@@ -34,7 +34,7 @@ import Testing
     /// without waiting for more input from the agent.
     @Test func handsOnAFrameThatCameWithTheVersion() async throws {
         var fds: [Int32] = [-1, -1]
-        #expect(maw_socketpair(&fds) == 0)
+        try #require(maw_socketpair(&fds) == 0)
         let agent = try FrameConnection(OwnedDescriptor(fds[1]))
         let host = try FrameConnection(OwnedDescriptor(fds[0]))
         let query = Frame.dns(.dnsQuery, tag: 7, message: [1, 2, 3])
