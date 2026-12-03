@@ -268,14 +268,25 @@ public final class InteropServer: @unchecked Sendable {
         }
     }
 
-    /// Passes the client's signals and window sizes on until the client ends.
+    /// What a client may have buffered after its request. It sends only signals and window
+    /// sizes then, each well under 1 KiB.
+    static let maximumBufferedAfterRequest = 64 << 10
+
+    /// Passes the client's signals and window sizes on until the client ends. A frame that
+    /// cannot be decoded, or more than `maximumBufferedAfterRequest` bytes buffered, ends the
+    /// client as its own end does.
     private func relayClientMessages(from client: Client, id: UInt32, decoder: FrameDecoder) {
         var decoder = decoder
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
-            while let frame = try? decoder.nextFrame() {
-                guard forward(frame, id: id) else { return }
+            do {
+                while let frame = try decoder.nextFrame() {
+                    guard forward(frame, id: id) else { return }
+                }
+            } catch {
+                return
             }
+            guard decoder.bufferedByteCount <= Self.maximumBufferedAfterRequest else { return }
             let count = read(client.connection.rawValue, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             guard count > 0 else { return }

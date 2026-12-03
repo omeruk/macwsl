@@ -298,6 +298,72 @@ enum InteropServerTests {
                     == .macEnd(id: start.id))
         }
 
+        /// How long the agent may take to end a client that broke the protocol.
+        static let endWait = Duration.seconds(5)
+
+        /// After its request, a client sends a frame header that cannot be decoded, then a valid
+        /// signal and 1,000 bytes, well within what a client may have buffered: the agent ends it
+        /// as a client that closes, and passes nothing after the header on.
+        @Test(
+            arguments: [
+                [0xFF, 0xFF, 0xFF, 0xFF, 0x02],  // above the payload limit
+                [0x00, 0x00, 0x00, 0x00, 0xEE],  // a type that does not exist
+                [0x00, 0x00, 0x00, 0x01, 0x08],  // a stream's end with a payload
+            ] as [[UInt8]])
+        func endsAClientWhoseFrameCannotBeDecoded(header: [UInt8]) throws {
+            try Self.expectTheAgentEndsTheClient(
+                after: header + Frame.control(.macSignal(id: 0, signal: .int)).encoded
+                    + [UInt8](repeating: 0x41, count: 1000))
+        }
+
+        /// After its request, a client sends the header of a valid control frame of 512 KiB and
+        /// 68 KiB of its payload: more than a client may have buffered, since it sends only
+        /// signals and window sizes, so the agent ends it before the frame is complete.
+        @Test func endsAClientThatBuffersMoreThanItsLimit() throws {
+            try Self.expectTheAgentEndsTheClient(
+                after: [0x00, 0x08, 0x00, 0x00, 0x02] + [UInt8](repeating: 0x20, count: 68 << 10))
+        }
+
+        /// Sends `bytes` after a request that has reached the host, and expects the program's
+        /// end on the channel, the end of the client's connection, and no client left.
+        static func expectTheAgentEndsTheClient(after bytes: [UInt8]) throws {
+            let fixture = try Self.fixture()
+            let channel = try #require(fixture.channel)
+            let client = try Self.connect(fixture.path)
+            #if canImport(Darwin)
+                // The agent may close the connection before it has read every byte.
+                var on: Int32 = 1
+                _ = setsockopt(
+                    client.rawValue, SOL_SOCKET, SO_NOSIGPIPE, &on,
+                    socklen_t(MemoryLayout<Int32>.size))
+            #endif
+            try Self.send(.macStart(Self.request), to: client)
+            guard
+                case .macStart(let start) = try channel.receiveControl(
+                    until: .now + Self.patience, expecting: "macStart")
+            else {
+                Issue.record("expected macStart")
+                return
+            }
+            try? writeAll(bytes, to: client.rawValue)
+            #expect(
+                try channel.receiveControl(until: .now + Self.endWait, expecting: "macEnd")
+                    == .macEnd(id: start.id))
+            var request = pollfd(fd: client.rawValue, events: Int16(POLLIN), revents: 0)
+            try #require(
+                poll(&request, 1, Int32(Self.endWait.components.seconds * 1000)) > 0,
+                "the agent kept the client's connection open")
+            var byte: UInt8 = 0
+            let count = read(client.rawValue, &byte, 1)
+            // A Unix socket closed with bytes unread may reset its peer instead.
+            #expect(count == 0 || (count < 0 && errno == ECONNRESET))
+            let deadline = ContinuousClock.now + Self.endWait
+            while fixture.server.clientCount > 0, ContinuousClock.now < deadline {
+                usleep(10_000)
+            }
+            #expect(fixture.server.clientCount == 0)
+        }
+
         /// `MacClient.run` against the agent: its standard input reaches the Mac side, the Mac
         /// side's output reaches its standard output, and it returns the program's status, or
         /// the signal that ended it, by which the binary then ends itself.
