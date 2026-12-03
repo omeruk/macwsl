@@ -198,29 +198,44 @@ public final class InteropServer: @unchecked Sendable {
             client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
             return
         }
-        var refusal = MacRefusal.invalidRequest
-        guard case (var start, let decoder)? = readRequest(from: connection, refusal: &refusal)
-        else {
-            client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
-            return
-        }
-        guard let id = register(client) else {
-            client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
-            return
-        }
+        guard case (let id, var decoder)? = request(for: client, caller: caller, user: user)
+        else { return }
         defer { lock.withLock { clients[id] = nil } }
-        start.id = id
-        start.caller = caller
-        start.user = user
-        guard sendOnChannel(.macStart(start)) else {
-            client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
-            return
-        }
-        relayClientMessages(from: client, id: id, decoder: decoder)
+        relayClientMessages(from: client, id: id, decoder: &decoder)
         let finished = client.writeLock.withLock { client.finished }
         if !finished {
             _ = sendOnChannel(.macEnd(id: id))
         }
+    }
+
+    /// Reads the client's request, registers the client, and passes the request on: the
+    /// client's number and the decoder with whatever arrived after the request, or `nil` once
+    /// the client has been refused. The request, up to 1 MiB, ends with this function, so that
+    /// it holds no memory while the program runs.
+    private func request(for client: Client, caller: MacCaller, user: UInt32?)
+        -> (UInt32, FrameDecoder)?
+    {
+        var refusal = MacRefusal.invalidRequest
+        guard
+            case (var start, let decoder)? = readRequest(
+                from: client.connection, refusal: &refusal)
+        else {
+            client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
+            return nil
+        }
+        guard let id = register(client) else {
+            client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
+            return nil
+        }
+        start.id = id
+        start.caller = caller
+        start.user = user
+        guard sendOnChannel(.macStart(start)) else {
+            lock.withLock { clients[id] = nil }
+            client.send(.macRefused(id: 0, refusal: .unreachable, reason: nil))
+            return nil
+        }
+        return (id, decoder)
     }
 
     /// The client's request, within `requestTimeout`, or `nil`, and the decoder with whatever
@@ -275,9 +290,11 @@ public final class InteropServer: @unchecked Sendable {
     /// Passes the client's signals and window sizes on until the client ends. A frame that
     /// cannot be decoded, or more than `maximumBufferedAfterRequest` bytes buffered, ends the
     /// client as its own end does. Before each read, the decoder keeps only its unread bytes,
-    /// so that a request of up to 1 MiB, or bytes already passed on, hold no storage.
-    private func relayClientMessages(from client: Client, id: UInt32, decoder: FrameDecoder) {
-        var decoder = decoder
+    /// so that a request of up to 1 MiB, or bytes already passed on, hold no storage; the
+    /// decoder is the caller's own, not a copy that would share the request's storage.
+    private func relayClientMessages(
+        from client: Client, id: UInt32, decoder: inout FrameDecoder
+    ) {
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
             do {

@@ -332,6 +332,50 @@ enum InteropServerTests {
                 after: [0x00, 0x08, 0x00, 0x00, 0x02] + [UInt8](repeating: 0x20, count: 68 << 10))
         }
 
+        #if canImport(Darwin)
+            /// A request of nearly 1 MiB holds none of the agent's memory once it has gone to
+            /// the host: 16 clients that each sent one and stay connected grow the memory that
+            /// the process has allocated and not freed by less than 8 MiB, where their requests
+            /// alone are 14 MiB.
+            @Test func holdsNoStorageOfARequestOnceItHasGone() throws {
+                let fixture = try Self.fixture()
+                let channel = try #require(fixture.channel)
+                var request = Self.request
+                request.arguments.append(String(repeating: "a", count: 900_000))
+                let bytes = Frame.control(.macStart(request)).encoded
+                func ask() throws -> OwnedDescriptor {
+                    let client = try Self.connect(fixture.path)
+                    try writeAll(bytes, to: client.rawValue)
+                    guard
+                        case .macStart = try channel.receiveControl(
+                            until: .now + Self.patience, expecting: "macStart")
+                    else {
+                        throw ConnectionError.unexpectedMessage("expected macStart")
+                    }
+                    return client
+                }
+                // A first client, so that the storage that the test's own side of the channel
+                // needs for such a request is allocated before the measurement.
+                var clients = [try ask()]
+                usleep(100_000)
+                let before = Self.allocatedBytes()
+                for _ in 0..<16 { clients.append(try ask()) }
+                usleep(100_000)
+                let grown = Self.allocatedBytes() - before
+                #expect(grown < 8 << 20, "the allocated memory grew by \(grown >> 10) KiB")
+                for client in clients { client.close() }
+            }
+
+            /// The bytes that the process's allocator has handed out and not taken back, in
+            /// every zone. Unlike the physical footprint, it leaves out freed memory that the
+            /// allocator keeps for later, which depends on the tests that ran before.
+            static func allocatedBytes() -> Int {
+                var statistics = malloc_statistics_t()
+                malloc_zone_statistics(nil, &statistics)
+                return Int(statistics.size_in_use)
+            }
+        #endif
+
         /// Sends `bytes` after a request that has reached the host, and expects the program's
         /// end on the channel, the end of the client's connection, and no client left.
         static func expectTheAgentEndsTheClient(after bytes: [UInt8]) throws {
