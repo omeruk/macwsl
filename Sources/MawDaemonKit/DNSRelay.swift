@@ -25,13 +25,16 @@
             /// deadline of 5 seconds.
             public var answerTimeout: Duration
             public var reportInterval: Duration
+            /// The clock for the rate and the count line; tests move it forward.
+            public var now: @Sendable () -> ContinuousClock.Instant
 
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
                 resolver: any SystemDNSResolving, reopenDelay: Duration = .seconds(1),
                 maximumInFlight: Int = AgentProtocol.maximumDNSQueriesInFlight,
                 rate: Int = 500, burst: Int = 1_000, answerTimeout: Duration = .seconds(4),
-                reportInterval: Duration = .seconds(60)
+                reportInterval: Duration = .seconds(60),
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
             ) {
                 self.openChannel = openChannel
                 self.resolver = resolver
@@ -41,6 +44,7 @@
                 self.burst = burst
                 self.answerTimeout = answerTimeout
                 self.reportInterval = reportInterval
+                self.now = now
             }
         }
 
@@ -91,9 +95,9 @@
         private var reportTask: Task<Void, Never>?
         private var inFlight = 0
         private var tokens: Double
-        private var lastRefill = ContinuousClock.now
+        private var lastRefill: ContinuousClock.Instant
         private var counts = Counts()
-        private var countingSince = ContinuousClock.now
+        private var countingSince: ContinuousClock.Instant
 
         public init(
             machine: MachineID, environment: Environment, log: DaemonLog,
@@ -105,6 +109,8 @@
             self.console = console
             answerer = DNSAnswerer(resolver: environment.resolver)
             tokens = Double(environment.burst)
+            lastRefill = environment.now()
+            countingSince = lastRefill
         }
 
         /// The queries in flight; for tests.
@@ -133,8 +139,9 @@
         }
 
         private func report(stopping: Bool) {
-            let seconds = (ContinuousClock.now - countingSince).components.seconds
-            countingSince = .now
+            let now = environment.now()
+            let seconds = (now - countingSince).components.seconds
+            countingSince = now
             guard counts.total > 0 else { return }
             let line = counts.line(seconds: max(1, seconds), stopping: stopping)
             counts = Counts()
@@ -268,7 +275,7 @@
         }
 
         private func refill() {
-            let now = ContinuousClock.now
+            let now = environment.now()
             let elapsed = now - lastRefill
             lastRefill = now
             let seconds =
