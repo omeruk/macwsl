@@ -424,35 +424,46 @@ enum InteropServerTests {
             #expect(error == "mac: the agent broke the protocol\n")
         }
 
-        /// A descriptor that the agent passes with a refusal, or with a count of streams that
-        /// does not match the request, is closed when the client ends.
-        @Test(arguments: [false, true])
-        func closesThePassedDescriptorsThatItDoesNotUse(refused: Bool) throws {
-            var pair: [Int32] = [-1, -1]
-            try #require(maw_socketpair(&pair) == 0)
-            let kept = OwnedDescriptor(pair[1])
-            defer { kept.close() }
-            let message: ControlMessage =
-                refused
-                ? .macRefused(id: 0, refusal: .notFound, reason: nil) : .macStreams(count: 1)
+        /// Descriptors that the agent passes with a refusal, with a count of streams that does
+        /// not match the request, or beyond the count of streams, are closed when the client
+        /// ends, and the client starts no relay.
+        @Test(arguments: ["refused", "count", "extra"])
+        func closesThePassedDescriptorsThatItDoesNotUse(_ case: String) throws {
+            let (message, passed): (ControlMessage, Int) =
+                switch `case` {
+                case "refused": (.macRefused(id: 0, refusal: .notFound, reason: nil), 1)
+                case "count": (.macStreams(count: 1), 1)
+                default: (.macStreams(count: 3), 4)
+                }
+            var kept: [OwnedDescriptor] = []
+            var sentEnds: [Int32] = []
+            for _ in 0..<passed {
+                var pair: [Int32] = [-1, -1]
+                try #require(maw_socketpair(&pair) == 0)
+                kept.append(OwnedDescriptor(pair[1]))
+                sentEnds.append(pair[0])
+            }
             let (ending, _) = try Self.runAgainstAFakeAgent { agent in
                 let bytes = Frame.control(message).encoded
                 let sent = bytes.withUnsafeBytes { buffer in
-                    [pair[0]].withUnsafeBufferPointer { fds in
+                    sentEnds.withUnsafeBufferPointer { fds in
                         maw_send_with_descriptors(
                             agent.rawValue, buffer.baseAddress, buffer.count, fds.baseAddress,
                             fds.count)
                     }
                 }
-                close(pair[0])
+                for descriptor in sentEnds { close(descriptor) }
                 try #require(sent == bytes.count)
             }
-            #expect(ending == .status(refused ? MacRefusal.notFound.status : 126))
+            #expect(ending == .status(`case` == "refused" ? MacRefusal.notFound.status : 126))
             // The client's copy was the last one open: its close ends the other side.
-            var request = pollfd(fd: kept.rawValue, events: Int16(POLLIN), revents: 0)
-            try #require(poll(&request, 1, 1_000) > 0, "the client kept the passed descriptor")
-            var byte: UInt8 = 0
-            #expect(read(kept.rawValue, &byte, 1) == 0)
+            for descriptor in kept {
+                var request = pollfd(fd: descriptor.rawValue, events: Int16(POLLIN), revents: 0)
+                try #require(
+                    poll(&request, 1, 1_000) > 0, "the client kept a passed descriptor")
+                var byte: UInt8 = 0
+                #expect(read(descriptor.rawValue, &byte, 1) == 0)
+            }
         }
 
         /// Runs `MacClient.run` for `cat` in pipe mode against a fake agent that the test plays:

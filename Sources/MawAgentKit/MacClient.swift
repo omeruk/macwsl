@@ -431,7 +431,8 @@ extension MacClient {
                         MacClient.report(refusal, reason: reason, program: name, to: streams.error)
                         return .status(refusal.status)
                     case .macStreams(let streamCount):
-                        guard passed.count >= Int(streamCount),
+                        // The agent passes exactly one descriptor per stream, with this frame.
+                        guard passed.count == Int(streamCount),
                             Int(streamCount) == start.streams.count
                         else {
                             for descriptor in passed { close(descriptor) }
