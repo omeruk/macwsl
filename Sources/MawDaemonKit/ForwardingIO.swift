@@ -89,6 +89,11 @@
         }
 
         private func serve() throws(ConnectionError) -> Ending {
+            // The version exchange can read frames that the agent sent right after its version;
+            // hand them on now, since the agent may send nothing more until they are answered.
+            while let frame = try connection.nextFrame() {
+                continuation.yield(frame)
+            }
             while true {
                 let (outgoing, isClosed) = lock.withLock { state in
                     defer { state.outgoing = [] }
