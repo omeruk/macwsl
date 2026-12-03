@@ -10,39 +10,8 @@ request #19 lists under "Review results". Commits from the branch of pull reques
 cited, because that pull request was squash-merged and its branch commits are not reachable
 from `main`.
 
-## A fix/ branch right after phase 09 A is merged
+## A fix/ branch before phase 09 B
 
-- **Copying an APFS-compressed file out of `/mnt/mac` with `cp` writes zeros.**
-  - **Seen:** `cp` of a file that APFS stores compressed on the Mac (`UF_COMPRESSED`), such as a
-    copy of `/usr/bin/true`, produces a file of the right size whose every byte is zero; `cat`
-    and every other plain read of the same file return its bytes. Data is lost without an
-    error, by any Linux program that asks where a file's data is (`SEEK_DATA` and `SEEK_HOLE`),
-    as GNU `cp` does.
-  - **Evidence:** A temporary integration test on 2026-11-29 (not committed), on a test
-    distribution, with files in the run's own directory under `/mnt/mac`, GNU coreutils 9.4,
-    Linux 6.18.57-maw:
-
-    | File on the Mac | `UF_COMPRESSED` | Clone | `cat` | `cp` | `cp --sparse=never` |
-    |---|---|---|---|---|---|
-    | A plain file of 3,146,962 known bytes | no | no | intact | intact | intact |
-    | Its APFS clone (`clonefile(2)`) | no | yes, shared blocks | intact | intact | intact |
-    | `ditto --hfsCompression` of it | no: `ditto` made a clone | yes | intact | intact | intact |
-    | `ditto --hfsCompression` of 740,000 bytes of repeated text | no: a clone again | yes | intact | intact | intact |
-    | A copy of `/usr/bin/true` (`FileManager.copyItem`), 133,184 bytes in 24 blocks | yes | no | intact | all zeros | all zeros |
-
-    For the compressed file, `cp --debug` reported `sparse detection: SEEK_HOLE`, and both
-    copies had the SHA-256 of 133,184 zero bytes (`a5d16ebb…`). For the others it reported
-    `sparse detection: no`. On the Mac, `lseek(fd, 0, SEEK_DATA)` and
-    `lseek(fd, 0, SEEK_HOLE)` on the compressed file both fail with `ENXIO`, and on the others
-    return 0 and the file's size; in the guest, `SEEK_DATA` at 0 on the share fails with
-    `ENXIO` in the same way.
-  - **Cause:** macOS answers `SEEK_DATA` and `SEEK_HOLE` on a compressed file with `ENXIO`,
-    Virtualization.framework's virtiofs device passes that answer to the guest, and `cp` takes
-    it to mean that the whole file is a hole. No file that the tests wrote could be compressed
-    with `ditto`, so only a copy of a system file showed it; a file that macOS or an
-    application compresses is expected to behave the same way.
-  - **Phase:** a fix/ branch right after phase 09 A is merged, before the fix of
-    `DNSRelayTests.refusesQueriesBeyondTheRate` and before phase 09 B. It is not A's to fix.
 - **`DNSRelayTests.refusesQueriesBeyondTheRate` depends on time.**
   - **Seen:** The test sends three queries, one after another, to a relay with a rate of one
     query per second and a burst of two, and expects the third to be refused. When the three
@@ -52,8 +21,7 @@ from `main`.
     3.7 to 3.9 seconds beside the host's and the interop server's tests, which `f3e91fa` then
     moved into the load group; `Tests/MawDaemonKitTests/DNSRelayTests.swift`,
     `refusesQueriesBeyondTheRate`.
-  - **Phase:** a fix/ branch from `main` after phase 09 A is merged, after the fix of the
-    APFS-compressed files above and before phase 09 B. It is not A's to fix.
+  - **Phase:** a fix/ branch from `main` before phase 09 B. It is not A's to fix.
 
 ## Phase 08: Networking
 
@@ -83,6 +51,16 @@ from `main`.
   - **Evidence:** [Decision record 0021](decisions/0021-mac-share.md);
     `prompts/07-file-sharing-and-paths.md`, "The owner's decisions", item 3.
   - **Phase:** 12, a `.mawconfig` setting.
+
+- **A copy within the share loses a hole in the middle of a file.**
+  - **Seen:** `cp` from `/mnt/mac` into `/mnt/mac` of a file with a hole in its middle, 8 MiB
+    and 64 KiB long with 256 blocks of 512 bytes on the Mac, wrote a copy of 16,512 blocks. Its
+    bytes are intact. A hole at the end was kept, and copies to the guest's disk keep both.
+  - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md),
+    "Consequences". `cp --debug` reported `copy offload: yes`, so the copy went through
+    `copy_file_range(2)` within the share; whether Apple's server or the kernel's fallback
+    fills the hole is not established.
+  - **Phase:** 12.
 
 - **No setting for `.fsync` disk synchronization.**
   - **Seen:** Every distribution uses `.full` synchronization. A user who prefers speed cannot
@@ -625,6 +603,26 @@ from `main`.
 
 ## No phase yet
 
+- **macOS answers `SEEK_DATA` and `SEEK_HOLE` wrongly on APFS-compressed files.**
+  - **Seen:** Below the end of a compressed file, macOS answers both with `ENXIO`, on the Mac
+    and through the share. maw's kernel works around it in the guest; programs on the Mac that
+    ask where a file's data is are not maw's to change.
+  - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md).
+  - **Phase:** None. A report to Apple through Feedback Assistant is drafted; whether to file it
+    is the owner's decision. The patch can be removed when macOS answers correctly.
+- **A FUSE server that answers `SEEK_HOLE` with `ENOSYS` after `SEEK_DATA` with `ENXIO`.**
+  - **Seen:** Found by reading the code in the review of pull request #42; not reproduced. When
+    a server answers `SEEK_DATA` with `ENXIO` and then the kernel's `SEEK_HOLE` request at the
+    same offset with an error other than `ENXIO`, such as `ENOSYS` or `EINVAL`, maw's kernel
+    patch returns that error, where the server's `ENXIO` may have been right. No server is
+    known to do this: Apple's virtiofs server answers `SEEK_HOLE`, and a server without
+    `FUSE_LSEEK` answers the first request with `ENOSYS`, so the patch's code never runs for
+    it. The patch's description says that `lseek` returns such errors "as it does when
+    fuse_lseek's own request fails", which is not exact for `ENOSYS`.
+  - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md),
+    decision 1; `Guest/kernel/patches/0002-fuse-lseek-unknown-holes.patch`.
+  - **Phase:** None. A kernel patch that treats `ENOSYS` from that request as the server's
+    `ENXIO` waits for a server that gives it.
 - **`mac` shares typed input with other readers of the terminal.**
   - **Seen:** In pipe mode with the terminal as standard input, as in `mac git log | less`,
     the client relays what is typed to the Mac program, so keystrokes are divided between it

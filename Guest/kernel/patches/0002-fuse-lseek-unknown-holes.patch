@@ -1,0 +1,153 @@
+SPDX-License-Identifier: GPL-2.0
+
+fuse: Treat the rest of a file as data when the server cannot say where its holes are
+
+Made against Linux 6.18.57 (Guest/kernel/VERSION). Guest/kernel/build-kernel.sh applies it
+with `patch -p1 --fuzz=0` and fails the build if it does not apply cleanly.
+
+maw mounts the owner's macOS home directory at /mnt/mac through virtiofs. macOS answers
+lseek(2) SEEK_DATA and SEEK_HOLE on an APFS-compressed file with ENXIO at every offset, and
+Apple's virtiofs server passes the answer on. Programs that ask where a file's data is, such
+as GNU cp, install, and mv, and GNU tar with --sparse, took the whole file for a hole and
+wrote zeros of the right size. docs/decisions/0027-compressed-files-on-the-share.md records
+the measurements.
+
+ENXIO is a correct answer only at or past the end of a file, and for SEEK_DATA in a hole that
+runs to the end; there, SEEK_HOLE at the same offset answers the offset itself. A server that
+knows a file's holes never answers SEEK_HOLE below the end with ENXIO. With this patch, when
+the server answers SEEK_DATA with ENXIO, the kernel asks for SEEK_HOLE at the same offset, and
+an answer at or below the offset keeps ENXIO. Otherwise, and when the server answers SEEK_HOLE
+with ENXIO, the kernel marks the file's size stale and fetches it from the server, except where
+the guest's own cached writes make its size the one that counts (writeback_cache): at or past
+the end, the answer stays ENXIO; below it, the kernel treats the rest of the file as data, as
+it does for a server without FUSE_LSEEK. If the SEEK_HOLE request or the size fetch fails,
+lseek returns that error, as it does when fuse_lseek's own request fails, because an ENXIO from
+a server that may be wrong would let a program take the file's data for a hole. fuse_lseek and
+the new code send FUSE_LSEEK through one function, fuse_lseek_ask, so that a change to the
+request upstream stops this patch from applying instead of leaving a second copy behind.
+
+The kernel's answers, at an offset below the end, in the four cases measured with Apple's
+server (at the end, both answers stay ENXIO in every case):
+
+  - An APFS-compressed file (the server answers ENXIO to both): SEEK_DATA gives the offset,
+    and SEEK_HOLE gives the file's size. Before, both gave ENXIO.
+  - A hole at the end, at an offset inside it (the server answers ENXIO to SEEK_DATA and the
+    offset to SEEK_HOLE): SEEK_DATA gives ENXIO and SEEK_HOLE gives the offset, unchanged.
+  - A hole in the middle, at an offset inside it (the server answers the next data and the
+    offset): unchanged; the new code does not run.
+  - A file that is all hole (the server answers ENXIO to SEEK_DATA and the offset to
+    SEEK_HOLE): SEEK_DATA gives ENXIO and SEEK_HOLE gives the offset, unchanged.
+
+A correct server's answers are never changed while its requests succeed: the new code runs only
+after an ENXIO, and for a correct server it returns ENXIO again. If one of the further requests
+fails, lseek returns that error, as it would if the first request had failed. The new code
+costs, for SEEK_DATA, one SEEK_HOLE request and, unless that request answers the offset or less
+or fails, one request for the file's attributes; for SEEK_HOLE, one request for the file's
+attributes. Answers other than ENXIO are unchanged. When the file changes on the Mac between
+these requests, the answer is right for the file as it was at one of them, as any answer about
+a file that another system is changing can only be.
+
+Tests: MacShareIntegrationTests.copiesACompressedFileIntact and
+MacShareIntegrationTests.keepsTheHolesOfSparseFiles in Tests/mawdTests, through
+scripts/integration-test.sh.
+
+--- a/fs/fuse/file.c
++++ b/fs/fuse/file.c
+@@ -2562,7 +2562,12 @@
+ 	return err ? 0 : outarg.block;
+ }
+ 
+-static loff_t fuse_lseek(struct file *file, loff_t offset, int whence)
++/*
++ * Asks the server for the next data or hole from offset, without moving the file's position.
++ * Returns 0 with the server's answer in *answer, or a negative error.
++ */
++static int fuse_lseek_ask(struct file *file, loff_t offset, int whence,
++			  u64 *answer)
+ {
+ 	struct inode *inode = file->f_mapping->host;
+ 	struct fuse_mount *fm = get_fuse_mount(inode);
+@@ -2576,9 +2581,6 @@
+ 	struct fuse_lseek_out outarg;
+ 	int err;
+ 
+-	if (fm->fc->no_lseek)
+-		goto fallback;
+-
+ 	args.opcode = FUSE_LSEEK;
+ 	args.nodeid = ff->nodeid;
+ 	args.in_numargs = 1;
+@@ -2588,15 +2590,72 @@
+ 	args.out_args[0].size = sizeof(outarg);
+ 	args.out_args[0].value = &outarg;
+ 	err = fuse_simple_request(fm, &args);
++	if (!err)
++		*answer = outarg.offset;
++	return err;
++}
++
++/*
++ * The server answered SEEK_DATA or SEEK_HOLE with ENXIO. That answer is right at or past the
++ * end of the file, and for SEEK_DATA in a hole that runs to the end, where SEEK_HOLE at the
++ * same offset answers the offset itself. Below the end, a server that knows the file's holes
++ * never answers SEEK_HOLE with ENXIO. macOS does, for both, at every offset of an
++ * APFS-compressed file, and Virtualization.framework's virtiofs server passes it on. Then the
++ * server cannot tell, and the rest of the file is data, as for a server without FUSE_LSEEK.
++ * A further request that fails returns its error, as fuse_lseek's own request does, because
++ * an ENXIO from a server that may be wrong would let a caller take data for a hole.
++ */
++static loff_t fuse_lseek_enxio(struct file *file, loff_t offset, int whence)
++{
++	struct inode *inode = file->f_mapping->host;
++	u64 hole;
++	int err;
++
++	if (offset < 0)
++		return -ENXIO;
++	if (whence == SEEK_DATA) {
++		err = fuse_lseek_ask(file, offset, SEEK_HOLE, &hole);
++		if (err && err != -ENXIO)
++			return err;
++		/* A hole at or below the offset: the server's ENXIO stands. */
++		if (!err && hole <= (u64)offset)
++			return -ENXIO;
++	}
++	/*
++	 * The size as the server has it after the answers, rather than as the guest cached it,
++	 * except where the guest's own cached writes make its size the one that counts.
++	 */
++	fuse_invalidate_attr_mask(inode, STATX_SIZE);
++	err = fuse_update_attributes(inode, file, STATX_SIZE);
++	if (err)
++		return err;
++	if (offset >= i_size_read(inode))
++		return -ENXIO;
++	return generic_file_llseek(file, offset, whence);
++}
++
++static loff_t fuse_lseek(struct file *file, loff_t offset, int whence)
++{
++	struct inode *inode = file->f_mapping->host;
++	struct fuse_mount *fm = get_fuse_mount(inode);
++	u64 answer;
++	int err;
++
++	if (fm->fc->no_lseek)
++		goto fallback;
++
++	err = fuse_lseek_ask(file, offset, whence, &answer);
+ 	if (err) {
+ 		if (err == -ENOSYS) {
+ 			fm->fc->no_lseek = 1;
+ 			goto fallback;
+ 		}
++		if (err == -ENXIO)
++			return fuse_lseek_enxio(file, offset, whence);
+ 		return err;
+ 	}
+ 
+-	return vfs_setpos(file, outarg.offset, inode->i_sb->s_maxbytes);
++	return vfs_setpos(file, answer, inode->i_sb->s_maxbytes);
+ 
+ fallback:
+ 	err = fuse_update_attributes(inode, file, STATX_SIZE);

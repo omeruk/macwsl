@@ -165,6 +165,7 @@ Mac's not:
 
    This adds to [decision record 0003](0003-guest-kernel.md), which ships the kernel from
    kernel.org: maw now carries one patch of its own.
+   See [decision record 0027](0027-compressed-files-on-the-share.md), which adds a second.
 
 4. **The daemon learns the mount at the start.** The agent's `info` reply, which the daemon
    asks for once while a machine starts, reports `macShareMounted` from
