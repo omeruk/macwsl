@@ -165,4 +165,23 @@ import Testing
         }
         #expect(decoder.bufferedByteCount == 0)
     }
+
+    /// After a frame of 1 MiB, the decoder keeps that frame's storage until it is released;
+    /// then it holds only the bytes not yet returned, and goes on decoding.
+    @Test func releasesTheStorageOfFramesAlreadyReturned() throws {
+        var decoder = FrameDecoder()
+        let large = Frame(
+            type: .control,
+            payload: [UInt8](repeating: 0x20, count: AgentProtocol.maximumPayloadSize))
+        let small = Frame.control(.macSignal(id: 0, signal: .int))
+        decoder.append(large.encoded + small.encoded.prefix(3))
+        #expect(try decoder.nextFrame() == large)
+        #expect(decoder.storageCapacity > AgentProtocol.maximumPayloadSize)
+        decoder.releaseConsumedStorage()
+        #expect(decoder.bufferedByteCount == 3)
+        #expect(decoder.storageCapacity < 1 << 10)
+        decoder.append(small.encoded.dropFirst(3))
+        #expect(try decoder.nextFrame() == small)
+        #expect(decoder.bufferedByteCount == 0)
+    }
 }

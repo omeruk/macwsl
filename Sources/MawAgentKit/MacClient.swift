@@ -417,15 +417,25 @@ extension MacClient {
                     return .status(126)
                 }
                 decoder.append(buffer[..<received])
-                while let frame = try? decoder.nextFrame() {
+                while true {
+                    let frame: Frame
+                    do {
+                        guard let next = try decoder.nextFrame() else { break }
+                        frame = next
+                    } catch {
+                        return brokeTheProtocol(passed: passed)
+                    }
                     switch try? frame.controlMessage() {
                     case .macRefused(_, let refusal, let reason):
+                        for descriptor in passed { close(descriptor) }
                         MacClient.report(refusal, reason: reason, program: name, to: streams.error)
                         return .status(refusal.status)
                     case .macStreams(let streamCount):
-                        guard passed.count >= Int(streamCount),
+                        // The agent passes exactly one descriptor per stream, with this frame.
+                        guard passed.count == Int(streamCount),
                             Int(streamCount) == start.streams.count
                         else {
+                            for descriptor in passed { close(descriptor) }
                             MacClient.report(.unreachable, program: name, to: streams.error)
                             return .status(126)
                         }
@@ -448,12 +458,18 @@ extension MacClient {
                         case .signal(let signal): return .signal(signal)
                         }
                     default:
-                        try? writeAll(
-                            Array("mac: the agent broke the protocol\n".utf8), to: streams.error)
-                        return .status(255)
+                        return brokeTheProtocol(passed: passed)
                     }
                 }
             }
+        }
+
+        /// The agent sent a frame that cannot be decoded, or a message that it may not send:
+        /// the descriptors that it passed and that no relay took are closed.
+        private func brokeTheProtocol(passed: [Int32]) -> Ending {
+            for descriptor in passed { close(descriptor) }
+            try? writeAll(Array("mac: the agent broke the protocol\n".utf8), to: streams.error)
+            return .status(255)
         }
 
         /// Relays each stream's connection to this process's own descriptor, never made
