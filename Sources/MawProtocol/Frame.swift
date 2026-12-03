@@ -285,6 +285,22 @@ public struct FrameDecoder: Sendable {
         return frame
     }
 
+    /// Moves the bytes not yet returned as frames into storage of their own size, and frees the
+    /// rest. Otherwise the decoder keeps the storage of its largest frame, which matters for a
+    /// connection whose later frames are small after a large first one.
+    public mutating func releaseConsumedStorage() {
+        // A copy into new storage: `Array(buffer[start...])` keeps the old storage when the
+        // slice covers all of it, as after `nextFrame` has compacted.
+        var unread: [UInt8] = []
+        unread.reserveCapacity(bufferedByteCount)
+        unread.append(contentsOf: buffer[start...])
+        buffer = unread
+        start = 0
+    }
+
+    /// The capacity of the decoder's storage; for tests.
+    var storageCapacity: Int { buffer.capacity }
+
     /// Called at end-of-file. Throws if a partial frame is left over.
     public func finish() throws(FrameError) {
         if bufferedByteCount > 0 {
