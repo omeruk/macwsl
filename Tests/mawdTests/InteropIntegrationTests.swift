@@ -428,9 +428,10 @@ struct InteropIntegrationTests {
 
     // MARK: The end of a Mac program
 
-    /// A guest process asks the agent's socket for `/bin/sleep` itself, waits for the program's
-    /// start, then sends a frame header that cannot be decoded and 1,000 bytes: the agent
-    /// closes the connection, the Mac program ends, and the agent serves the next request.
+    /// A guest process asks the agent's socket for `/bin/sleep` itself and waits for the
+    /// program's start; once the host has seen the program, it sends a frame header that cannot
+    /// be decoded and 1,000 bytes: the agent closes the connection, the Mac program ends, and
+    /// the agent serves the next request.
     @Test func endsTheMacProgramOnAFrameThatCannotBeDecoded() async throws {
         // An argument that no other process on the Mac has: the program is found by it alone,
         // and no other process is touched.
@@ -441,8 +442,10 @@ struct InteropIntegrationTests {
                     program: .named("/bin/sleep"), arguments: ["/bin/sleep", argument],
                     workingDirectory: "/mnt/mac"))
         ).encoded
+        // The guest only reads the run's directory: the host's marker that it has seen the
+        // program, so that the program does not end before the host has looked for it.
         let client = """
-            import socket, sys
+            import os, socket, sys, time
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.settimeout(30)
             s.connect("/run/maw/interop.sock")
@@ -454,6 +457,12 @@ struct InteropIntegrationTests {
                     print("ended before the start")
                     sys.exit(1)
                 seen += chunk
+            deadline = time.monotonic() + 30
+            while not os.path.exists(sys.argv[2]):
+                if time.monotonic() > deadline:
+                    print("no marker")
+                    sys.exit(1)
+                time.sleep(0.05)
             s.sendall(bytes([0, 0, 0, 0, 0xEE]) + b"A" * 1000)
             s.settimeout(10)
             try:
@@ -465,22 +474,27 @@ struct InteropIntegrationTests {
             except socket.timeout:
                 print("open")
             """
-        let session = try maw.start([
-            "-d", maw.distribution, "-e", "python3", "-I", "-c", client,
-            request.map { String(format: "%02x", $0) }.joined(),
-        ])
-        defer { session.signal(SIGTERM) }
-        let started = await maw.eventually(within: .seconds(30)) {
-            !MawIntegration.macProcesses(withArgument: argument).isEmpty
+        try await maw.withMacDirectory { mac, linux in
+            let session = try maw.start([
+                "-d", maw.distribution, "-e", "python3", "-I", "-c", client,
+                request.map { String(format: "%02x", $0) }.joined(), "\(linux)/seen",
+            ])
+            defer { session.signal(SIGTERM) }
+            let started = await maw.eventually(within: .seconds(30)) {
+                !MawIntegration.macProcesses(withArgument: argument).isEmpty
+            }
+            if started {
+                try Data().write(to: mac.appending(path: "seen"))
+            }
+            let ended = await maw.eventually(within: .seconds(10)) {
+                MawIntegration.macProcesses(withArgument: argument).isEmpty
+            }
+            for pid in MawIntegration.macProcesses(withArgument: argument) { kill(pid, SIGKILL) }
+            let result = await session.waitForExit(timeout: .seconds(60))
+            #expect(started, "\(text(result))")
+            #expect(ended)
+            #expect(result.status == 0 && lines(result) == ["closed"], "\(text(result))")
         }
-        let ended = await maw.eventually(within: .seconds(10)) {
-            MawIntegration.macProcesses(withArgument: argument).isEmpty
-        }
-        for pid in MawIntegration.macProcesses(withArgument: argument) { kill(pid, SIGKILL) }
-        let result = await session.waitForExit(timeout: .seconds(30))
-        #expect(started, "\(text(result))")
-        #expect(ended)
-        #expect(result.status == 0 && lines(result) == ["closed"], "\(text(result))")
         let next = try await maw.guestShell("mac /usr/bin/true; echo \"status $?\"")
         #expect(lines(next) == ["status 0"], "\(text(next))")
     }
