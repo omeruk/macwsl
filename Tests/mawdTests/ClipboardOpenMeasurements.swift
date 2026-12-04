@@ -166,7 +166,7 @@ struct ClipboardOpenMeasurements {
         let without = Self.report(
             "cold start to a prompt, with mawd serve --without-interop", times[false] ?? [])
         print(
-            "measurement: interop adds \(String(format: "%.0f", with - without)) ms to the median"
+            "measurement: interop adds \(String(format: "%.3f", with - without)) ms to the median"
                 + " cold start to a prompt (target: under 20 ms); pull request A's official run 2"
                 + " gave \(String(format: "%.0f", Self.officialColdStartDifferenceOfA)) ms, in a"
                 + " different run")
