@@ -810,11 +810,10 @@ started.
   Finder aliases, which open another location without these checks. Configuration profiles,
   network settings, Shortcuts files, Wallet passes, certificates, keychains, and key stores,
   fonts, calendar files, and contact cards, which macOS installs or imports into a setting or an
-  application after a single confirmation, and books and audiobooks, which Books copies into
-  its library without one. Anything that is
-  neither a regular file nor a folder. The types are checked by UTType, from the name's
-  extension and as Launch Services sees the path, by conformance; the table is in decision
-  record 0026.
+  application after a single confirmation, and books and audiobooks, which Books copies into its
+  library without one. Anything that is neither a regular file nor a folder. The types are
+  checked by UTType, from the name's extension and as Launch Services sees the path, by
+  conformance; the table is in decision record 0026.
 - **These limits are not a boundary against the distribution.** Root and the default user may
   run any Mac program (see "Mac programs from Linux"), so they can run `mac pbpaste`, which reads
   concealed items, or `mac open` on any file, while the screen is locked or not. The limits

@@ -192,14 +192,15 @@ platform does").
    | Fonts | `public.font` | `.ttf`, `.otf`, `.ttc`, `.otc`, `.dfont`, `.suit`, `.sfont` | Font Book installs them after one confirmation |
    | Calendar files | `public.calendar-event`, `com.apple.ical.backup-package` | `.ics`, `.vcs`, `.vcal`, `.icbu` | Calendar adds their events, or restores a backup, after one confirmation |
    | Contact cards | `public.contact`, `com.apple.addressbook.person`, `com.apple.addressbook.group`; and the extensions `.abbu`, `.ldif`, `.ldi`, `.persistentcardmodel` | `.vcf`, `.vcard`, `.abcdp`, `.abcdg` | Contacts imports them after one confirmation, or restores an archive |
-   | Books and audiobooks | `org.idpf.epub-container`, `org.idpf.epub-folder`, `com.apple.ibooks.epub`, `com.apple.ibooks-container`, `com.apple.ibooks-folder`, `com.audible.aa-audiobook`, `com.audible.aax-audiobook` | `.epub`, `.ibooks`, `.aa`, `.aax` | Books copies them into its library without a confirmation |
+   | Books and audiobooks | `org.idpf.epub-container`, `org.idpf.epub-folder`, `com.apple.ibooks.epub`, `com.apple.ibooks-container`, `com.apple.ibooks-folder`, `com.audible.aa-audiobook`, `com.audible.aax-audiobook`, `com.apple.protected-mpeg-4-audio-b` | `.epub`, `.ibooks`, `.aa`, `.aax`, `.m4b` | Books copies them into its library without a confirmation |
 
    PKCS#7 files, certificate requests, `.pkcs12` and `.cert` files, Contacts' archives, LDIF
    files, and card models have no declared type on macOS 27.0.1: Keychain Access and Contacts
    claim them by extension only, as Launch Services' records show (`lsregister -dump`). No
-   conformance can name them, so these extensions are refused by name, in any case. Books claims the Audible
-   audiobook types at its default rank, and Contacts claims `.persistentcardmodel` as an editor
-   (`lsregister -dump`); the security review of the five classes named both. A Keynote document saved as one file
+   conformance can name them, so these extensions are refused by name, in any case. Books claims
+   the Audible audiobook types and `.m4b` audiobooks at its default rank, and is the default
+   application for them, and Contacts claims `.persistentcardmodel` as an editor (`lsregister
+   -dump`); the reviews of the five classes named these. A Keynote document saved as one file
    (`com.apple.iwork.keynote.sffkey`, `.key`) conforms to none of these types and is opened; a
    PDF, which Books also claims, opens in its default application.
 

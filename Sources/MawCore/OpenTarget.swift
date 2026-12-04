@@ -30,7 +30,8 @@ public enum OpenTarget: Equatable, Sendable {
         public var errorDescription: String? {
             switch self {
             case .schemeRefused:
-                "Only http and https URLs with a host, and mailto URLs, are opened."
+                "Only http and https URLs with a host, mailto URLs, and file URLs of this "
+                    + "machine are opened."
             case .invalid: "The URL or path is not valid."
             case .tooLong: "The URL is longer than 64 KiB."
             }
@@ -39,7 +40,8 @@ public enum OpenTarget: Equatable, Sendable {
         public var recoverySuggestion: String? {
             switch self {
             case .schemeRefused: "Open the URL in a program on the Mac instead."
-            case .invalid: "Remove control characters and spaces from the URL, or give a path."
+            case .invalid:
+                "Give a valid URL, an absolute path, or a file URL of an absolute path."
             case .tooLong: "Shorten the URL."
             }
         }

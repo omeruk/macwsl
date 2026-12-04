@@ -82,7 +82,7 @@ import UniformTypeIdentifiers
         ("ics", .calendar), ("vcs", .calendar), ("vcal", .calendar), ("vcf", .contact),
         ("vcard", .contact), ("abcdp", .contact), ("abcdg", .contact), ("abbu", .contact),
         ("ldif", .contact), ("ldi", .contact), ("persistentcardmodel", .contact),
-        ("epub", .book), ("ibooks", .book), ("aa", .book), ("aax", .book),
+        ("epub", .book), ("ibooks", .book), ("aa", .book), ("aax", .book), ("m4b", .book),
     ])
     func refusesDecision3sClassesByExtension(_ ext: String, _ kind: OpenRefusedKind) {
         #expect(RefusedTypes.kind(ofExtension: ext, isDirectory: false) == kind, "\(ext)")
@@ -245,7 +245,7 @@ import UniformTypeIdentifiers
         ("x.shortcut", .shortcut), ("x.jar", .executable), ("x.url", .locationFile),
         ("cert.pem", .certificate), ("bundle.p7b", .certificate), ("font.ttf", .font),
         ("invite.ics", .calendar), ("card.vcf", .contact), ("old.abbu", .contact),
-        ("novel.epub", .book), ("Story.AAX", .book), ("Story.aa", .book),
+        ("novel.epub", .book), ("Story.AAX", .book), ("Story.aa", .book), ("Story.M4B", .book),
         ("Replay.PERSISTENTCARDMODEL", .contact),
     ])
     func refusesAFileOfARefusedType(_ name: String, _ kind: OpenRefusedKind) throws {

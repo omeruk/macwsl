@@ -454,10 +454,10 @@ The refusal codes are `switchedOff`, `userNotAllowed`, `otherNamespace`, `unreac
 `sessionLocked`, `notOnConsole`, `clipboardConcealed`, `clipboardTooLarge`, `clipboardNotUTF8`,
 `clipboardUnavailable`, `openSchemeRefused`, `openTypeRefused`, `openOutsideHome`,
 `openNotFound`, and `openFailed`, whose statuses are those of `pbcopy`, `pbpaste`, and
-`xdg-open` (decision record 0026, decision 6). The kinds of `openTypeRefused` are
-`executable`, `bundle`, `terminalFile`, `installer`, `diskImage`, `locationFile`, `profile`,
-`shortcut`, `walletPass`, `certificate`, `font`, `calendar`, `contact`, `book`, and `special`. The limits are in decision records 0025 and 0026,
-"Limits".
+`xdg-open` (decision record 0026, decision 6). The kinds of `openTypeRefused` are `executable`,
+`bundle`, `terminalFile`, `installer`, `diskImage`, `locationFile`, `profile`, `shortcut`,
+`walletPass`, `certificate`, `font`, `calendar`, `contact`, `book`, and `special`. The limits
+are in decision records 0025 and 0026, "Limits".
 
 ## Sample
 
