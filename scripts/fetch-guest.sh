@@ -78,6 +78,13 @@ case " $(printf '%s' "$guest_paths" | tr '\n' ' ') " in
     *" Guest/** "*) ;;
     *) fail "could not read the paths: &guest-paths list of HEAD's .github/workflows/guest.yml." ;;
 esac
+# GitHub reads an entry that starts with ! as an exclusion, and git would not.
+case "
+$guest_paths" in
+    *"
+!"*) fail "the paths: &guest-paths list of HEAD's .github/workflows/guest.yml excludes a" \
+        "path with !, which this script cannot match as GitHub does." ;;
+esac
 
 # Uncommitted changes to a Guest path would go into the daemon that scripts/sign-dev.sh builds,
 # but into no Guest run.

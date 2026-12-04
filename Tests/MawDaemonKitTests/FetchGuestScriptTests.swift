@@ -398,6 +398,32 @@ import Testing
         try sandbox.expectUnchangedAndNotDownloaded()
     }
 
+    /// GitHub reads an entry that starts with `!` as an exclusion, which git's pathspecs
+    /// would not; the script refuses rather than match it differently.
+    @Test func refusesAnExcludedGuestPath() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
+        let original = try String(contentsOf: workflow, encoding: .utf8)
+        let excluding = original.replacingOccurrences(
+            of: "      - 'Guest/**'\n", with: "      - 'Guest/**'\n      - '!Guest/docs/**'\n")
+        #expect(excluding != original)
+        try excluding.write(to: workflow, atomically: true, encoding: .utf8)
+        _ = try sandbox.commit("Exclude a path")
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the paths: &guest-paths list of HEAD's ",
+                    ".github/workflows/guest.yml excludes a path with !, which this script ",
+                    "cannot match as GitHub does."))
+        #expect(try sandbox.ghCalls().isEmpty)
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
     @Test func refusesOutsideAGitCheckout() async throws {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
