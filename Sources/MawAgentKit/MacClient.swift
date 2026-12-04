@@ -22,6 +22,13 @@ public enum MacClient {
         case launcher
         /// `mac-exec <path> <argv[0]> [<argument>…]`, from `binfmt_misc` with `P` and `F`.
         case binfmt
+        /// `pbcopy`: standard input to the Mac's clipboard
+        /// (docs/decisions/0026-clipboard-and-open.md).
+        case copy
+        /// `pbpaste`: the Mac's clipboard to standard output.
+        case paste
+        /// `xdg-open <URL or file>`, also as `x-www-browser`: opens it on the Mac.
+        case open
     }
 
     /// What the client knows about its process. `current()` gathers it; tests build their own.
@@ -76,11 +83,17 @@ public enum MacClient {
     /// Builds the request, or the failure, from `context`. A pure function.
     public static func plan(mode: Mode, context: Context) -> Plan {
         guard let argv = context.arguments else {
-            return .fail(status: 126, message: message(for: .notUTF8, program: "mac"))
+            let command = builtInName(mode, argv: [])
+            return .fail(
+                status: command == "mac" ? 126 : 1,
+                message: message(
+                    for: .notUTF8, program: command, command: command))
         }
         let program: MacProgram
         let arguments: [String]
         switch mode {
+        case .copy, .paste, .open:
+            return planBuiltIn(mode: mode, argv: argv, context: context)
         case .launcher:
             guard argv.count >= 2, !argv[1].isEmpty else {
                 return .fail(status: 2, message: usage)
@@ -138,6 +151,101 @@ public enum MacClient {
             workingDirectory: directory.hasPrefix("/") ? directory : "/", terminal: terminal,
             sharedOutput: terminal == nil && context.outputIsError)
         return .request(start, notices: notices)
+    }
+
+    /// The name that messages begin with: the built-in command's own, as it was called, or
+    /// `mac`.
+    static func builtInName(_ mode: Mode, argv: [String]) -> String {
+        switch mode {
+        case .launcher, .binfmt: return "mac"
+        case .copy: return "pbcopy"
+        case .paste: return "pbpaste"
+        case .open:
+            let called = argv.first.flatMap { $0.split(separator: "/").last.map(String.init) }
+            return called == AgentCommand.browserName ? AgentCommand.browserName : "xdg-open"
+        }
+    }
+
+    /// `pbcopy`, `pbpaste`, and `xdg-open` (docs/decisions/0026-clipboard-and-open.md). Their
+    /// usage errors give status 1, and xdg-open's refusals its own statuses.
+    static func planBuiltIn(mode: Mode, argv: [String], context: Context) -> Plan {
+        let command = builtInName(mode, argv: argv)
+        let operands = Array(argv.dropFirst())
+        let directory = context.workingDirectory.flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/"
+        func request(_ program: MacProgram) -> Plan {
+            .request(
+                MacStart(program: program, arguments: [command], workingDirectory: directory),
+                notices: [])
+        }
+        switch mode {
+        case .copy, .paste:
+            let usage =
+                mode == .copy
+                ? "usage: pbcopy\nCopies its standard input, UTF-8 text of at most 16 MiB, to "
+                    + "the Mac's clipboard.\n"
+                : "usage: pbpaste\nPrints the text on the Mac's clipboard.\n"
+            if operands == ["-h"] || operands == ["--help"] {
+                return .fail(status: 0, message: usage)
+            }
+            guard operands.isEmpty else { return .fail(status: 1, message: usage) }
+            return request(.clipboard(mode == .copy ? .copy : .paste))
+        default:
+            let usage =
+                "usage: \(command) { <URL> | <file> | <folder> }\nOpens an http, https, or "
+                + "mailto URL, or a file or folder under /mnt/mac, on the Mac.\n"
+            if operands == ["--help"] { return .fail(status: 0, message: usage) }
+            if operands == ["--version"] {
+                return .fail(status: 0, message: "\(command) (maw \(MawVersion.current))\n")
+            }
+            guard operands.count == 1, !operands[0].hasPrefix("-") else {
+                return .fail(status: 1, message: usage)
+            }
+            let argument = operands[0]
+            let target: OpenTarget
+            do throws(OpenTarget.Problem) {
+                target = try OpenTarget.classify(argument)
+            } catch {
+                let refusal: MacRefusal =
+                    error == .schemeRefused ? .openSchemeRefused : .invalidRequest
+                let text =
+                    error == .tooLong
+                    ? "\(command): the URL is longer than 64 KiB\n"
+                    : error == .invalid
+                        ? "\(command): \(DisplayableText.make(argument, replacement: "?", byteLimit: 256)) "
+                            + "is not a valid URL or path\n"
+                        : message(for: refusal, program: argument, command: command)
+                return .fail(status: 4, message: text)
+            }
+            switch target {
+            case .url(let url):
+                return request(.open(url))
+            case .path(let path):
+                guard let shared = sharedPath(path, in: directory, context: context) else {
+                    return .fail(
+                        status: 4,
+                        message: message(for: .notShared, program: path, command: command))
+                }
+                return request(.open(shared))
+            }
+        }
+    }
+
+    /// The real path of `path` under `/mnt/mac`, resolved in the guest; when it cannot be
+    /// resolved, as for a Mac link with an absolute Mac target, the resolved parent and the
+    /// last component, which the Mac resolves. `nil` outside the share.
+    static func sharedPath(_ path: String, in directory: String, context: Context) -> String? {
+        guard context.shareMounted else { return nil }
+        let absolute = path.hasPrefix("/") ? path : directory + "/" + path
+        if let real = context.realPath(absolute), MacShare.contains(linuxPath: real) {
+            return real
+        }
+        let components = absolute.split(separator: "/", omittingEmptySubsequences: true)
+        guard let last = components.last, last != ".", last != ".." else { return nil }
+        let parent = "/" + components.dropLast().joined(separator: "/")
+        guard let real = context.realPath(parent), MacShare.contains(linuxPath: real) else {
+            return nil
+        }
+        return (real == "/" ? "" : real) + "/" + last
     }
 
     /// The line that the client prints for `refusal`, after `command`'s name: `mac`, or
@@ -290,6 +398,14 @@ public enum MacClient {
 
     /// The signals that the client passes on to the Mac program by name.
     static let forwarded: [Signal] = [.hup, .int, .quit, .term, .usr1, .usr2, .alrm]
+
+    /// Whether `descriptor` is a pipe or a socket whose reader has gone, which `poll(2)` reports
+    /// as an error on a pipe's writing end.
+    static func outputIsBroken(_ descriptor: Int32) -> Bool {
+        var request = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+        guard poll(&request, 1, 0) == 1 else { return false }
+        return request.revents & Int16(POLLERR | POLLHUP) != 0
+    }
 }
 
 #if os(Linux)
@@ -377,20 +493,25 @@ extension MacClient {
     /// Runs `start` through the agent's socket at `socketPath` and returns how the client is to
     /// end. With `handlesSignals`, it passes the process's signals on to the Mac program, which
     /// only the binary itself does: it blocks them in every thread.
+    /// A built-in request (`pbcopy`, `pbpaste`, `xdg-open`) forwards no signal: the client
+    /// keeps every default disposition, so that Ctrl-C ends it, its connection's end ends the
+    /// request, and Ctrl-Z stops it with its stream. `handlesSignals` applies to Mac programs.
     public static func run(
         _ start: MacStart, notices: [String], socketPath: String = AgentProtocol.interopSocketPath,
         streams: Streams = Streams(), handlesSignals: Bool = true
     ) -> Ending {
         for notice in notices { try? writeAll(Array(notice.utf8), to: streams.error) }
         let name = programName(start)
+        let command = start.program.isBuiltIn ? start.arguments.first ?? "mac" : "mac"
         var descriptor: Int32 = -1
         guard maw_unix_connect(socketPath, &descriptor) == 0 else {
-            report(.unreachable, program: name, to: streams.error)
-            return .status(126)
+            report(.unreachable, program: name, command: command, to: streams.error)
+            return .status(MacRefusal.unreachable.status(for: start.program))
         }
         let session = Session(
-            agent: OwnedDescriptor(descriptor), start: start, streams: streams, name: name)
-        if handlesSignals { session.handleSignals() }
+            agent: OwnedDescriptor(descriptor), start: start, streams: streams, name: name,
+            command: command)
+        if handlesSignals && !start.program.isBuiltIn { session.handleSignals() }
         return session.run()
     }
 
@@ -400,15 +521,17 @@ extension MacClient {
         case .shared(let path): path
         case .clipboard(.copy): "pbcopy"
         case .clipboard(.paste): "pbpaste"
-        case .open: "xdg-open"
+        case .open(let target): target
         }
     }
 
     static func report(
-        _ refusal: MacRefusal, reason: String? = nil, program: String, to descriptor: Int32
+        _ refusal: MacRefusal, reason: String? = nil, program: String, command: String = "mac",
+        to descriptor: Int32
     ) {
         try? writeAll(
-            Array(message(for: refusal, reason: reason, program: program).utf8), to: descriptor)
+            Array(message(for: refusal, reason: reason, program: program, command: command).utf8),
+            to: descriptor)
     }
 
     /// One run: the conversation with the agent, the relays, and the terminal.
@@ -417,6 +540,8 @@ extension MacClient {
         let start: MacStart
         let streams: Streams
         let name: String
+        /// The name that messages begin with: `mac`, `pbcopy`, `pbpaste`, or `xdg-open`.
+        let command: String
         private let lock = ConditionLock()
         private let writeLock = ConditionLock()
         private var started = false
@@ -428,11 +553,15 @@ extension MacClient {
         private var raw = false
         private var ended = false
 
-        init(agent: OwnedDescriptor, start: MacStart, streams: Streams, name: String) {
+        init(
+            agent: OwnedDescriptor, start: MacStart, streams: Streams, name: String,
+            command: String = "mac"
+        ) {
             self.agent = agent
             self.start = start
             self.streams = streams
             self.name = name
+            self.command = command
         }
 
         func run() -> Ending {
@@ -471,12 +600,13 @@ extension MacClient {
                     let wasStarted = lock.withLock { started }
                     if wasStarted {
                         try? writeAll(
-                            Array("mac: the connection to the Mac was lost\n".utf8),
+                            Array("\(command): the connection to the Mac was lost\n".utf8),
                             to: streams.error)
                         return .status(255)
                     }
-                    MacClient.report(.unreachable, program: name, to: streams.error)
-                    return .status(126)
+                    MacClient.report(
+                        .unreachable, program: name, command: command, to: streams.error)
+                    return .status(MacRefusal.unreachable.status(for: start.program))
                 }
                 decoder.append(buffer[..<received])
                 while true {
@@ -490,8 +620,17 @@ extension MacClient {
                     switch try? frame.controlMessage() {
                     case .macRefused(_, let refusal, let reason):
                         for descriptor in passed { close(descriptor) }
-                        MacClient.report(refusal, reason: reason, program: name, to: streams.error)
-                        return .status(refusal.status)
+                        // `pbpaste | head -c 1`: the reader went, and the daemon saw the
+                        // stream reset. A Linux program would have ended by SIGPIPE.
+                        if case .clipboard(.paste) = start.program, refusal == .unreachable,
+                            MacClient.outputIsBroken(streams.output)
+                        {
+                            return .signal(.pipe)
+                        }
+                        MacClient.report(
+                            refusal, reason: reason, program: name, command: command,
+                            to: streams.error)
+                        return .status(refusal.status(for: start.program))
                     case .macStreams(let streamCount):
                         // The agent passes exactly one descriptor per stream, with this frame.
                         guard passed.count == Int(streamCount),
@@ -503,7 +642,7 @@ extension MacClient {
                         }
                         let connections = Array(passed.prefix(Int(streamCount)))
                         passed.removeFirst(Int(streamCount))
-                        startRelays(connections)
+                        if !connections.isEmpty { startRelays(connections) }
                     case .macStarted:
                         let queued = lock.withLock { () -> [Signal] in
                             started = true
@@ -530,7 +669,8 @@ extension MacClient {
         /// the descriptors that it passed and that no relay took are closed.
         private func brokeTheProtocol(passed: [Int32]) -> Ending {
             for descriptor in passed { close(descriptor) }
-            try? writeAll(Array("mac: the agent broke the protocol\n".utf8), to: streams.error)
+            try? writeAll(
+                Array("\(command): the agent broke the protocol\n".utf8), to: streams.error)
             return .status(255)
         }
 

@@ -197,6 +197,29 @@ import Testing
         #expect(MawPathLink.consoleLine(.created) == nil)
     }
 
+    /// mac, pbcopy, pbpaste, xdg-open, and x-www-browser, as the agent links them at its start;
+    /// an xdg-open that is not maw's is left as it is.
+    @Test func createsEveryLinkedName() throws {
+        defer { cleanUp() }
+        try makeBin()
+        try "#!/bin/sh\n".write(
+            toFile: path("usr/local/bin/xdg-open"), atomically: false, encoding: .utf8)
+        for name in AgentCommand.linkedNames {
+            let outcome = MawPathLink.install(root: root.path(percentEncoded: false), name: name)
+            if name == "xdg-open" {
+                #expect(outcome != .created)
+                #expect(
+                    try String(contentsOfFile: path("usr/local/bin/xdg-open"), encoding: .utf8)
+                        == "#!/bin/sh\n")
+            } else {
+                #expect(outcome == .created, "\(name)")
+                #expect(
+                    try FileManager.default.destinationOfSymbolicLink(
+                        atPath: path("usr/local/bin/\(name)")) == "/run/maw/maw-agent")
+            }
+        }
+    }
+
     @Test func leavesAnotherMawpathAsItIs() throws {
         defer { cleanUp() }
         try makeBin()

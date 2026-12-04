@@ -133,6 +133,14 @@ public enum AgentCommand: Equatable, Sendable {
     public static let agentName = "maw-agent"
     /// The name that `runuser -l` gives the login-shell helper, as a login shell's.
     public static let loginShellName = "-maw-agent"
+    /// The clipboard's and the opener's names, linked under `/usr/local/bin`
+    /// (docs/decisions/0026-clipboard-and-open.md, decision 1).
+    public static let copyName = "pbcopy"
+    public static let pasteName = "pbpaste"
+    public static let openName = "xdg-open"
+    public static let browserName = "x-www-browser"
+    /// Every name that the agent links under `/usr/local/bin`, after `mawpath`.
+    public static let linkedNames = [macName, copyName, pasteName, openName, browserName]
 
     case serve
     case selfTest
@@ -175,6 +183,19 @@ public enum AgentCommand: Equatable, Sendable {
         if name == Self.macInterpreterName {
             self = .mac(.binfmt)
             return
+        }
+        switch name {
+        case Self.copyName:
+            self = .mac(.copy)
+            return
+        case Self.pasteName:
+            self = .mac(.paste)
+            return
+        case Self.openName, Self.browserName:
+            self = .mac(.open)
+            return
+        default:
+            break
         }
         guard name == Self.agentName || name == Self.loginShellName else {
             self = .usage(status: 64)

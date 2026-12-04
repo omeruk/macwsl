@@ -61,9 +61,20 @@ import Testing
             plan.environment == [
                 "HOME": "/home/ayse", "USER": "ayse", "LOGNAME": "ayse", "SHELL": "/bin/bash",
                 "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games",
-                "LANG": "tr_TR.UTF-8",
+                "LANG": "tr_TR.UTF-8", "BROWSER": "xdg-open",
             ])
         #expect(!plan.waitsForSystemBus)
+    }
+
+    /// BROWSER points programs without a display at maw's opener; the request's own wins.
+    @Test func pointsBrowserAtTheOpenerUnlessTheRequestNamesOne() throws {
+        let plain = try SessionPlanner.plan(
+            ExecRequest(program: .argv(["id"])), system: Self.ubuntu())
+        #expect(plain.environment["BROWSER"] == "xdg-open")
+        let own = try SessionPlanner.plan(
+            ExecRequest(program: .argv(["id"]), environment: ["BROWSER": "w3m"]),
+            system: Self.ubuntu())
+        #expect(own.environment["BROWSER"] == "w3m")
     }
 
     @Test func givesTheTerminalToTheUser() throws {
@@ -131,7 +142,7 @@ import Testing
             ),
             system: Self.ubuntu())
         #expect(plan.path == "/usr/sbin/runuser")
-        #expect(plan.argv == ["/usr/sbin/runuser", "-l", "ayse", "-w", "LANG,TERM"])
+        #expect(plan.argv == ["/usr/sbin/runuser", "-l", "ayse", "-w", "BROWSER,LANG,TERM"])
         #expect(plan.credentials == nil)
         #expect(plan.environment["LANG"] == "tr_TR.UTF-8")
         #expect(plan.waitsForSystemBus)

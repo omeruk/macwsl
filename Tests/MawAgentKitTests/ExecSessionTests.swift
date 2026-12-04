@@ -50,7 +50,7 @@ import Testing
         #expect(
             variables == [
                 "PATH=\(LoginDefinitions.defaultUserPath)", "SHELL=/bin/sh", "HOME=/home/test",
-                "USER=root", "LOGNAME=root", "LANG=C.UTF-8", "TERM=vt100",
+                "USER=root", "LOGNAME=root", "LANG=C.UTF-8", "TERM=vt100", "BROWSER=xdg-open",
             ])
     }
 

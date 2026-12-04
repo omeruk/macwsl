@@ -126,6 +126,8 @@ enum SessionPlanner {
     /// (docs/decisions/0013-systemd-and-the-agent.md). `runuser -l` runs it as the shell helper
     /// of a login shell in a working directory (docs/decisions/0022-working-directory-and-logind.md).
     static let agentPath = "/run/maw/maw-agent"
+    /// The `BROWSER` of every session: maw's opener, by its name on `PATH`.
+    static let browser = AgentCommand.openName
     /// Where `mawpath` is linked, which every session's PATH includes.
     static let mawpathDirectory = "/usr/local/bin"
     static let systemBusSocket = "/run/dbus/system_bus_socket"
@@ -154,6 +156,10 @@ enum SessionPlanner {
         if system.isDirectory(runtimeDirectory) {
             environment["XDG_RUNTIME_DIR"] = runtimeDirectory
         }
+        // Python's webbrowser without a display, and sensible-browser, find a browser only
+        // through BROWSER (docs/decisions/0026-clipboard-and-open.md, decision 1); a value
+        // that the request carries wins.
+        environment["BROWSER"] = browser
         environment.merge(request.environment) { _, requested in requested }
 
         let home = system.isDirectory(account.home) ? account.home : "/"
