@@ -282,7 +282,8 @@ public enum MacClient {
                 + "Mac needs"
         case .invalidEnvironment:
             text = "the variables that MAWENV names, or TERM, cannot be passed to the Mac"
-        case .notShared where command == "xdg-open":
+        case .notShared
+        where command == AgentCommand.openName || command == AgentCommand.browserName:
             text = "\(program) is not under /mnt/mac, so the Mac cannot open it"
         case .notShared:
             text = "\(program) is outside /mnt/mac; only Mac programs under /mnt/mac run on the Mac"
@@ -637,8 +638,9 @@ extension MacClient {
                             Int(streamCount) == start.streams.count
                         else {
                             for descriptor in passed { close(descriptor) }
-                            MacClient.report(.unreachable, program: name, to: streams.error)
-                            return .status(126)
+                            MacClient.report(
+                                .unreachable, program: name, command: command, to: streams.error)
+                            return .status(MacRefusal.unreachable.status(for: start.program))
                         }
                         let connections = Array(passed.prefix(Int(streamCount)))
                         passed.removeFirst(Int(streamCount))

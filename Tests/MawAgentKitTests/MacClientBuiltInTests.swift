@@ -104,6 +104,13 @@ import Testing
 
     @Test func refusesAnotherSchemeWithStatus4() {
         #expect(
+            MacClient.plan(mode: .open, context: Self.context(["x-www-browser", "/etc/hosts"]))
+                == .fail(
+                    status: 4,
+                    message:
+                        "x-www-browser: /etc/hosts is not under /mnt/mac, so the Mac cannot open it\n"
+                ))
+        #expect(
             MacClient.plan(mode: .open, context: Self.context(["xdg-open", "ftp://example.com"]))
                 == .fail(
                     status: 4,

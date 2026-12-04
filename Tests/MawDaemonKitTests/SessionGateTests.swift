@@ -62,6 +62,18 @@ import os
         #expect(gate.decide(reading, now: at(1)).refusal == .notOnConsole)
     }
 
+    /// Without notifications, as in the test daemon, a session that started locked is
+    /// unlocked by the next reading, and a disagreement is never logged.
+    @Test func followsTheReadingsAloneWithoutNotifications() {
+        var gate = SessionGate(initial: Self.locked, now: at(0), followsNotifications: false)
+        #expect(gate.decide(Self.locked, now: at(1)) == (.sessionLocked, nil))
+        #expect(gate.decide(Self.unlocked, now: at(10_000)) == (nil, nil))
+        #expect(gate.decide(Self.locked, now: at(20_000)) == (.sessionLocked, nil))
+        #expect(
+            gate.decide(SessionReading(screenLocked: false, onConsole: false), now: at(30_000))
+                == (.notOnConsole, nil))
+    }
+
     @Test func refusesWithoutASessionDictionary() {
         var gate = SessionGate(initial: nil, now: at(0))
         #expect(gate.decide(nil, now: at(1)).refusal == .notOnConsole)

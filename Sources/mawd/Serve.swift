@@ -95,7 +95,8 @@ struct Serve: AsyncParsableCommand {
             openerRecord.map { RecordingOpener(path: $0) } ?? WorkspaceOpener()
         if let sessionStateFile {
             let session = MacSession(
-                reader: SessionStateFileReader(path: sessionStateFile), log: log)
+                reader: SessionStateFileReader(path: sessionStateFile), log: log,
+                followsNotifications: false)
             return (MacServices(clipboard: clipboard, opener: opener, session: session), nil)
         }
         let session = MacSession(reader: CGSessionReader(), log: log)

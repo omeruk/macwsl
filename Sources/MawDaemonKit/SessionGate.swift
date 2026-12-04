@@ -36,9 +36,16 @@
         private var agreedAt: ContinuousClock.Instant
         /// Whether the current disagreement was logged.
         private var logged = false
+        /// Whether lock notifications arrive; without them, as in the test daemon, only the
+        /// readings decide.
+        private let followsNotifications: Bool
 
-        public init(initial: SessionReading?, now: ContinuousClock.Instant) {
-            notifiedLocked = initial?.screenLocked ?? false
+        public init(
+            initial: SessionReading?, now: ContinuousClock.Instant,
+            followsNotifications: Bool = true
+        ) {
+            self.followsNotifications = followsNotifications
+            notifiedLocked = followsNotifications ? initial?.screenLocked ?? false : false
             agreedAt = now
         }
 
@@ -55,6 +62,10 @@
             -> (refusal: MacRefusal?, logLine: String?)
         {
             guard let reading else { return (.notOnConsole, nil) }
+            guard followsNotifications else {
+                if reading.screenLocked { return (.sessionLocked, nil) }
+                return (reading.onConsole == true ? nil : .notOnConsole, nil)
+            }
             var line: String?
             if reading.screenLocked == notifiedLocked {
                 agreedAt = now
@@ -122,15 +133,18 @@
         private let log: DaemonLog
         private let gate: OSAllocatedUnfairLock<SessionGate>
 
+        /// `followsNotifications` is false when no `ScreenLockMonitor` feeds the session, as for
+        /// the test daemon's state file: each reading then decides alone.
         public init(
-            reader: any SessionReader, log: DaemonLog,
+            reader: any SessionReader, log: DaemonLog, followsNotifications: Bool = true,
             now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
         ) {
             self.reader = reader
             self.now = now
             self.log = log
             gate = OSAllocatedUnfairLock(
-                initialState: SessionGate(initial: reader.read(), now: now()))
+                initialState: SessionGate(
+                    initial: reader.read(), now: now(), followsNotifications: followsNotifications))
         }
 
         /// A lock (`true`) or unlock notification.
