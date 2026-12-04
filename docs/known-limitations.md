@@ -621,6 +621,19 @@ from `main`.
 
 ## No phase yet
 
+- **`scripts/fetch-guest.sh` can install the guest files of another commit.**
+  - **Seen:** The script asks the runs API for the branch's Guest runs with the filter
+    `status=success` and installs the newest that it lists. On 2026-12-04, for more than
+    50 minutes after Guest run 47342767343 at `70d77f3` of pull request #45 had succeeded, that
+    filter did not list it, and the script would have installed the files of run 47325966474
+    at `caafd77`, which do not match `70d77f3`'s daemon: their agent lacks the kinds of refused
+    files that `70d77f3` added. The script does not compare the run's commit with `HEAD`.
+  - **Evidence:** The owner's install of pull request #45 at `70d77f3`, made with a temporary
+    copy of the script that drops `status=success` and selects `conclusion == "success"` with
+    `jq`; the repository's script is unchanged, since it is a path of the Guest workflow.
+  - **Phase:** None; a `fix/` branch after pull request #45: select the run by its conclusion,
+    and refuse a run whose commit differs from `HEAD` unless no path of the Guest workflow
+    changed between the two commits, since a commit that changes none has no Guest run.
 - **macOS answers `SEEK_DATA` and `SEEK_HOLE` wrongly on APFS-compressed files.**
   - **Seen:** Below the end of a compressed file, macOS answers both with `ENXIO`, on the Mac
     and through the share. maw's kernel works around it in the guest; programs on the Mac that
