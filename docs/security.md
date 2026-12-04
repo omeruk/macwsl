@@ -354,8 +354,9 @@ commit has the same content as `HEAD` at every path that the workflow builds fro
 `paths: &guest-paths` list, read from `HEAD`'s committed workflow), and it refuses while those
 paths have uncommitted changes. After the download it refuses files whose `manifest.json`
 names another commit than the run's, and files that `SHA256SUMS` does not cover or that do not
-match it. It checks the installed files against `SHA256SUMS` again, and replaces each file by a
-rename, so that `mawd` never reads a partly written one.
+match it. It replaces each file by a rename, so that `mawd` never reads a partly written one,
+and checks the installed files against `SHA256SUMS` again; the five files are replaced one by
+one, not as a set (`docs/known-limitations.md`).
 
 - The trust anchor is the GitHub repository and its workflow: whoever can push a branch and get
   a Guest run to succeed can produce files that `fetch-guest.sh` accepts. The build is

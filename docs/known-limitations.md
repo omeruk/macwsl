@@ -621,6 +621,26 @@ from `main`.
 
 ## No phase yet
 
+- **`scripts/fetch-guest.sh` replaces the guest files one by one, not as a set.**
+  - **Seen:** Found by reading the code in the review of the `fix/fetch-guest-run-selection`
+    pull request; not reproduced. The script renames each of the five files into place, so
+    that no file is ever read partly written; if a rename fails partway, or the check after the
+    install fails, the directory holds files of two builds, and the next machine to start
+    boots a kernel and an initramfs that may not belong together. A rename within one directory
+    fails only on a permission change or a damaged volume.
+  - **Evidence:** `scripts/fetch-guest.sh`, the staging and the renames after the download;
+    the behavior predates that pull request.
+  - **Phase:** None; installing a versioned directory and switching one symbolic link, or
+    restoring the previous files on failure, would replace the set as a whole.
+- **`FetchGuestScriptTests` is skipped on macOS 14.**
+  - **Seen:** The tests' stand-in for the GitHub CLI applies the script's `--jq` filter with
+    `/usr/bin/jq`, which macOS includes from macOS 15, so the suite is skipped where it is
+    missing. CI runs it on macOS 26.
+  - **Evidence:** `Tests/MawDaemonKitTests/FetchGuestScriptTests.swift`, the suite's
+    `.enabled(if:)` trait.
+  - **Phase:** None; a stand-in that does not need `jq` would also leave the script's filter
+    untested.
+
 - **macOS answers `SEEK_DATA` and `SEEK_HOLE` wrongly on APFS-compressed files.**
   - **Seen:** Below the end of a compressed file, macOS answers both with `ENXIO`, on the Mac
     and through the share. maw's kernel works around it in the guest; programs on the Mac that
