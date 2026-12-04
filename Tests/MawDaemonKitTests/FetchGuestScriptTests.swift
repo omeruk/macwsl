@@ -7,7 +7,11 @@ import Testing
 /// repository, never against GitHub or the Mac's kernel directory. It checks which Guest run the
 /// script selects, when it accepts or refuses a run whose commit differs from HEAD, and that a
 /// refusal leaves the installed files as they were.
-@Suite struct FetchGuestScriptTests {
+///
+/// The stand-in for gh applies the script's filter with /usr/bin/jq, which macOS includes from
+/// macOS 15; without it the suite is skipped.
+@Suite(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/jq")))
+struct FetchGuestScriptTests {
     static let repositoryRoot = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
@@ -99,6 +103,148 @@ import Testing
         #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
     }
 
+    /// A newer successful run that is ahead of HEAD, on another line of history, or missing is
+    /// skipped, and the newest that HEAD contains is installed.
+    @Test(arguments: ["ahead", "diverged", "missing"])
+    func installsAnOlderRunThatHEADContains(_ relation: String) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        var newer = String(String(repeating: "0123456789abcdef", count: 3).prefix(40))
+        var arguments: [String] = []
+        var head = base
+        var expected = [
+            "fetch-guest: run 7 on 'main', commit \(base.prefix(12)), 2026-12-04T10:00:00Z"
+        ]
+        switch relation {
+        case "ahead":
+            try sandbox.git("switch", "-q", "-c", "ahead")
+            newer = try sandbox.commitChange(to: "Guest/kernel/config")
+            try sandbox.git("switch", "-q", "main")
+            expected.append(
+                "fetch-guest: skipped the newer successful run 9 of \(newer.prefix(12)), which is "
+                    + "ahead of HEAD.")
+        case "diverged":
+            // The owner's case: a branch from main, while main has moved on with a Guest change.
+            newer = try sandbox.commitChange(to: "Guest/kernel/config")
+            try sandbox.git("switch", "-q", "-c", "feature", base)
+            head = try sandbox.commitChange(to: "docs/notes.md")
+            arguments = ["main"]
+            expected.append(
+                "fetch-guest: 'main' is not the checked-out branch, 'feature'; its run is checked "
+                    + "against HEAD \(head.prefix(12)) all the same.")
+            expected.append(
+                "fetch-guest: skipped the newer successful run 9 of \(newer.prefix(12)), which is "
+                    + "on another line of history.")
+            expected.append(
+                text(
+                    "fetch-guest: run 7 built \(base.prefix(12)), an ancestor of HEAD ",
+                    "\(head.prefix(12)); no path that the Guest workflow builds from changed ",
+                    "between them, so its files match HEAD."))
+        default:
+            expected.append(
+                "fetch-guest: skipped the newer successful run 9 of \(newer.prefix(12)), which is "
+                    + "not in this repository.")
+        }
+        try sandbox.publish(pages: [[FakeRun(id: 9, commit: newer), FakeRun(id: 7, commit: base)]])
+        try sandbox.publishArtifact(of: 9, commit: newer)
+        try sandbox.publishArtifact(of: 7, commit: base)
+
+        let run = try await sandbox.fetchWith(arguments)
+        #expect(run.status == 0, "\(run)")
+        #expect(Array(run.lines.prefix(expected.count)) == expected, "\(run)")
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
+    }
+
+    /// After a rebase, the newest successful run is on the old line of history; the advice is to
+    /// wait for the run of the new HEAD.
+    @Test func namesTheRunOfARebasedHEAD() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        try sandbox.git("switch", "-q", "-c", "old")
+        let old = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.git("switch", "-q", "main")
+        let head = try sandbox.commitChange(to: "docs/other.md")
+        try sandbox.publish(pages: [
+            [
+                FakeRun(id: 50, commit: head, status: "in_progress", conclusion: nil),
+                FakeRun(id: 40, commit: old),
+            ]
+        ])
+        try sandbox.publishArtifact(of: 40, commit: old)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the newest successful Guest run on 'main', 40, built ",
+                    "\(old.prefix(12)), which is on another line of history than HEAD ",
+                    "\(head.prefix(12)). No other successful run was built from HEAD or an ",
+                    "ancestor of it (2 runs listed). Guest run 50 of \(head.prefix(12)), which ",
+                    "includes \(base.prefix(12)), is in_progress: wait for it ",
+                    "(https://github.com/owner/repo/actions/runs/50), then try again."))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    /// With another branch's run ahead of HEAD, pulling the checked-out branch would not help.
+    @Test func refusesAnotherBranchsRunAheadOfHEAD() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        let ahead = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.git("switch", "-q", "-c", "feature", head)
+        try sandbox.publish(pages: [[FakeRun(id: 9, commit: ahead)]])
+        try sandbox.publishArtifact(of: 9, commit: ahead)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch("main")
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the newest successful Guest run on 'main', 9, built ",
+                    "\(ahead.prefix(12)), which is ahead of HEAD \(head.prefix(12)). No other ",
+                    "successful run was built from HEAD or an ancestor of it (1 runs listed). ",
+                    "Check out 'main' and run 'git pull --ff-only', or run ",
+                    "scripts/fetch-guest.sh feature."))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    /// A run of a commit after HEAD that includes the change counts too: the advice is to pull
+    /// and wait for it.
+    @Test func namesARunAheadOfHEADThatIncludesTheChange() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        let changed = try sandbox.commitChange(to: "Guest/kernel/config")
+        try sandbox.git("switch", "-q", "-c", "teammate")
+        let later = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.git("switch", "-q", "main")
+        try sandbox.publish(pages: [
+            [
+                FakeRun(id: 60, commit: later, status: "in_progress", conclusion: nil),
+                FakeRun(id: 59, commit: changed, conclusion: "cancelled"),
+                FakeRun(id: 7, commit: base),
+            ]
+        ])
+        try sandbox.publishArtifact(of: 7, commit: base)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last?.hasSuffix(
+                text(
+                    "Guest run 60 of \(later.prefix(12)), which includes \(changed.prefix(12)), ",
+                    "is in_progress: wait for it (https://github.com/owner/repo/actions/runs/60), ",
+                    "run 'git pull --ff-only', then try again."))
+                == true, "\(run)")
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
     @Test func reportsAListingErrorOnALaterPageAsAFailure() async throws {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
@@ -133,7 +279,9 @@ import Testing
             run.lines.last
                 == text(
                     "fetch-guest: none of the newest 10 Guest workflow runs on branch 'main' ",
-                    "succeeded in this repository."))
+                    "succeeded in this repository. Guest run 99 of \(head.prefix(12)), which ",
+                    "includes \(head.prefix(12)), ended with 'failure': look at ",
+                    "https://github.com/owner/repo/actions/runs/99."))
         #expect(try sandbox.ghCalls().filter { $0.hasPrefix("api ") }.count == 10)
         try sandbox.expectUnchangedAndNotDownloaded()
     }
@@ -185,7 +333,8 @@ import Testing
                     "fetch-guest: a path that the Guest workflow builds from changed after the ",
                     "run's commit \(base.prefix(12)): \(path) (last in \(changed.prefix(12))), so ",
                     "the run's files do not match HEAD \(head.prefix(12)). No Guest run on 'main' ",
-                    "includes \(changed.prefix(12)): push it, or check that its Guest run started.")
+                    "includes \(changed.prefix(12)): push it if it is not pushed, or run ",
+                    "'git fetch' and check that its Guest run started.")
         )
         try sandbox.expectUnchangedAndNotDownloaded()
     }
@@ -226,8 +375,8 @@ import Testing
                     "fetch-guest: a path that the Guest workflow builds from changed after the ",
                     "run's commit \(base.prefix(12)): Guest/kernel/config (last in ",
                     "\(changed.prefix(12))), so the run's files do not match HEAD ",
-                    "\(head.prefix(12)). Guest run 11 of \(head.prefix(12)), which includes that ",
-                    "change, \(advice.replacingOccurrences(of: "URL", with: url))"))
+                    "\(head.prefix(12)). Guest run 11 of \(head.prefix(12)), which includes ",
+                    "\(changed.prefix(12)), \(advice.replacingOccurrences(of: "URL", with: url))"))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
 
@@ -244,8 +393,10 @@ import Testing
         #expect(
             run.lines.last
                 == text(
-                    "fetch-guest: the run's commit 0123456789ab is not in this repository. Run ",
-                    "'git fetch', then try again."))
+                    "fetch-guest: the newest successful Guest run on 'main', 7, built ",
+                    "0123456789ab, which is not in this repository. No other successful run was ",
+                    "built from HEAD or an ancestor of it (1 runs listed). Run 'git fetch', then ",
+                    "try again."))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
 
@@ -265,8 +416,10 @@ import Testing
         #expect(
             run.lines.last
                 == text(
-                    "fetch-guest: the run's commit \(ahead.prefix(12)) is ahead of HEAD ",
-                    "\(head.prefix(12)). Run 'git pull --ff-only', then try again."))
+                    "fetch-guest: the newest successful Guest run on 'main', 7, built ",
+                    "\(ahead.prefix(12)), which is ahead of HEAD \(head.prefix(12)). No other ",
+                    "successful run was built from HEAD or an ancestor of it (1 runs listed). ",
+                    "Run 'git pull --ff-only', then try again."))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
 
@@ -286,9 +439,10 @@ import Testing
         #expect(
             run.lines.last
                 == text(
-                    "fetch-guest: the run's commit \(side.prefix(12)) and HEAD \(head.prefix(12)) ",
-                    "are on different lines of history. Check out the branch whose guest ",
-                    "files you ",
+                    "fetch-guest: the newest successful Guest run on 'main', 7, built ",
+                    "\(side.prefix(12)), which is on another line of history than HEAD ",
+                    "\(head.prefix(12)). No other successful run was built from HEAD or an ",
+                    "ancestor of it (1 runs listed). Check out the branch whose guest files you ",
                     "want, or pass the branch that is checked out."))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
@@ -424,6 +578,61 @@ import Testing
         try sandbox.expectUnchangedAndNotDownloaded()
     }
 
+    /// GitHub reads blank lines and comments in the list as nothing; the script must read every
+    /// entry after them too.
+    @Test(arguments: ["Sources/MawProtocol/X.swift", "Package.swift"])
+    func readsEveryEntryAfterABlankLineOrAComment(_ path: String) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
+        let original = try String(contentsOf: workflow, encoding: .utf8)
+        let spaced = original.replacingOccurrences(
+            of: "      - 'Package.swift'\n",
+            with: "\n      - 'Package.swift' # the agent's package\n")
+        #expect(spaced != original)
+        try spaced.write(to: workflow, atomically: true, encoding: .utf8)
+        let base = try sandbox.commit("Space out the list")
+        try sandbox.append("\n// changed\n", to: path)
+        let changed = try sandbox.commit("Change \(path)")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
+        try sandbox.publishArtifact(of: 7, commit: base)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last?.hasPrefix(
+                text(
+                    "fetch-guest: a path that the Guest workflow builds from changed after the ",
+                    "run's commit \(base.prefix(12)): \(path) (last in \(changed.prefix(12)))"))
+                == true, "\(run)")
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func refusesAGuestPathListItCannotRead() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
+        let original = try String(contentsOf: workflow, encoding: .utf8)
+        let unreadable = original.replacingOccurrences(
+            of: "      - 'Sources/MawCore/**'\n", with: "      - 'Sources/Maw Core/**'\n")
+        #expect(unreadable != original)
+        try unreadable.write(to: workflow, atomically: true, encoding: .utf8)
+        let head = try sandbox.commit("Name a path with a space")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: could not read the paths: &guest-paths list of HEAD's ",
+                    ".github/workflows/guest.yml."))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
     @Test func refusesOutsideAGitCheckout() async throws {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
@@ -469,7 +678,7 @@ import Testing
         try sandbox.expectUnchanged()
     }
 
-    @Test(arguments: [Corruption.changedImage, .missingChecksum])
+    @Test(arguments: [Corruption.changedImage, .missingChecksum, .misnamedChecksum])
     func refusesFilesThatDoNotMatchTheirChecksums(_ corruption: Corruption) async throws {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
@@ -482,9 +691,16 @@ import Testing
         #expect(run.status == 1, "\(run)")
         #expect(
             run.lines.last
-                == (corruption == .changedImage
-                    ? "fetch-guest: the files from run 7 do not match their SHA256SUMS."
-                    : "fetch-guest: the SHA256SUMS of run 7 has no checksum for manifest.json."))
+                == [
+                    Corruption.changedImage:
+                        "fetch-guest: the files from run 7 do not match their SHA256SUMS.",
+                    .missingChecksum:
+                        "fetch-guest: the SHA256SUMS of run 7 has no checksum for manifest.json.",
+                    .misnamedChecksum:
+                        text(
+                            "fetch-guest: the SHA256SUMS of run 7 has no checksum for ",
+                            "initramfs.cpio.gz."),
+                ][corruption])
         try sandbox.expectUnchanged()
     }
 
@@ -506,11 +722,15 @@ import Testing
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasSuffix("paths: &guest-paths") {
                 inList = true
-            } else if inList, trimmed.hasPrefix("#") {
+            } else if inList, trimmed.isEmpty || trimmed.hasPrefix("#") {
                 continue
             } else if inList, trimmed.hasPrefix("- ") {
+                var entry = trimmed.dropFirst(2)
+                if let comment = entry.range(of: " #") {
+                    entry = entry[..<comment.lowerBound]
+                }
                 entries.append(
-                    String(trimmed.dropFirst(2)).trimmingCharacters(in: CharacterSet(["'", "\""])))
+                    entry.trimmingCharacters(in: CharacterSet(["'", "\"", " "])))
             } else if inList {
                 break
             }
@@ -549,7 +769,7 @@ struct FakeRun: Sendable {
     }
 }
 
-enum Corruption: Sendable { case changedImage, missingChecksum }
+enum Corruption: Sendable { case changedImage, missingChecksum, misnamedChecksum }
 
 /// A temporary directory with a git repository that holds the script and the real guest.yml,
 /// a stand-in `gh` first on PATH, its answers, and a kernel directory.
@@ -732,6 +952,13 @@ struct Sandbox {
         switch corruption {
         case .changedImage: files["Image"]! += "changed\n"
         case .missingChecksum: sums.removeAll { $0.hasSuffix("  manifest.json\n") }
+        case .misnamedChecksum:
+            // A name that the unescaped pattern initramfs.cpio.gz would match.
+            sums = sums.map {
+                $0.replacingOccurrences(of: "initramfs.cpio.gz", with: "initramfsXcpioXgz")
+            }
+            files["initramfsXcpioXgz"] = files["initramfs.cpio.gz"]
+            files["initramfs.cpio.gz"]! += "changed\n"
         case nil: break
         }
         files["SHA256SUMS"] = sums.joined()
@@ -794,6 +1021,10 @@ struct Sandbox {
     /// Runs the script with the stand-in `gh` first on PATH and MAW_KERNEL_DIR in the sandbox,
     /// and refuses to run it otherwise.
     func fetch(_ arguments: String..., script: URL? = nil) async throws -> Run {
+        try await fetchWith(arguments, script: script)
+    }
+
+    func fetchWith(_ arguments: [String], script: URL? = nil) async throws -> Run {
         let script = script ?? repository.appending(path: "scripts/fetch-guest.sh")
         let environment = Self.gitEnvironment.merging([
             "PATH": "\(bin.path(percentEncoded: false)):/usr/bin:/bin:/usr/sbin:/sbin",

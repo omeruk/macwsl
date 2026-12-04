@@ -58,25 +58,35 @@ checked_out=$(git symbolic-ref --quiet --short HEAD) || checked_out=""
 
 # The paths that the Guest workflow watches, from HEAD's committed guest.yml, so that an edit
 # in the working tree cannot change the list that the checks use: the entries of its
-# `paths: &guest-paths` list. GitHub matches them as globs, where ** crosses directories and *
-# does not; git's :(glob) pathspecs match them the same way.
+# `paths: &guest-paths` list, read past blank lines and comments as GitHub reads them. GitHub
+# matches them as globs, where ** crosses directories and * does not; git's :(glob) pathspecs
+# match them the same way.
 workflow=$(git show 'HEAD:.github/workflows/guest.yml' 2> /dev/null) ||
     fail "HEAD has no .github/workflows/guest.yml."
 guest_paths=$(printf '%s\n' "$workflow" | awk '
-    found && /^[[:space:]]*#/ { next }
+    found && /^[[:space:]]*(#.*)?$/ { next }
     found && /^[[:space:]]*- / {
         entry = $0
         sub(/^[[:space:]]*- /, "", entry)
-        gsub(/^["'\'']|["'\''][[:space:]]*$/, "", entry)
+        sub(/[[:space:]]+#.*$/, "", entry)
+        sub(/[[:space:]]+$/, "", entry)
+        if (entry ~ /^'\''.*'\''$/ || entry ~ /^".*"$/) {
+            entry = substr(entry, 2, length(entry) - 2)
+        }
         print entry
         next
     }
     found { exit }
     /paths: &guest-paths[[:space:]]*$/ { found = 1 }
 ')
+unreadable="could not read the paths: &guest-paths list of HEAD's .github/workflows/guest.yml."
+# Every entry is one word: the pathspecs below are split on white space.
+if printf '%s\n' "$guest_paths" | grep -Eq "^\$|[[:space:]'\"]"; then
+    fail "$unreadable"
+fi
 case " $(printf '%s' "$guest_paths" | tr '\n' ' ') " in
     *" Guest/** "*) ;;
-    *) fail "could not read the paths: &guest-paths list of HEAD's .github/workflows/guest.yml." ;;
+    *) fail "$unreadable" ;;
 esac
 # GitHub reads an entry that starts with ! as an exclusion, and git would not.
 case "
@@ -85,19 +95,19 @@ $guest_paths" in
 !"*) fail "the paths: &guest-paths list of HEAD's .github/workflows/guest.yml excludes a" \
         "path with !, which this script cannot match as GitHub does." ;;
 esac
+pathspecs=$(for path in $guest_paths; do printf ':(glob)%s\n' "$path"; done)
 
 # Uncommitted changes to a Guest path would go into the daemon that scripts/sign-dev.sh builds,
 # but into no Guest run.
-set --
-for path in $guest_paths; do
-    set -- "$@" ":(glob)$path"
-done
-dirty=$(git status --porcelain --untracked-files=all -- "$@")
+dirty=$(git status --porcelain --untracked-files=all -- $pathspecs)
 if [ -n "$dirty" ]; then
     fail "these paths that the Guest workflow builds from have uncommitted changes, which no" \
         "Guest run contains: $(printf '%s\n' "$dirty" | cut -c 4- | tr '\n' ' ')Commit and push" \
         "them and wait for their Guest run, or stash them, then try again."
 fi
+# The newest commit in HEAD's history that changed a Guest path: a run whose commit includes it
+# and is HEAD, or an ancestor of HEAD, built files that match HEAD.
+last_change=$(git log -1 --format=%H HEAD -- $pathspecs)
 
 command -v gh > /dev/null 2>&1 ||
     fail "the GitHub CLI (gh) is not installed. Install it from https://cli.github.com."
@@ -106,11 +116,54 @@ gh auth status > /dev/null 2>&1 || fail "the GitHub CLI is not signed in. Run 'g
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# Where a commit stands against HEAD: equal, ancestor, ahead, diverged, or missing.
+relation_to_head() {
+    if [ "$1" = "$head" ]; then
+        echo equal
+    elif ! git cat-file -e "$1^{commit}" 2> /dev/null; then
+        echo missing
+    elif git merge-base --is-ancestor "$1" "$head"; then
+        echo ancestor
+    elif git merge-base --is-ancestor "$head" "$1"; then
+        echo ahead
+    else
+        echo diverged
+    fi
+}
+
+# Advice that names the newest listed run of this repository whose commit includes
+# $last_change and is HEAD, an ancestor of HEAD, or ahead of HEAD; nothing if there is none.
+advice_on_run() {
+    [ -n "$last_change" ] || return 0
+    while read -r id commit status conclusion created url origin; do
+        [ "$origin" = same ] || continue
+        git cat-file -e "$commit^{commit}" 2> /dev/null || continue
+        git merge-base --is-ancestor "$last_change" "$commit" || continue
+        case $(relation_to_head "$commit") in
+            equal | ancestor) pull="" ;;
+            ahead) pull=" run 'git pull --ff-only'," ;;
+            *) continue ;;
+        esac
+        which="Guest run $id of $(short "$commit"), which includes $(short "$last_change"),"
+        if [ "$status" != completed ]; then
+            echo "$which is $status: wait for it ($url),$pull then try again."
+        elif [ "$conclusion" = success ]; then
+            echo "$which succeeded:$pull then try again."
+        else
+            echo "$which ended with '$conclusion': look at $url."
+        fi
+        return 0
+    done < "$work/runs"
+}
+
 # The Guest workflow's runs on the branch, newest first, page by page, until the first that
-# succeeded in this repository. Runs from forks, runs without a head repository, and runs that
-# are queued, in progress, failed, or cancelled are skipped. Each line: id, commit, status,
-# conclusion, creation time, URL, and "same" for a run of this repository.
+# succeeded in this repository and that HEAD contains: built from HEAD or from an ancestor of
+# HEAD. Runs from forks, runs without a head repository, and runs that are queued, in progress,
+# failed, or cancelled are passed over; newer successful runs that HEAD does not contain are
+# skipped and named. Each line: id, commit, status, conclusion, creation time, URL, and "same"
+# for a run of this repository.
 : > "$work/runs"
+: > "$work/skipped"
 run=""
 page=1
 while [ "$page" -le "$maximum_pages" ]; do
@@ -123,27 +176,76 @@ while [ "$page" -le "$maximum_pages" ]; do
              then "same" else "other" end)] | map(tostring) | join(" ")') ||
         fail "could not list the Guest workflow's runs on branch '$branch' (page $page)."
     [ -n "$listed" ] || break
+    # Commits go to git as arguments: only full commit ids are accepted.
+    printf '%s\n' "$listed" | awk 'NF != 7 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9a-f]+$/ ||
+        length($2) != 40 { exit 1 }' ||
+        fail "the runs API listed a Guest run on branch '$branch' (page $page) that this script" \
+            "cannot read."
     printf '%s\n' "$listed" >> "$work/runs"
-    run=$(awk '$4 == "success" && $7 == "same" { print; exit }' "$work/runs")
+    printf '%s\n' "$listed" > "$work/page"
+    while read -r id commit status conclusion created url origin; do
+        [ "$conclusion" = success ] && [ "$origin" = same ] || continue
+        relation=$(relation_to_head "$commit")
+        case $relation in
+            equal | ancestor)
+                run="$id $commit $created $url $relation"
+                break
+                ;;
+        esac
+        echo "$id $commit $relation" >> "$work/skipped"
+    done < "$work/page"
     [ -z "$run" ] || break
     page=$((page + 1))
 done
+count=$(grep -c . "$work/runs" || true)
+
 if [ -z "$run" ]; then
-    count=$(grep -c . "$work/runs" || true)
-    if [ "$page" -gt "$maximum_pages" ]; then
-        fail "none of the newest $count Guest workflow runs on branch '$branch' succeeded in" \
-            "this repository."
+    advice=""
+    wait_advice=yes
+    if [ -s "$work/skipped" ]; then
+        read -r id commit relation < "$work/skipped"
+        newest="the newest successful Guest run on '$branch', $id, built $(short "$commit"),"
+        case $relation in
+            missing)
+                reason="$newest which is not in this repository."
+                advice="Run 'git fetch', then try again."
+                ;;
+            ahead)
+                reason="$newest which is ahead of HEAD $(short "$head")."
+                wait_advice=""
+                if [ "$branch" = "$checked_out" ]; then
+                    advice="Run 'git pull --ff-only', then try again."
+                elif [ -n "$checked_out" ]; then
+                    advice="Check out '$branch' and run 'git pull --ff-only', or run"
+                    advice="$advice scripts/fetch-guest.sh $checked_out."
+                else
+                    advice="Check out '$branch' and run 'git pull --ff-only'."
+                fi
+                ;;
+            *)
+                reason="$newest which is on another line of history than HEAD $(short "$head")."
+                advice="Check out the branch whose guest files you want, or pass the branch that"
+                advice="$advice is checked out."
+                ;;
+        esac
+        reason="$reason No other successful run was built from HEAD or an ancestor of it"
+        reason="$reason ($count runs listed)."
+    elif [ "$page" -gt "$maximum_pages" ]; then
+        reason="none of the newest $count Guest workflow runs on branch '$branch' succeeded in"
+        reason="$reason this repository."
+    else
+        reason="no successful Guest workflow run of this repository found on branch '$branch'"
+        reason="$reason ($count runs listed)."
     fi
-    fail "no successful Guest workflow run of this repository found on branch '$branch'" \
-        "($count runs listed)."
+    # The listed runs are of the branch asked for: they help only when it is checked out.
+    if [ -n "$wait_advice" ] && [ "$branch" = "$checked_out" ]; then
+        run_advice=$(advice_on_run)
+        [ -z "$run_advice" ] || advice=$run_advice
+    fi
+    fail "$reason${advice:+ $advice}"
 fi
 set -- $run
-run_id=$1 run_commit=$2 created_at=$5 run_url=$6
-case $run_id in
-    '' | *[!0-9]*) fail "the runs API gave a run id that is not a number: $run_id." ;;
-esac
-printf '%s\n' "$run_commit" | grep -Eqx '[0-9a-f]{40}' ||
-    fail "the runs API gave run $run_id a commit that is not a full commit id: $run_commit."
+run_id=$1 run_commit=$2 created_at=$3 run_url=$4 relation=$5
 echo "fetch-guest: run $run_id on '$branch', commit $(short "$run_commit"), $created_at"
 
 if [ "$branch" != "$checked_out" ]; then
@@ -154,33 +256,24 @@ if [ "$branch" != "$checked_out" ]; then
         note "HEAD $(short "$head") is detached; the run of '$branch' is checked against it."
     fi
 fi
+while read -r id commit skipped_relation; do
+    case $skipped_relation in
+        missing) where="not in this repository" ;;
+        ahead) where="ahead of HEAD" ;;
+        *) where="on another line of history" ;;
+    esac
+    note "skipped the newer successful run $id of $(short "$commit"), which is $where."
+done < "$work/skipped"
 
 # The run's files match HEAD when the run built HEAD, or an ancestor of HEAD with the same
 # content at every Guest path.
-if [ "$run_commit" != "$head" ]; then
-    git cat-file -e "$run_commit^{commit}" 2> /dev/null ||
-        fail "the run's commit $(short "$run_commit") is not in this repository. Run 'git fetch'," \
-            "then try again."
-    if git merge-base --is-ancestor "$head" "$run_commit"; then
-        fail "the run's commit $(short "$run_commit") is ahead of HEAD $(short "$head")." \
-            "Run 'git pull --ff-only', then try again."
-    fi
-    git merge-base --is-ancestor "$run_commit" "$head" ||
-        fail "the run's commit $(short "$run_commit") and HEAD $(short "$head") are on" \
-            "different lines of history. Check out the branch whose guest files you want, or" \
-            "pass the branch that is checked out."
-    set --
-    for path in $guest_paths; do
-        set -- "$@" ":(glob)$path"
-    done
-    if ! git diff --quiet "$run_commit" "$head" -- "$@"; then
-        changed_paths=$(git diff --name-only "$run_commit" "$head" -- "$@" | head -n 5 |
+if [ "$relation" = ancestor ]; then
+    if ! git diff --quiet "$run_commit" "$head" -- $pathspecs; then
+        changed_paths=$(git diff --name-only "$run_commit" "$head" -- $pathspecs | head -n 5 |
             tr '\n' ' ')
-        changed=$(git log -1 --format=%H "$run_commit..$head" -- "$@")
-        [ -n "$changed" ] || changed=$head
         reason="a path that the Guest workflow builds from changed after the run's commit"
-        reason="$reason $(short "$run_commit"): $changed_paths(last in $(short "$changed")), so"
-        reason="$reason the run's files do not match HEAD $(short "$head")."
+        reason="$reason $(short "$run_commit"): $changed_paths(last in $(short "$last_change")),"
+        reason="$reason so the run's files do not match HEAD $(short "$head")."
         if [ "$branch" != "$checked_out" ]; then
             # A run of the change may exist, but on another branch than the one asked for.
             if [ -n "$checked_out" ]; then
@@ -188,30 +281,13 @@ if [ "$run_commit" != "$head" ]; then
             fi
             fail "$reason HEAD is detached: check out the branch whose guest files you want."
         fi
-        # The newest run of this repository, newer than the selected one, whose commit contains
-        # the change and is HEAD or an ancestor of it.
-        including=""
-        while read -r id commit status conclusion created url origin; do
-            [ "$id" != "$run_id" ] || break
-            [ "$origin" = same ] || continue
-            git cat-file -e "$commit^{commit}" 2> /dev/null || continue
-            if git merge-base --is-ancestor "$changed" "$commit" &&
-                git merge-base --is-ancestor "$commit" "$head"; then
-                including="$id $commit $status $conclusion $url"
-                break
-            fi
-        done < "$work/runs"
-        if [ -z "$including" ]; then
-            fail "$reason No Guest run on '$branch' includes $(short "$changed"): push it, or" \
-                "check that its Guest run started."
+        run_advice=$(advice_on_run)
+        if [ -z "$run_advice" ]; then
+            run_advice="No Guest run on '$branch' includes $(short "$last_change"): push it if it"
+            run_advice="$run_advice is not pushed, or run 'git fetch' and check that its Guest"
+            run_advice="$run_advice run started."
         fi
-        set -- $including
-        if [ "$3" = completed ]; then
-            fail "$reason Guest run $1 of $(short "$2"), which includes that change, ended with" \
-                "'$4': look at $5."
-        fi
-        fail "$reason Guest run $1 of $(short "$2"), which includes that change, is $3: wait" \
-            "for it ($5), then try again."
+        fail "$reason $run_advice"
     fi
     note "run $run_id built $(short "$run_commit"), an ancestor of HEAD $(short "$head"); no" \
         "path that the Guest workflow builds from changed between them, so its files match HEAD."
@@ -224,7 +300,8 @@ for file in $files; do
     [ -f "$work/download/$file" ] || fail "the artifact of run $run_id has no $file."
 done
 for file in Image initramfs.cpio.gz kernel.config manifest.json; do
-    grep -Eq "^[0-9a-f]{64}  $file\$" "$work/download/SHA256SUMS" ||
+    awk -v file="$file" 'NF == 2 && $2 == file && length($1) == 64 && $1 !~ /[^0-9a-f]/ {
+        found = 1 } END { exit !found }' "$work/download/SHA256SUMS" ||
         fail "the SHA256SUMS of run $run_id has no checksum for $file."
 done
 (cd "$work/download" && shasum -a 256 --check --strict SHA256SUMS) ||
