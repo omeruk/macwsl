@@ -275,6 +275,33 @@ platform does").
 | An open call | 10 seconds | Reported as failed, status 4 |
 | Requests | [0025](0025-mac-commands.md)'s 64 per distribution, 100 starts per second in bursts of 200 | Refused, status 126 |
 
+## Development runs
+
+Development runs, not official ones, with `scripts/measure-clipboard-open.sh` through the test
+daemon on test distributions from the cached image, on the owner's Mac, on AC power, without a
+restart, with the guest files of `70d77f3` (Guest run 47342767343). Each figure is the median of
+5 runs, each run itself the median of 20 timings in the guest, with the slowest run in
+parentheses. The `xdg-open` figures use the recording opener and add Part 1's 57.2 ms for
+`NSWorkspace.open`.
+
+| Measurement | Target | First, at `b0f7f80`, load 1.63 | Second, at `da6acbb`, load 2.94 |
+|---|---|---|---|
+| `pbcopy` of 1 KiB, from a guest shell | under 50 ms | not valid: the input was gone | 3.087 ms (3.298 ms): met |
+| `pbcopy` of 1 KiB, typed into a guest shell | under 50 ms | not valid: the input was gone | 2.753 ms (2.764 ms): met |
+| `pbpaste` of 1 MiB, from a guest shell | under 100 ms | 87.810 ms (87.965 ms) | 6.171 ms (6.233 ms): met |
+| `pbpaste` of 1 MiB, typed into a guest shell | under 100 ms | 88.286 ms (88.450 ms) | 6.530 ms (6.627 ms): met |
+| `xdg-open https://…`, from a guest shell, plus 57.2 ms | under 200 ms | 59.028 ms: met | 59.010 ms: met |
+| `xdg-open https://…`, typed, plus 57.2 ms | under 200 ms | 59.426 ms: met | 59.114 ms: met |
+| Cold start to a prompt, against `--without-interop` | adds under 20 ms | -1 ms: met | +15 ms (893.671 against 878.730 ms): met |
+
+In the first run, the input of `pbcopy` was in `/tmp`, which the distribution empties in the
+moments after a cold boot, so every timed `pbcopy` failed at once; the input is now in
+`/var/tmp`, and a timed command that fails ends the measurement. The 88 ms of `pbpaste` were the
+daemon's UTF-8 check, a generic comparison that a debug build runs element by element; it now
+compares with `memcmp`. The cold start's single runs ranged from 843 to 929 ms in the second
+run, more than the difference between the two medians, and pull request A's official run 2
+gave -4 ms; the two come from different runs.
+
 ## Consequences
 
 - **Decisions 10, 12, and 13 bind `pbcopy`, `pbpaste`, and `xdg-open`, not the
