@@ -52,6 +52,23 @@ import Testing
                 == .text([]))
     }
 
+    /// The daemon's check agrees with `ClipboardText.isValidUTF8` on every sample.
+    @Test func checksUTF8AsTheCoreDoes() {
+        let samples: [[UInt8]] = [
+            [], Array("maw-check\n".utf8), Array("ğüşıöç\r\n".utf8), Array("e\u{301}\u{0}".utf8),
+            [0xEF, 0xBF, 0xBD], [0x6D, 0x61, 0x77, 0xFF, 0xFE, 0x21], [0xC0, 0xAF],
+            [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xC4], [0xF0, 0x9F, 0x98, 0x80],
+        ]
+        for sample in samples {
+            #expect(
+                ClipboardRules.isValidUTF8(sample) == ClipboardText.isValidUTF8(sample), "\(sample)"
+            )
+        }
+        let large = [UInt8](repeating: 0x6D, count: ClipboardText.maximumSize)
+        #expect(ClipboardRules.isValidUTF8(large))
+        #expect(!ClipboardRules.isValidUTF8(large + [0xFF]))
+    }
+
     @Test func refusesTextBeyond16MiB() {
         let exact = [UInt8](repeating: 0x61, count: ClipboardText.maximumSize)
         #expect(
