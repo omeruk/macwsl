@@ -105,7 +105,12 @@
             ),
             (.diskImage, ["com.apple.disk-image", "public.disk-image"]),
             (.terminalFile, ["com.apple.terminal.shell-script", "com.apple.terminal.settings"]),
-            (.locationFile, ["com.apple.internet-location"]),
+            // Stored URLs (.webloc, .inetloc, .fileloc, and Windows .url files) and Finder
+            // aliases, which open another location unchecked.
+            (
+                .locationFile,
+                ["public.stored-url", "com.apple.internet-location", "com.apple.resolvable"]
+            ),
             (
                 .profile,
                 [

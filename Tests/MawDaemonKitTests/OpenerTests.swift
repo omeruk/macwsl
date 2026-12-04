@@ -40,7 +40,7 @@ import UniformTypeIdentifiers
         ("command", .terminalFile), ("tool", .terminalFile), ("terminal", .terminalFile),
         ("pkg", .installer), ("mpkg", .installer), ("dmg", .diskImage),
         ("webloc", .locationFile), ("inetloc", .locationFile), ("fileloc", .locationFile),
-        ("mobileconfig", .profile), ("configprofile", .profile),
+        ("url", .locationFile), ("mobileconfig", .profile), ("configprofile", .profile),
         ("provisionprofile", .profile), ("mobileprovision", .profile),
         ("networkconnect", .profile), ("shortcut", .shortcut), ("wflow", .shortcut),
         ("pkpass", .walletPass), ("pkpasses", .walletPass), ("jar", .executable),
@@ -50,6 +50,12 @@ import UniformTypeIdentifiers
         #expect(RefusedTypes.kind(ofExtension: ext, isDirectory: false) == kind, "\(ext)")
         #expect(
             RefusedTypes.kind(ofExtension: ext.uppercased(), isDirectory: false) == kind, "\(ext)")
+    }
+
+    /// A Finder alias has no extension; Launch Services' content type names it.
+    @Test func refusesAFinderAlias() throws {
+        let alias = try #require(UTType("com.apple.alias-file"))
+        #expect(RefusedTypes.kind(of: alias) == .locationFile)
     }
 
     @Test(arguments: [
