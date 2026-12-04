@@ -1,3 +1,9 @@
+#if canImport(FoundationEssentials)
+    import FoundationEssentials
+#else
+    import Foundation
+#endif
+
 /// What `xdg-open` is asked to open, by the rules of decision 13
 /// (docs/decisions/0026-clipboard-and-open.md, decision 4): a URL of an allowed scheme, or a
 /// path. The guest's client classifies its argument with it, and the daemon checks again what
@@ -9,8 +15,9 @@ public enum OpenTarget: Equatable, Sendable {
     /// A path, as given or from a `file:` URL with an empty host or `localhost`, decoded.
     case path(String)
 
-    /// Why an argument cannot be opened.
-    public enum Problem: Error, Equatable, Sendable {
+    /// Why an argument cannot be opened. The guest's client words its own message from the
+    /// refusal code that a problem becomes; these texts serve any other caller.
+    public enum Problem: Error, Equatable, Sendable, LocalizedError {
         /// A URL of another scheme, a `file:` URL of another host, or an `http` or `https` URL
         /// without a host.
         case schemeRefused
@@ -19,6 +26,23 @@ public enum OpenTarget: Equatable, Sendable {
         case invalid
         /// A URL longer than `maximumURLSize`, after percent-encoding.
         case tooLong
+
+        public var errorDescription: String? {
+            switch self {
+            case .schemeRefused:
+                "Only http and https URLs with a host, and mailto URLs, are opened."
+            case .invalid: "The URL or path is not valid."
+            case .tooLong: "The URL is longer than 64 KiB."
+            }
+        }
+
+        public var recoverySuggestion: String? {
+            switch self {
+            case .schemeRefused: "Open the URL in a program on the Mac instead."
+            case .invalid: "Remove control characters and spaces from the URL, or give a path."
+            case .tooLong: "Shorten the URL."
+            }
+        }
     }
 
     /// The longest URL that is opened, in bytes, after percent-encoding.

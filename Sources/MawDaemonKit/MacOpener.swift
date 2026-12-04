@@ -266,8 +266,9 @@
         }
     }
 
-    /// Why an open is refused: the code, and its reason.
-    public struct OpenRefusal: Error, Equatable, Sendable {
+    /// Why an open is refused: the code, and its reason. The guest's client words its own
+    /// message from the code; these texts serve the daemon and its tests.
+    public struct OpenRefusal: Error, Equatable, Sendable, LocalizedError {
         public var refusal: MacRefusal
         public var reason: String?
 
@@ -278,6 +279,26 @@
 
         public init(kind: OpenRefusedKind) {
             self.init(.openTypeRefused, kind.rawValue)
+        }
+
+        public var errorDescription: String? {
+            switch refusal {
+            case .openTypeRefused:
+                "The file is of a type that is not opened: \(reason ?? "refused")."
+            case .openOutsideHome: "The file resolves outside the Mac's home directory."
+            case .openNotFound: "The file does not exist on the Mac."
+            case .notShared: "The path is not under /mnt/mac."
+            default: "The file cannot be opened: \(reason ?? refusal.rawValue)."
+            }
+        }
+
+        public var recoverySuggestion: String? {
+            switch refusal {
+            case .openTypeRefused: "Open it in a program on the Mac yourself if you trust it."
+            case .openOutsideHome, .notShared: "Give a file under the home directory, at /mnt/mac."
+            case .openNotFound: "Check the path."
+            default: nil
+            }
         }
     }
 #endif

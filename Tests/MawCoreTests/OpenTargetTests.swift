@@ -46,6 +46,12 @@ import Testing
         #expect(throws: OpenTarget.Problem.tooLong) { try OpenTarget.classify(encoded) }
     }
 
+    @Test(arguments: [OpenTarget.Problem.schemeRefused, .invalid, .tooLong])
+    func describesEachProblem(_ problem: OpenTarget.Problem) {
+        #expect(problem.errorDescription?.isEmpty == false)
+        #expect(problem.recoverySuggestion?.isEmpty == false)
+    }
+
     @Test(arguments: [
         ("/mnt/mac/Documents/a b.txt", "/mnt/mac/Documents/a b.txt"),
         ("relative/file", "relative/file"),
