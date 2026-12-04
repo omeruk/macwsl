@@ -128,6 +128,11 @@ public enum AgentCommand: Equatable, Sendable {
     public static let macName = "mac"
     /// The interpreter's name, linked as `/run/maw/mac-exec` (`BinfmtEntry.macInterpreter`).
     public static let macInterpreterName = "mac-exec"
+    /// The agent's own name: `/sbin/maw-agent` in the initramfs, `/run/maw/maw-agent` in a
+    /// distribution. Only this name serves or runs a subcommand.
+    public static let agentName = "maw-agent"
+    /// The name that `runuser -l` gives the login-shell helper, as a login shell's.
+    public static let loginShellName = "-maw-agent"
 
     case serve
     case selfTest
@@ -151,6 +156,11 @@ public enum AgentCommand: Equatable, Sendable {
     /// `argv` is the whole argument vector. The binary is `mawpath` when the last path
     /// component of `argv[0]` is exactly `mawpath`; a login shell's name, such as
     /// `-maw-agent`, which `runuser -l` gives the helper, never is.
+    ///
+    /// The server and the subcommands answer to the agent's own name only, `maw-agent`, and
+    /// the subcommands also to `-maw-agent`; any other name gets the usage message, so that a
+    /// link of a name that this build does not know, made by another build, never starts a
+    /// second server (docs/decisions/0026-clipboard-and-open.md, decision 1).
     public init(argv: [String]) {
         let name = argv.first.flatMap { $0.split(separator: "/").last.map(String.init) } ?? ""
         let arguments = Array(argv.dropFirst())
@@ -166,8 +176,12 @@ public enum AgentCommand: Equatable, Sendable {
             self = .mac(.binfmt)
             return
         }
+        guard name == Self.agentName || name == Self.loginShellName else {
+            self = .usage(status: 64)
+            return
+        }
         switch arguments.first {
-        case nil: self = .serve
+        case nil: self = name == Self.agentName ? .serve : .usage(status: 64)
         case "--version": self = .version
         case "self-test": self = .selfTest
         case "mount-mac-share":
