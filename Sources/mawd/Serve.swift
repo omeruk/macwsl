@@ -57,9 +57,49 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("without-interop"), help: .hidden)
     var withoutInterop = false
 
+    /// For the integration tests only: the clipboard requests use a pasteboard of this unique
+    /// name instead of the general one. `mawd install` neither accepts nor writes it
+    /// (docs/decisions/0026-clipboard-and-open.md, decision 8).
+    @Option(name: .customLong("pasteboard-name"), help: .hidden)
+    var pasteboardName: String?
+
+    /// For the integration tests only: open requests are appended to this file instead of
+    /// being opened. `mawd install` neither accepts nor writes it.
+    @Option(name: .customLong("opener-record"), help: .hidden)
+    var openerRecord: String?
+
+    /// For the integration tests only: the owner's session is read from this file's word,
+    /// `unlocked`, `locked`, or `notOnConsole`, instead of from macOS; a missing file refuses.
+    /// `mawd install` neither accepts nor writes it.
+    @Option(name: .customLong("session-state-file"), help: .hidden)
+    var sessionStateFile: String?
+
+    /// The clipboard, the opener, and the session of the built-in requests, from the hidden
+    /// options or from macOS, and the lock monitor to keep alive with them, if any.
+    static func services(
+        pasteboardName: String?, openerRecord: String?, sessionStateFile: String?, log: DaemonLog
+    ) async -> (MacServices, ScreenLockMonitor?) {
+        let clipboard = PasteboardClipboard(name: pasteboardName)
+        let opener: any MacOpener =
+            openerRecord.map { RecordingOpener(path: $0) } ?? WorkspaceOpener()
+        if let sessionStateFile {
+            let session = MacSession(
+                reader: SessionStateFileReader(path: sessionStateFile), log: log)
+            return (MacServices(clipboard: clipboard, opener: opener, session: session), nil)
+        }
+        let session = MacSession(reader: CGSessionReader(), log: log)
+        // Registered on the main thread, whose run loop receives distributed notifications;
+        // a thread that does not run its run loop never sees them (decision record 0026).
+        let monitor = await MainActor.run {
+            ScreenLockMonitor { locked in session.notified(locked: locked) }
+        }
+        return (MacServices(clipboard: clipboard, opener: opener, session: session), monitor)
+    }
+
     /// What distribution machines need for Mac programs: the daemon's own home directory and
-    /// environment, and the guard, which is this executable run as `guard-mac-programs`.
-    static func interop() -> VirtualMachineHandle.InteropFactory? {
+    /// environment, the guard, which is this executable run as `guard-mac-programs`, and the
+    /// services of the clipboard and open requests.
+    static func interop(services: MacServices?) -> VirtualMachineHandle.InteropFactory? {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path else {
             return nil
         }
@@ -69,7 +109,8 @@ struct Serve: AsyncParsableCommand {
             home: home.count > 1 && home.hasSuffix("/") ? String(home.dropLast()) : home,
             daemonEnvironment: ProcessInfo.processInfo.environment,
             programGuard: MacProgramGuardLink(
-                launch: MacProgramGuardLink.launcher(executable: executable)))
+                launch: MacProgramGuardLink.launcher(executable: executable)),
+            services: services)
     }
 
     func validate() throws {
@@ -99,6 +140,12 @@ struct Serve: AsyncParsableCommand {
                     + "sessions will fail until it is signed with scripts/sign-dev.sh and "
                     + "registered again with mawd install")
         }
+
+        // Kept alive for the daemon's life with the services that it feeds.
+        let (services, lockMonitor) = await Self.services(
+            pasteboardName: pasteboardName, openerRecord: openerRecord,
+            sessionStateFile: sessionStateFile, log: log)
+        defer { withExtendedLifetime(lockMonitor) {} }
 
         let clock = ContinuousClock()
         let lifetime = DaemonLifetime(clock: clock, idleTimeout: settings.daemonIdleDuration) {
@@ -131,7 +178,7 @@ struct Serve: AsyncParsableCommand {
                 forwardedPorts: withoutForwarding ? nil : ForwardedPortRegistry(),
                 forwardingChanged: { changesContinuation.yield() },
                 dnsResolver: withoutDNS ? nil : MacDNSResolver(),
-                interop: withoutInterop ? nil : Self.interop()),
+                interop: withoutInterop ? nil : Self.interop(services: services)),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
         let sampler = FigureSampler(

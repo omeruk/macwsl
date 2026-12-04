@@ -1,0 +1,446 @@
+import CMawSystem
+import Darwin
+import Foundation
+import MawCore
+import MawVirtualization
+import Testing
+import os
+
+@testable import MawDaemonKit
+@testable import MawProtocol
+
+/// The daemon's side of the clipboard and open requests
+/// (docs/decisions/0026-clipboard-and-open.md), with a real `DialBackGate` and the test playing
+/// the agent, and a clipboard, an opener, and a session of the test's own: nothing touches the
+/// owner's clipboard or opens anything. In a suite named `Load` (decision record 0018): its
+/// tests wait in blocking reads.
+enum MacBuiltInTests {
+    @Suite(.serialized, .timeLimit(.minutes(2))) struct Load {
+        typealias FakeAgent = MacProgramHostTests.Load.FakeAgent
+
+        final class FakeClipboard: MacClipboard, @unchecked Sendable {
+            let lock = OSAllocatedUnfairLock()
+            var copies: [[UInt8]] = []
+            var pasted: ClipboardPaste = .text([])
+            var copyRefusal: (MacRefusal, reason: String?)?
+
+            func copy(_ bytes: [UInt8]) async -> (MacRefusal, reason: String?)? {
+                lock.withLock {
+                    if let refusal = copyRefusal { return refusal }
+                    if let refusal = ClipboardRules.copyRefusal(bytes) { return (refusal, nil) }
+                    copies.append(bytes)
+                    return nil
+                }
+            }
+
+            func paste() async -> ClipboardPaste { lock.withLock { pasted } }
+        }
+
+        final class FakeOpener: MacOpener, @unchecked Sendable {
+            let lock = OSAllocatedUnfairLock()
+            var opened: [OpenItem] = []
+            var failure: String?
+            /// While set, an open waits until the test releases it.
+            var held: AsyncStream<Void>?
+
+            func open(_ item: OpenItem) async -> String? {
+                if let held = lock.withLock({ held }) {
+                    for await _ in held { break }
+                }
+                return lock.withLock {
+                    opened.append(item)
+                    return failure
+                }
+            }
+        }
+
+        final class Reader: SessionReader, @unchecked Sendable {
+            let lock = OSAllocatedUnfairLock()
+            var reading: SessionReading? = SessionReading(screenLocked: false, onConsole: true)
+            func read() -> SessionReading? { lock.withLock { reading } }
+            func set(_ value: SessionReading?) { lock.withLock { reading = value } }
+        }
+
+        struct Fixture {
+            let agent = FakeAgent()
+            let clipboard = FakeClipboard()
+            let opener = FakeOpener()
+            let reader = Reader()
+            let lines = LogLines()
+            let deadline: AsyncStream<Void>
+            let fireDeadline: AsyncStream<Void>.Continuation
+            let host: MacProgramHost
+
+            init(home: String = NSHomeDirectory()) {
+                (deadline, fireDeadline) = AsyncStream.makeStream(of: Void.self)
+                let deadline = deadline
+                let services = MacServices(
+                    clipboard: clipboard, opener: opener,
+                    session: MacSession(reader: reader, log: lines.log),
+                    openDeadline: {
+                        for await _ in deadline { return }
+                    })
+                host = MacProgramHost(
+                    machine: .distribution(try! DistroName("Test")),
+                    environment: MacProgramHost.Environment(
+                        openChannel: agent.openChannel, gate: agent.gate, home: home,
+                        daemonEnvironment: ["HOME": home], isEnabled: { true },
+                        programGuard: MacProgramGuardLink(
+                            launch: MacProgramGuardTests.inProcessGuard),
+                        endGrace: .milliseconds(500), services: services),
+                    log: lines.log)
+            }
+        }
+
+        static func request(_ program: MacProgram, id: UInt32 = 1) -> ControlMessage {
+            .macStart(
+                MacStart(
+                    id: id, caller: .defaultUser, user: 1000, program: program,
+                    arguments: ["x"], workingDirectory: "/tmp"))
+        }
+
+        /// Sends `bytes` as `streamData` frames, then the end unless `ends` is false.
+        static func send(_ bytes: [UInt8], to descriptor: OwnedDescriptor, ends: Bool = true) throws
+        {
+            var offset = 0
+            while offset < bytes.count {
+                let chunk = bytes[offset..<min(offset + AgentProtocol.streamChunkSize, bytes.count)]
+                try writeAll(
+                    Frame.header(type: .streamData, payloadSize: chunk.count) + chunk,
+                    to: descriptor.rawValue)
+                offset += chunk.count
+            }
+            if ends { try writeAll(FramedStream.endFrame, to: descriptor.rawValue) }
+        }
+
+        @Test func copiesTheGuestsTextUnchanged() async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            #expect(nonces.count == 1)
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            let text = Array("ğüşıöç\r\nmaw-check\u{0}\u{FEFF}".utf8)
+            // `drain` sends the guest's end after the text.
+            try Self.send(text, to: stream, ends: false)
+            // Nothing comes back: the direction to the guest ends at once.
+            #expect(try MacProgramHostTests.Load.drain(stream).isEmpty)
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies } == [text])
+        }
+
+        @Test func pastesTheClipboardsText() async throws {
+            let fixture = Fixture()
+            let text = Array("ğüşıöç\n".utf8)
+            fixture.clipboard.lock.withLock { fixture.clipboard.pasted = .text(text) }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            #expect(try MacProgramHostTests.Load.drain(stream) == text)
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+        }
+
+        /// 16 MiB pass, unchanged.
+        @Test func pastesTheLargestText() async throws {
+            let fixture = Fixture()
+            let text = [UInt8](repeating: UInt8(ascii: "m"), count: ClipboardText.maximumSize)
+            fixture.clipboard.lock.withLock { fixture.clipboard.pasted = .text(text) }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            #expect(try MacProgramHostTests.Load.drain(stream) == text)
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+        }
+
+        @Test func refusesAConcealedItemBeforeAnyStream() async throws {
+            let fixture = Fixture()
+            fixture.clipboard.lock.withLock {
+                fixture.clipboard.pasted = .refused(.clipboardConcealed, reason: nil)
+            }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .clipboardConcealed, reason: nil))
+            #expect(await fixture.host.programCount == 0)
+        }
+
+        /// Nothing is cut: one byte beyond 16 MiB refuses the whole text, and the clipboard is
+        /// unchanged.
+        @Test func refusesACopyBeyond16MiB() async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            let text = [UInt8](repeating: UInt8(ascii: "a"), count: ClipboardText.maximumSize + 1)
+            // The daemon resets the stream once it has more than it takes.
+            _ = startDetachedThread { try? Self.send(text, to: stream) }
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .clipboardTooLarge, reason: nil))
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        @Test func refusesACopyThatIsNotUTF8() async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            try Self.send([0x6D, 0x61, 0x77, 0xFF, 0xFE, 0x21], to: stream, ends: false)
+            _ = try MacProgramHostTests.Load.drain(stream)
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .clipboardNotUTF8, reason: nil))
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        /// A stream that ends without its end, as when the client is killed, changes nothing.
+        @Test func leavesTheClipboardWhenTheStreamBreaks() async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            try Self.send(Array("half".utf8), to: stream, ends: false)
+            stream.close()
+            #expect(
+                try fixture.agent.next() == .macRefused(id: 1, refusal: .unreachable, reason: nil))
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        /// The guest's end while the text arrives: no message follows, nothing is copied, and
+        /// the request is gone.
+        @Test func endsACopyWhenTheGuestEnds() async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            try Self.send(Array("partial".utf8), to: stream, ends: false)
+            try fixture.agent.send(.macEnd(id: 1))
+            // The next request is answered first: nothing about the first one came before it.
+            try fixture.agent.send(Self.request(.open("https://example.com"), id: 2))
+            #expect(try fixture.agent.next() == .macAccepted(id: 2, nonces: []))
+            #expect(try fixture.agent.next() == .macExited(id: 2, exit: .code(0)))
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+            #expect(await fixture.host.programCount == 0)
+        }
+
+        @Test(
+            arguments: [
+                (SessionReading(screenLocked: true, onConsole: true), MacRefusal.sessionLocked),
+                (SessionReading(screenLocked: false, onConsole: false), .notOnConsole),
+                (nil, .notOnConsole),
+            ] as [(SessionReading?, MacRefusal)])
+        func refusesEveryRequestWhileTheSessionIsAway(
+            _ reading: SessionReading?, _ refusal: MacRefusal
+        ) async throws {
+            let fixture = Fixture()
+            fixture.reader.set(reading)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            for (id, program) in [
+                MacProgram.clipboard(.copy), .clipboard(.paste), .open("https://example.com"),
+            ].enumerated() {
+                try fixture.agent.send(Self.request(program, id: UInt32(id + 1)))
+                #expect(
+                    try fixture.agent.next()
+                        == .macRefused(id: UInt32(id + 1), refusal: refusal, reason: nil))
+            }
+            #expect(fixture.opener.lock.withLock { fixture.opener.opened }.isEmpty)
+        }
+
+        /// The screen locked while the text was typed: refused at the end, unchanged.
+        @Test func checksTheSessionAgainBeforeItCopies() async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            fixture.reader.set(SessionReading(screenLocked: true, onConsole: true))
+            try Self.send(Array("typed".utf8), to: stream, ends: false)
+            _ = try MacProgramHostTests.Load.drain(stream)
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .sessionLocked, reason: nil))
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        @Test func opensAURL() async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("https://example.com/ğ")))
+            #expect(try fixture.agent.next() == .macAccepted(id: 1, nonces: []))
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+            #expect(
+                fixture.opener.lock.withLock { fixture.opener.opened }
+                    == [.url("https://example.com/%C4%9F")])
+        }
+
+        @Test(arguments: ["ftp://example.com", "javascript:alert(1)", "https://"])
+        func refusesAURLOfAnotherScheme(_ target: String) async throws {
+            let fixture = Fixture()
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open(target)))
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .openSchemeRefused, reason: nil))
+            #expect(fixture.opener.lock.withLock { fixture.opener.opened }.isEmpty)
+        }
+
+        @Test func opensAFileUnderTheHomeDirectoryAndRefusesARefusedOne() async throws {
+            let home = URL(fileURLWithPath: NSTemporaryDirectory()).appending(
+                path: "maw-builtin-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: home) }
+            try Data("x".utf8).write(to: home.appending(path: "a b.txt"))
+            try Data("x".utf8).write(to: home.appending(path: "run.command"))
+            let fixture = Fixture(home: home.path)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("/mnt/mac/a b.txt")))
+            #expect(try fixture.agent.next() == .macAccepted(id: 1, nonces: []))
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+            try fixture.agent.send(Self.request(.open("/mnt/mac/run.command"), id: 2))
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 2, refusal: .openTypeRefused, reason: "terminalFile"))
+            guard
+                case .file(let path, false)? = fixture.opener.lock.withLock({
+                    fixture.opener.opened.first
+                })
+            else {
+                Issue.record("expected one file")
+                return
+            }
+            #expect(path.hasSuffix("/a b.txt"))
+            #expect(fixture.opener.lock.withLock { fixture.opener.opened.count } == 1)
+        }
+
+        /// The test fires the deadline: no real time passes.
+        @Test func reportsAnOpenThatDoesNotReturn() async throws {
+            let fixture = Fixture()
+            let (held, release) = AsyncStream.makeStream(of: Void.self)
+            fixture.opener.lock.withLock { fixture.opener.held = held }
+            await fixture.host.start()
+            defer {
+                release.finish()
+                Task { await fixture.host.stop() }
+            }
+            try fixture.agent.send(Self.request(.open("https://example.com")))
+            fixture.fireDeadline.yield()
+            guard case .macRefused(1, .openFailed, let reason?) = try fixture.agent.next() else {
+                Issue.record("expected openFailed")
+                return
+            }
+            #expect(reason.contains("did not answer"))
+        }
+
+        @Test func reportsLaunchServicesFailure() async throws {
+            let fixture = Fixture()
+            fixture.opener.lock.withLock { fixture.opener.failure = "no application" }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("mailto:a@b.c")))
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .openFailed, reason: "no application"))
+        }
+
+        /// Decision 11: the log names each request's kind and outcome, and never its text,
+        /// URL, scheme, or path.
+        @Test func logsNoTextURLSchemeOrPath() async throws {
+            let home = URL(fileURLWithPath: NSTemporaryDirectory()).appending(
+                path: "maw-builtin-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: home) }
+            try Data("x".utf8).write(to: home.appending(path: "secret-name.txt"))
+            let fixture = Fixture(home: home.path)
+            fixture.clipboard.lock.withLock {
+                fixture.clipboard.pasted = .text(Array("pasted-secret".utf8))
+            }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+
+            try fixture.agent.send(Self.request(.clipboard(.copy), id: 1))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let copy = try #require(try fixture.agent.dial(nonces).first)
+            try Self.send(Array("copied-secret".utf8), to: copy, ends: false)
+            _ = try MacProgramHostTests.Load.drain(copy)
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+
+            try fixture.agent.send(Self.request(.clipboard(.paste), id: 2))
+            guard case .macAccepted(2, let pasteNonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let paste = try #require(try fixture.agent.dial(pasteNonces).first)
+            _ = try MacProgramHostTests.Load.drain(paste)
+            #expect(try fixture.agent.next() == .macExited(id: 2, exit: .code(0)))
+
+            for (id, target) in [
+                (3, "https://secret-host.example/secret-path"), (4, "secret-scheme://x"),
+                (5, "/mnt/mac/secret-name.txt"),
+            ] {
+                try fixture.agent.send(Self.request(.open(target), id: UInt32(id)))
+                _ = try fixture.agent.next()
+                if id != 4 { _ = try fixture.agent.next() }
+            }
+            let log = fixture.lines.all.joined(separator: "\n")
+            for secret in [
+                "copied-secret", "pasted-secret", "secret-host", "secret-path", "secret-scheme",
+                "https", "secret-name", home.path,
+            ] {
+                #expect(!log.contains(secret), "\(secret) in the log:\n\(log)")
+            }
+            for kind in [
+                "clipboard: copy uid 1000", "clipboard: paste uid 1000", "open: url uid 1000",
+                "open: file uid 1000", "openSchemeRefused",
+            ] {
+                #expect(log.contains(kind), "\(kind) not in the log:\n\(log)")
+            }
+        }
+    }
+}

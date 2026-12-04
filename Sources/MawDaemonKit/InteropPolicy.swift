@@ -113,6 +113,21 @@ public enum MacProgramLogLine {
             + "ran \(milliseconds) ms, \(exit)"
     }
 
+    /// The line for a clipboard or open request (docs/decisions/0026-clipboard-and-open.md,
+    /// decision 7): its kind, such as `clipboard: copy` or `open: url`, the guest user ID, the
+    /// duration once it ran, and `done` or the refusal's code; never the text, the URL, its
+    /// scheme, or the path.
+    public static func builtIn(
+        machine: String, kind: String, guestUser: UInt32?, duration: Duration?, outcome: String
+    ) -> String {
+        let user = guestUser.map(String.init) ?? "unknown"
+        let ran =
+            duration.map {
+                " ran \($0.components.seconds * 1_000 + $0.components.attoseconds / 1_000_000_000_000_000) ms,"
+            } ?? ""
+        return "\(machine): \(kind) uid \(user)\(ran) \(outcome)"
+    }
+
     public static func refused(machine: String, guestUser: UInt32?, refusal: MacRefusal) -> String {
         let user = guestUser.map { "uid \($0)" } ?? "an unknown user"
         return "\(machine): mac: refused a request of \(user): \(refusal.rawValue)"
