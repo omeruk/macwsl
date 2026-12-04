@@ -104,10 +104,10 @@ reference build.
 
 To use a CI build instead of building locally, run `scripts/fetch-guest.sh [<branch>]` from
 the repository's working tree. It downloads the newest successful build of this repository on
-the branch (default `main`) that was built from the checked-out `HEAD` or from an ancestor of
-it, and installs it into `~/Library/Application Support/maw/kernel/` only if it matches `HEAD`:
-the same content at every path of the workflow's `paths: &guest-paths` list, and no uncommitted
-change to those paths. It checks every file against `SHA256SUMS`, and the manifest's
+the branch (default `main`) whose files match the checked-out `HEAD`: built from `HEAD`, or from
+an ancestor of it with the same content at every path of the workflow's `paths: &guest-paths`
+list. It installs it into `~/Library/Application Support/maw/kernel/` only while those paths
+have no uncommitted change, and refuses when no run matches. It checks every file against `SHA256SUMS`, and the manifest's
 `gitCommit` against the run's commit.
 
 ## Building the agent locally

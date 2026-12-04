@@ -107,15 +107,14 @@ scripts/fetch-guest.sh <branch>                   # 3. guest files that CI built
 ```
 
 - `scripts/fetch-guest.sh` takes the newest successful Guest workflow run of this repository on
-  the branch, without a branch `main`, that was built from the checked-out `HEAD` or from an
-  ancestor of it, and names that run's commit in its first line; it names any newer successful
-  run that it skipped. It installs the run's files only if they match `HEAD`: no path that
-  `.github/workflows/guest.yml` watches changed after the run's commit, as a later line then
-  says. Otherwise it refuses and says what to do: `git fetch` or `git pull --ff-only` when the
-  newest run's commit is missing or ahead, or wait for or look at the Guest run that includes
-  the change. It also refuses uncommitted changes to those paths, which
-  step 4 would build into the daemon but no Guest run contains, and files whose `manifest.json`
-  names another commit than the run's.
+  the branch, without a branch `main`, whose files match the checked-out `HEAD`: built from
+  `HEAD`, or from an ancestor of it after which no path that `.github/workflows/guest.yml`
+  watches changed, as a later line then says. It names that run's commit in its first line, and
+  any newer successful run that it skipped. Without such a run it refuses and says what to do:
+  `git fetch` or `git pull --ff-only` when the newest run's commit is missing or ahead, or wait
+  for or look at the Guest run that includes the change. It also refuses uncommitted changes to
+  those paths, which step 4 would build into the daemon but no Guest run contains, and files
+  whose `manifest.json` names another commit than the run's.
 - Step 1 matters because `fetch-guest.sh` replaces the guest files without stopping any
   machine. `maw --shutdown` does nothing when the daemon does not run.
 - Run `scripts/sign-dev.sh` after every later `swift build` or `swift test`, which remove the

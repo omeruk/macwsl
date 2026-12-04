@@ -348,11 +348,11 @@ the guest.
 
 `scripts/fetch-guest.sh` downloads the kernel and initramfs that the Guest workflow built, with
 the signed-in GitHub CLI, from the newest run on a branch whose conclusion is `success`, whose
-head repository is this repository, and whose commit is the checked-out `HEAD` or an ancestor
-of it; runs from forks are never installed. Before the download it refuses that run unless its
-commit has the same content as `HEAD` at every path that the workflow builds from (its
-`paths: &guest-paths` list, read from `HEAD`'s committed workflow), and it refuses while those
-paths have uncommitted changes. After the download it refuses files whose `manifest.json`
+head repository is this repository, and whose commit is the checked-out `HEAD`, or an ancestor
+of it with the same content as `HEAD` at every path that the workflow builds from (its
+`paths: &guest-paths` list, read from `HEAD`'s committed workflow); runs from forks are never
+installed. Without such a run it refuses before any download, and it refuses while those paths
+have uncommitted changes, including ignored source files that a build would compile. After the download it refuses files whose `manifest.json`
 names another commit than the run's, and files that `SHA256SUMS` does not cover or that do not
 match it. It replaces each file by a rename, so that `mawd` never reads a partly written one,
 and checks the installed files against `SHA256SUMS` again; the five files are replaced one by
