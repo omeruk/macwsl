@@ -310,6 +310,9 @@
                     return
                 }
                 executable = macPath
+            case .clipboard, .open:
+                refuse(start, .invalidRequest, on: link)
+                return
             }
             let program = Program(start: start, executable: executable, link: link)
             for _ in start.streams {

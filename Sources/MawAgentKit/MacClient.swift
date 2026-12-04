@@ -140,10 +140,12 @@ public enum MacClient {
         return .request(start, notices: notices)
     }
 
-    /// The line that the client prints for `refusal`.
-    public static func message(for refusal: MacRefusal, reason: String? = nil, program: String)
-        -> String
-    {
+    /// The line that the client prints for `refusal`, after `command`'s name: `mac`, or
+    /// `pbcopy`, `pbpaste`, or `xdg-open` for the built-in requests, whose `program` is the
+    /// target that `xdg-open` was given.
+    public static func message(
+        for refusal: MacRefusal, reason: String? = nil, program: String, command: String = "mac"
+    ) -> String {
         let text: String
         switch refusal {
         case .switchedOff:
@@ -172,6 +174,8 @@ public enum MacClient {
                 + "Mac needs"
         case .invalidEnvironment:
             text = "the variables that MAWENV names, or TERM, cannot be passed to the Mac"
+        case .notShared where command == "xdg-open":
+            text = "\(program) is not under /mnt/mac, so the Mac cannot open it"
         case .notShared:
             text = "\(program) is outside /mnt/mac; only Mac programs under /mnt/mac run on the Mac"
         case .notFound:
@@ -180,8 +184,63 @@ public enum MacClient {
             text = "\(program): \(reason ?? "cannot be run on the Mac")"
         case .invalidRequest:
             text = "the request was refused as malformed"
+        case .sessionLocked:
+            text =
+                "the Mac's screen is locked; the clipboard and opening on the Mac are refused "
+                + "until it is unlocked"
+        case .notOnConsole:
+            text =
+                "the owner's session is not the one at the Mac's screen; the clipboard and "
+                + "opening on the Mac are refused until it is"
+        case .clipboardConcealed:
+            text =
+                "the clipboard holds an item marked concealed or transient, as password "
+                + "managers mark theirs; it is not given to Linux"
+        case .clipboardTooLarge:
+            text =
+                command == "pbcopy"
+                ? "the text is larger than 16 MiB; the clipboard is unchanged"
+                : "the clipboard's text is larger than 16 MiB; nothing was printed"
+        case .clipboardNotUTF8:
+            text =
+                command == "pbcopy"
+                ? "the text is not valid UTF-8; the clipboard is unchanged"
+                : "the clipboard's text cannot be given as valid UTF-8; nothing was printed"
+        case .clipboardUnavailable:
+            text = "the Mac's clipboard is not available: \(reason ?? "macOS refused it")"
+        case .openSchemeRefused:
+            text = "only http, https, and mailto URLs are opened on the Mac"
+        case .openTypeRefused:
+            text =
+                "\(program) is \(describe(reason.flatMap(OpenRefusedKind.init(rawValue:))))"
+                + "; it is not opened on the Mac"
+        case .openOutsideHome:
+            text =
+                "\(program) resolves outside the Mac's home directory; only files and folders "
+                + "under it are opened"
+        case .openNotFound:
+            text = "\(program): no such file or folder on the Mac"
+        case .openFailed:
+            text = "the Mac could not open \(program): \(reason ?? "Launch Services refused it")"
         }
-        return "mac: " + DisplayableText.make(text, replacement: "?", byteLimit: 512) + "\n"
+        return command + ": " + DisplayableText.make(text, replacement: "?", byteLimit: 512) + "\n"
+    }
+
+    /// What a refused file is, in `openTypeRefused`'s message.
+    static func describe(_ kind: OpenRefusedKind?) -> String {
+        switch kind {
+        case .executable: "an executable"
+        case .bundle: "an application or another bundle"
+        case .terminalFile: "a Terminal command or settings file"
+        case .installer: "an installer package"
+        case .diskImage: "a disk image"
+        case .locationFile: "a location file"
+        case .profile: "a configuration profile or a network setting"
+        case .shortcut: "a Shortcuts file"
+        case .walletPass: "a Wallet pass"
+        case .special: "neither a regular file nor a folder"
+        case nil: "of a type that is refused"
+        }
     }
 
     /// Ends the process by `signal`, as the Mac program ended, so that the shell's `$?` is 128
@@ -339,6 +398,9 @@ extension MacClient {
         switch start.program {
         case .named(let name): name
         case .shared(let path): path
+        case .clipboard(.copy): "pbcopy"
+        case .clipboard(.paste): "pbpaste"
+        case .open: "xdg-open"
         }
     }
 
