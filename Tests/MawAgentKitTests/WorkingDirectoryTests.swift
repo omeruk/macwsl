@@ -97,7 +97,7 @@ import Testing
             #expect(plan.path == "/usr/sbin/runuser")
             #expect(
                 plan.argv == [
-                    "/usr/sbin/runuser", "-l", "ayse", "-w", "LANG,TERM", "-s",
+                    "/usr/sbin/runuser", "-l", "ayse", "-w", "BROWSER,LANG,TERM", "-s",
                     SessionPlanner.agentPath, "--", "login-shell", "/mnt/mac/My Projects",
                     fallsBack ? "fall-back" : "exact", "/bin/bash",
                 ])
@@ -121,7 +121,7 @@ import Testing
 
     @Test func startsALoginShellInTheHomeDirectoryThroughRunuserAlone() throws {
         let plan = try SessionPlanner.plan(ExecRequest(program: .loginShell), system: Self.ubuntu())
-        #expect(plan.argv == ["/usr/sbin/runuser", "-l", "ayse", "-w", "LANG"])
+        #expect(plan.argv == ["/usr/sbin/runuser", "-l", "ayse", "-w", "BROWSER,LANG"])
         #expect(!plan.reportsThroughHelper)
     }
 

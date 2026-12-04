@@ -5,7 +5,7 @@
 /// other. Any change to the messages in `ControlMessage`, or to the frames or what a connection
 /// carries after them, increments the version.
 public enum ProtocolVersion {
-    public static let current: UInt32 = 11
+    public static let current: UInt32 = 12
 }
 
 /// Constants of the wire protocol.

@@ -104,7 +104,12 @@ case .mac(let mode):
     #if os(Linux)
         switch MacClient.plan(mode: mode, context: MacClient.current()) {
         case .fail(let status, let message):
-            writeAll(message, to: status == 2 ? STDOUT_FILENO : STDERR_FILENO)
+            // mac's usage, and the built-in commands' --help and --version, go to standard
+            // output.
+            let builtIn = mode == .copy || mode == .paste || mode == .open
+            writeAll(
+                message,
+                to: (builtIn ? status == 0 : status == 2) ? STDOUT_FILENO : STDERR_FILENO)
             exit(status)
         case .request(let start, let notices):
             switch MacClient.run(start, notices: notices) {
@@ -169,11 +174,15 @@ case .serve:
         }
         if length > 0,
             String(decoding: executable[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
-                == MawPathLink.target,
-            let line = MawPathLink.consoleLine(
-                MawPathLink.install(name: AgentCommand.macName), name: AgentCommand.macName)
+                == MawPathLink.target
         {
-            writeLine(line)
+            // mac, pbcopy, pbpaste, xdg-open, and x-www-browser
+            // (docs/decisions/0026-clipboard-and-open.md, decision 1).
+            for name in AgentCommand.linkedNames {
+                if let line = MawPathLink.consoleLine(MawPathLink.install(name: name), name: name) {
+                    writeLine(line)
+                }
+            }
         }
         let listener: OwnedDescriptor
         do {

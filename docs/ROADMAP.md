@@ -15,7 +15,7 @@ pass on a real Apple Silicon Mac.
 | 06b | Distro removal and transfer   | unregister, export, import                                               | Done    |
 | 07 | File sharing and paths         | `/mnt/mac` via virtiofs, cwd translation, `mawpath`                      | Done    |
 | 08 | Networking                     | Port forwarding and `localhost` access from macOS, DNS under VPNs (NAT and DHCP arrived in 05) | Done    |
-| 09 | Interop                        | Run macOS commands from Linux, clipboard, `open`                         | Planned |
+| 09 | Interop                        | Run macOS commands from Linux, clipboard, `open`                         | Done    |
 | 10 | Rosetta                        | Run x86_64 Linux binaries through Rosetta                                 | Planned |
 | 11a | Terminal app foundation      | maw app: title-bar tabs, split panes, command palette, themes, settings (local shell) | Done    |
 | 11b | Linux sessions in the app    | Distribution tabs and profiles, the distributions screen's list and actions, through the daemon | Done    |
@@ -36,4 +36,4 @@ directory at `/mnt/mac`, and the second (#35) translates the working directory, 
 shells in a directory with `systemd-logind`, and adds `mawpath`. Phase 08 is delivered in two
 pull requests: the first (#36) forwards `localhost`, and the second (#37) answers the guest's
 DNS with the Mac's resolver. Phase 09 is delivered in two pull requests: the first (#41) runs Mac
-programs from Linux, and the second adds the clipboard and `open`.
+programs from Linux, and the second (#45) adds the clipboard and `open`.

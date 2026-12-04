@@ -41,17 +41,112 @@ public enum MacRefusal: String, Codable, Equatable, Sendable, CaseIterable, Erro
     case notExecutable
     /// The request is malformed.
     case invalidRequest
+    /// Clipboard and open (docs/decisions/0026-clipboard-and-open.md, decision 5): the owner's
+    /// screen is locked.
+    case sessionLocked
+    /// Clipboard and open: the owner's session is not on the console, as with fast user
+    /// switching, or the daemon cannot read it.
+    case notOnConsole
+    /// Paste: the clipboard's item is marked concealed or transient.
+    case clipboardConcealed
+    /// Copy or paste: the text is larger than `ClipboardText.maximumSize`.
+    case clipboardTooLarge
+    /// Copy or paste: the text is not valid UTF-8, or cannot be given as UTF-8 without loss.
+    case clipboardNotUTF8
+    /// Copy or paste: macOS denies the daemon the clipboard, or the write failed.
+    case clipboardUnavailable
+    /// Open: a URL of a scheme other than `http`, `https`, and `mailto`, or one that is not
+    /// valid.
+    case openSchemeRefused
+    /// Open: a file of a refused type; `reason` is an `OpenRefusedKind`.
+    case openTypeRefused
+    /// Open: the real path lies outside the Mac's home directory.
+    case openOutsideHome
+    /// Open: the file does not exist on the Mac.
+    case openNotFound
+    /// Open: Launch Services did not open it; `reason` is its text.
+    case openFailed
 
-    /// The status a Linux shell reports for it.
+    /// The status a Linux shell reports for it, for a Mac program.
     public var status: Int32 { self == .notFound ? 127 : 126 }
+
+    /// The status for a request of `program`: a Mac program's, as `status`, or the built-in
+    /// command's own (docs/decisions/0026-clipboard-and-open.md, decision 6).
+    public func status(for program: MacProgram) -> Int32 {
+        switch program {
+        case .named, .shared:
+            return status
+        case .clipboard:
+            switch self {
+            case .sessionLocked, .notOnConsole, .clipboardConcealed, .clipboardTooLarge,
+                .clipboardNotUTF8, .clipboardUnavailable:
+                return 1
+            default:
+                return 126
+            }
+        case .open:
+            switch self {
+            case .openNotFound:
+                return 2
+            case .sessionLocked, .notOnConsole, .openSchemeRefused, .openTypeRefused,
+                .openOutsideHome, .openFailed, .notShared:
+                return 4
+            default:
+                return 126
+            }
+        }
+    }
+}
+
+/// What the clipboard request does.
+public enum ClipboardOperation: String, Codable, Equatable, Sendable {
+    /// `pbcopy`: the guest's standard input replaces the clipboard.
+    case copy
+    /// `pbpaste`: the clipboard's text goes to the guest's standard output.
+    case paste
+}
+
+/// Why a file is not opened, in `openTypeRefused`'s reason
+/// (docs/decisions/0026-clipboard-and-open.md, decision 4).
+public enum OpenRefusedKind: String, Equatable, Sendable, CaseIterable {
+    case executable
+    case bundle
+    case terminalFile
+    case installer
+    case diskImage
+    case locationFile
+    case profile
+    case shortcut
+    case walletPass
+    /// A certificate, a keychain, or a key store such as PKCS#12 or PKCS#7.
+    case certificate
+    case font
+    case calendar
+    case contact
+    case book
+    /// Neither a regular file nor a folder.
+    case special
 }
 
 /// What a request runs on the Mac: a program that `mac` names, as given, which the daemon
 /// searches for in the Mac's fixed `PATH` if it has no `/`, or a Mach-O file under `/mnt/mac`,
-/// by its guest path, which the daemon translates from its own home directory.
+/// by its guest path, which the daemon translates from its own home directory. The built-in
+/// requests start no Mac program: the daemon itself reads or writes the clipboard, or opens a
+/// URL or a path under `/mnt/mac` (docs/decisions/0026-clipboard-and-open.md).
 public enum MacProgram: Equatable, Sendable {
     case named(String)
     case shared(String)
+    case clipboard(ClipboardOperation)
+    /// A URL, or an absolute guest path under `/mnt/mac`.
+    case open(String)
+
+    /// Whether the daemon carries out the request itself.
+    public var isBuiltIn: Bool {
+        switch self {
+        case .named, .shared: false
+        case .clipboard, .open: true
+        }
+    }
 }
 
 /// The pseudo-terminal of a Mac program in terminal mode
@@ -126,6 +221,12 @@ public struct MacStart: Equatable, Sendable {
     /// The connections that carry the program's bytes, in the order of `macAccepted`'s nonces
     /// and of the descriptors that the client receives.
     public var streams: [MacStream] {
+        switch program {
+        case .clipboard(.copy): return [.input]
+        case .clipboard(.paste): return [.output]
+        case .open: return []
+        case .named, .shared: break
+        }
         if let terminal {
             return terminal.standardError ? [.terminal] : [.terminal, .error]
         }

@@ -1,7 +1,7 @@
 # Host and guest agent protocol
 
 The host (`mawd`, and the client library in `MawProtocol`) talks to the guest agent,
-`maw-agent`, over vsock. This document specifies protocol version **11**. The code is in
+`maw-agent`, over vsock. This document specifies protocol version **12**. The code is in
 `Sources/MawProtocol` (both sides) and `Sources/MawAgentKit` (the agent). Version 2 added the
 user a session runs as, its program (a command, a shell command line, or a login shell), its
 locale, and the input window, with which `signal` and `resize` overtake queued standard input
@@ -21,7 +21,10 @@ Version 9 adds the DNS channel: the `dns` request and the `dnsQuery` and `dnsAns
 connections as framed byte streams, `streamData` and `streamEnd`
 ([Framed byte streams](#framed-byte-streams)). Version 11 adds the interop channel: the
 `interop` request, the `mac…` messages, and the host's vsock port 19802
-([0025](decisions/0025-mac-commands.md), [Interop](#interop)).
+([0025](decisions/0025-mac-commands.md), [Interop](#interop)). Version 12 adds the clipboard
+and open requests: `macStart`'s programs `clipboard` and `open`, `macAccepted` and
+`macStreams` with no stream, and their refusal codes
+([0026](decisions/0026-clipboard-and-open.md)).
 
 ## Transport
 
@@ -314,7 +317,16 @@ host                                            agent
 4. **The host's port 19801** has a gate of its own, with the same checks as port 19800
    ([Dial-back](#dial-back), item 4): a source port below 1024, a nonce that a waiting
    connection registered, valid for 5 seconds, used once, and compared in constant time.
-5. **Any other message** on the channel, in either direction, is a protocol violation, and
+5. **Clipboard and open.** A `macStart` whose `program` is `{"clipboard": "copy"}`,
+   `{"clipboard": "paste"}`, or `{"open": <target>}` starts no Mac program: the host carries it
+   out itself ([decision record 0026](decisions/0026-clipboard-and-open.md)). It has no
+   `terminal` and no `sharedOutput`. A copy has one stream, `input`; a paste one, `output`; an
+   open none, so that `macAccepted` carries no nonce and `macStreams` a count of 0 without
+   descriptors. The host sends no `macStarted` or `macStopped` for it: it ends with
+   `macExited` and code 0, or with `macRefused`, which may then follow `macAccepted`. The
+   client forwards no signal and no window size for it. An open's target is a URL or an
+   absolute path under `/mnt/mac`.
+6. **Any other message** on the channel, in either direction, is a protocol violation, and
    closes it.
 
 ## DNS
@@ -424,10 +436,10 @@ client        agent                                        host
 
 | Message | Direction | Fields |
 |---------|-----------|--------|
-| `macStart` | client to agent, agent to host | `id`: u32; `caller`: `"root"` or `"defaultUser"`, and `user`: u32, from the agent only; `program`: `{"named": string}` or `{"shared": string}`, a path under `/mnt/mac`; `arguments`: [string], at least `argv[0]`; `environment`: {string: string}, the variables that `MAWENV` names; `workingDirectory`: absolute string; optional `terminal`: `{"rows", "columns": u16 from 1, "type": string?, "standardError": bool}`; optional `sharedOutput`: true |
-| `macAccepted` | host to agent | `id`, `nonces`: 1 to 3 of 64 lowercase hexadecimal digits |
-| `macRefused` | host to agent, agent to client | `id`, `refusal`: a code of `MacRefusal`, optional `reason`: at most 256 bytes, the Mac's `strerror` only |
-| `macStreams` | agent to client | `count`: 1 to 3, with as many descriptors |
+| `macStart` | client to agent, agent to host | `id`: u32; `caller`: `"root"` or `"defaultUser"`, and `user`: u32, from the agent only; `program`: `{"named": string}`, `{"shared": string}`, a path under `/mnt/mac`, `{"clipboard": "copy" or "paste"}`, or `{"open": string}`; `arguments`: [string], at least `argv[0]`; `environment`: {string: string}, the variables that `MAWENV` names; `workingDirectory`: absolute string; optional `terminal`: `{"rows", "columns": u16 from 1, "type": string?, "standardError": bool}`; optional `sharedOutput`: true |
+| `macAccepted` | host to agent | `id`, `nonces`: 0 to 3 of 64 lowercase hexadecimal digits |
+| `macRefused` | host to agent, agent to client | `id`, `refusal`: a code of `MacRefusal`, optional `reason`: at most 256 bytes, the Mac's `strerror`, Launch Services' reason for `openFailed`, or an `OpenRefusedKind` for `openTypeRefused` |
+| `macStreams` | agent to client | `count`: 0 to 3, with as many descriptors |
 | `macStarted` | host to agent, agent to client | `id` |
 | `macStopped` | host to agent, agent to client | `id` |
 | `macExited` | host to agent, agent to client | `id`, and `code`: i32, or `signal`: a signal name; a Mac signal without a name arrives as the code 128 plus its Mac number |
@@ -438,8 +450,14 @@ client        agent                                        host
 The refusal codes are `switchedOff`, `userNotAllowed`, `otherNamespace`, `unreachable`,
 `machineStopping`, `tooManyPrograms`, `tooManyStarts`, `busy`, `argumentsTooLarge`, `notUTF8`,
 `invalidEnvironment`, `notShared`, `notFound` (status 127), `notExecutable`, and `invalidRequest`
-(status 126); the client words each message itself. The limits are in decision record 0025,
-"Limits".
+(status 126); the client words each message itself. The clipboard and open requests add
+`sessionLocked`, `notOnConsole`, `clipboardConcealed`, `clipboardTooLarge`, `clipboardNotUTF8`,
+`clipboardUnavailable`, `openSchemeRefused`, `openTypeRefused`, `openOutsideHome`,
+`openNotFound`, and `openFailed`, whose statuses are those of `pbcopy`, `pbpaste`, and
+`xdg-open` (decision record 0026, decision 6). The kinds of `openTypeRefused` are `executable`,
+`bundle`, `terminalFile`, `installer`, `diskImage`, `locationFile`, `profile`, `shortcut`,
+`walletPass`, `certificate`, `font`, `calendar`, `contact`, `book`, and `special`. The limits
+are in decision records 0025 and 0026, "Limits".
 
 ## Sample
 

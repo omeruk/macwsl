@@ -218,6 +218,19 @@ their security in docs/security.md, "Mac programs from Linux").
   `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`, and one per refusal with its
   code, at most 20 per distribution per 10 seconds, then the count, which is also logged when the
   window ends and when the machine stops (decision record 0025, decision 14).
+- **The clipboard and open.** The host carries out `pbcopy`, `pbpaste`, and `xdg-open` itself,
+  with no Mac process ([decision record 0026](decisions/0026-clipboard-and-open.md)), through
+  `MacServices`, which the daemon creates once and shares with every machine: the clipboard
+  (`PasteboardClipboard`, `NSPasteboard` on the main actor), the opener (`WorkspaceOpener`,
+  `NSWorkspace`), and the owner's session (`MacSession`, fed by `ScreenLockMonitor`, whose
+  observers the daemon registers on its main thread, and a `CGSessionCopyCurrentDictionary`
+  reading per request). Such a request passes `InteropPolicy` and the session check, then runs
+  on a task of its own, so that the channel goes on: a paste reads the clipboard before it
+  accepts, a copy reads its one stream through a socket pair and a `ByteRelay` to its end, at
+  most 16 MiB, and checks the session again before it writes, and an open checks its target
+  (`OpenTarget`, `OpenFileCheck`) and answers once the opener returns, or after 10 seconds
+  (`MacServices.openTimeout`). The log has one line per request, such as
+  `Ubuntu-24.04: clipboard: copy uid 1000 ran 3 ms, done`, within the same window.
 
 ### Terminating one distribution
 
@@ -363,6 +376,14 @@ its own, so that it never shares a file with a distribution's console log: a dis
   distribution machines open no interop channel, so that `scripts/measure-interop.sh` can compare
   a cold start and the agent's idle cost with and without Mac programs. `mawd install` neither
   accepts nor writes it.
+- **`--pasteboard-name <name>`, `--opener-record <file>`, and `--session-state-file <file>`**
+  are hidden options of `mawd serve` for the integration tests only: the clipboard requests use
+  a pasteboard of that name instead of the general one, open requests are appended to the file
+  as lines of JSON instead of being opened, and the owner's session is the file's word,
+  `unlocked`, `locked`, or `notOnConsole`, with a missing file refusing. A daemon under another
+  label than `dev.maw.mawd` without all three refuses every clipboard and open request, so that
+  a test daemon never reaches the owner's clipboard or opens anything. `mawd install` neither
+  accepts nor writes them.
 - **`guard-mac-programs`** is a hidden subcommand that only the daemon starts (see "Mac programs
   from Linux").
 - **Idle exit.** It exits after 5 minutes with no connected client and no running machine

@@ -27,7 +27,10 @@ reviews it as a whole.
   `/mnt/mac` for later (see "Mac programs from Linux"). Interop is on for every distribution,
   installed and imported alike, and only the switch on the Mac, `maw --manage <name>
   --set-interop false`, turns it off. It is not a boundary against guest root or the default
-  user, who can write `distro.json` through `/mnt/mac`.
+  user, who can write `distro.json` through `/mnt/mac`. The same switch governs the Mac's
+  clipboard, which such a distribution reads and writes, and the opening of URLs and files on
+  the Mac (see "The clipboard and opening, from Linux"); their limits hold for `pbcopy`,
+  `pbpaste`, and `xdg-open`, not against the distribution itself.
 - **Downloads are not trusted** until they are verified against a value that maw pins.
 
 ## Entry points
@@ -719,7 +722,8 @@ Since phase 09, a process in a running distribution can start a program on the M
   `binfmt_misc` entries or `mac`. The guest could already make the owner run it through
   `~/Library/LaunchAgents`.
 - **A locked, switched-out, or sleeping Mac.** Commands run while the owner's session is locked
-  or not on the console. Sleep is not handled before phase 12; a request made just before the
+  or not on the console; clipboard and open requests are refused then (see "The clipboard and
+  opening, from Linux"). Sleep is not handled before phase 12; a request made just before the
   Mac sleeps waits until it wakes.
 - **The `binfmt_misc` entries.** `maw-macho-arm64` and `maw-macho-universal`, written by the
   initramfs into `/run/binfmt.d/maw-macos.conf` and registered by the distribution's
@@ -758,6 +762,9 @@ Since phase 09, a process in a running distribution can start a program on the M
   | Stream bytes | framed byte streams; the daemon parses only each frame's 5-byte header; 128 KiB per direction |
   | Signals | the protocol's signal names, to that program's process group or its terminal's foreground group only |
   | Window sizes | 1 to 65,535 rows and columns |
+  | Clipboard text | 16 MiB, valid UTF-8 only, written as one plain-text item |
+  | A URL to open | `http`, `https` with a host, or `mailto`; 64 KiB; no control characters or spaces |
+  | A path to open | under `/mnt/mac` only, translated from the daemon's home directory, resolved, and checked on the open file |
 
 - **The end.** A Mac program receives SIGHUP, and SIGKILL 2 seconds later, when its guest
   process ends, when its machine stops however it stops, when the switch is turned off, and
@@ -775,6 +782,65 @@ Since phase 09, a process in a running distribution can start a program on the M
   streams' bytes are never logged; a unit test and an integration test check the log for each
   of them.
 
+### The clipboard and opening, from Linux
+
+Since phase 09, a running distribution reads and writes the Mac's clipboard through `pbcopy` and
+`pbpaste`, and opens URLs and files on the Mac through `xdg-open`
+([decision record 0026](decisions/0026-clipboard-and-open.md)). The requests travel as Mac
+programs do, with the same caller checks, switch, and limits (see "Mac programs from Linux"),
+and `mawd` carries them out itself, through `NSPasteboard` and `NSWorkspace`; no Mac process is
+started.
+
+- **The clipboard is exposed.** `pbpaste` gives the distribution whatever the owner copies,
+  passwords included, except items marked `org.nspasteboard.ConcealedType` or
+  `org.nspasteboard.TransientType`, which password managers set: `pbpaste` refuses them with
+  status 1. A password manager that does not mark its items exposes them. `pbcopy` replaces the
+  clipboard with one plain-text item. Text is at most 16 MiB in each direction and must be valid
+  UTF-8; nothing is cut or reinterpreted. Clipboard text is never logged.
+- **What can be opened.** `http` and `https` URLs with a host, `mailto` URLs, and files and
+  folders whose real path lies under the owner's home directory. The daemon computes the Mac
+  path from its own home directory, resolves it with `realpath(3)`, symbolic links included,
+  checks that the result is under the home directory, and then checks the open file, not the
+  name again.
+- **What is refused, and why.** Every other URL scheme, which macOS would pass to whatever
+  application claims it. Files with an execute bit or a Mach-O header, and Java archives:
+  opening runs them. Application bundles and every other package: opening launches or installs
+  them. `.command`, `.tool`, and `.terminal` files: Terminal runs their commands. Installer
+  packages and disk images. `.webloc`, `.inetloc`, `.fileloc`, and Windows `.url` files, and
+  Finder aliases, which open another location without these checks. Configuration profiles,
+  network settings, Shortcuts files, Wallet passes, certificates, keychains, and key stores,
+  fonts, calendar files, and contact cards, which macOS installs or imports into a setting or an
+  application after a single confirmation, and books and audiobooks, which Books copies into its
+  library without one. Anything that is neither a regular file nor a folder. The types are
+  checked by UTType, from the name's extension and as Launch Services sees the path, by
+  conformance; the table is in decision record 0026.
+- **These limits are not a boundary against the distribution.** Root and the default user may
+  run any Mac program (see "Mac programs from Linux"), so they can run `mac pbpaste`, which reads
+  concealed items, or `mac open` on any file, while the screen is locked or not. The limits
+  protect the owner from programs that pass text they did not choose to `xdg-open` or
+  `pbpaste`, such as a link in a document. For the same reason, a guest that replaces a
+  component of a path between the daemon's checks and Launch Services' open gains nothing.
+- **A locked or switched-out session.** Clipboard and open requests are refused while the screen
+  is locked, by either of two signals: the distributed `com.apple.screenIsLocked` notifications
+  that the daemon observes, and the undocumented `CGSSessionScreenIsLocked` key of
+  `CGSessionCopyCurrentDictionary`, read for each request. A session that is not on the console
+  (`kCGSessionOnConsoleKey`), or a missing session dictionary, refuses too. macOS itself opens
+  URLs while the screen is locked (decision record 0026). When the two signals disagree for
+  5 seconds or more, `mawd.log` says so. Fast user switching and sleep were not measured; sleep
+  is not handled before phase 12.
+- **The opener reads a file as `mawd`.** To find a Mach-O header, the daemon reads the first
+  bytes of the file it is asked to open, with the privacy permissions that the owner gave
+  `mawd`, as `/mnt/mac` does.
+- **The test daemon's options.** `mawd serve --pasteboard-name`, `--opener-record`, and
+  `--session-state-file` replace the general pasteboard, Launch Services, and the session's
+  signals for the integration tests. A daemon under another label than `dev.maw.mawd` without
+  all three refuses every clipboard and open request. `mawd install` neither accepts nor writes
+  them; whoever can change the LaunchAgent's property list controls the daemon already.
+- **Logging.** One line per request: its kind (`clipboard: copy`, `clipboard: paste`,
+  `open: url`, `open: file`, `open: folder`), the guest user ID, the duration, and the outcome.
+  Clipboard text, URLs, their schemes, and paths are never logged; a unit test and a check of
+  the test daemon's log after the integration runs confirm it.
+
 ## Known gaps
 
 [docs/known-limitations.md](known-limitations.md) lists every deferred item, with its phase.
@@ -786,6 +852,8 @@ Since phase 09, a process in a running distribution can start a program on the M
   distribution's machine (see "Mac programs from Linux").
 - The refusal of processes in containers was shown with `unshare` only; Docker was not
   available in the image.
+- The screen lock is read partly from an undocumented key, and fast user switching and sleep
+  were not measured (see "The clipboard and opening, from Linux").
 - **The agent's port while the agent restarts.**
   - **The window.** On a distribution's machine, systemd restarts the agent 100 ms after it
     exits (`Restart=always`, `RestartSec=100ms`, `Guest/initramfs/init`). Its vsock port, 19799

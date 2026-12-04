@@ -643,6 +643,8 @@ extension ControlMessage: Codable {
     private struct MacProgramFields: Codable {
         var named: String?
         var shared: String?
+        var clipboard: ClipboardOperation?
+        var open: String?
     }
 
     private struct MacStartFields: Codable {
@@ -710,6 +712,8 @@ extension ControlMessage: Codable {
             switch start.program {
             case .named(let name): program = MacProgramFields(named: name)
             case .shared(let path): program = MacProgramFields(shared: path)
+            case .clipboard(let operation): program = MacProgramFields(clipboard: operation)
+            case .open(let target): program = MacProgramFields(open: target)
             }
             try container.encode(
                 MacStartFields(
@@ -875,8 +879,8 @@ extension ControlMessage: Codable {
         case "macAccepted":
             let fields = try container.decode(MacAcceptedFields.self, forKey: key)
             let nonces = fields.nonces.compactMap(DialBackNonce.init(hexadecimal:))
-            guard nonces.count == fields.nonces.count, (1...3).contains(nonces.count) else {
-                throw Self.corrupted("macAccepted needs 1 to 3 nonces of 64 hexadecimal digits")
+            guard nonces.count == fields.nonces.count, (0...3).contains(nonces.count) else {
+                throw Self.corrupted("macAccepted needs 0 to 3 nonces of 64 hexadecimal digits")
             }
             self = .macAccepted(id: fields.id, nonces: nonces)
         case "macRefused":
@@ -888,8 +892,8 @@ extension ControlMessage: Codable {
             self = .macRefused(id: fields.id, refusal: fields.refusal, reason: fields.reason)
         case "macStreams":
             let count = try container.decode(MacStreamsFields.self, forKey: key).count
-            guard (1...3).contains(count) else {
-                throw Self.corrupted("macStreams needs 1 to 3 streams")
+            guard (0...3).contains(count) else {
+                throw Self.corrupted("macStreams needs 0 to 3 streams")
             }
             self = .macStreams(count: count)
         case "macStarted":
@@ -970,10 +974,17 @@ extension ControlMessage: Codable {
     /// non-empty argument vector, an absolute working directory, and a terminal with a size.
     private static func macStart(_ fields: MacStartFields) throws -> MacStart {
         let program: MacProgram
-        switch (fields.program.named, fields.program.shared) {
-        case (let name?, nil) where !name.isEmpty: program = .named(name)
-        case (nil, let path?) where path.hasPrefix("/"): program = .shared(path)
-        default: throw corrupted("macStart needs exactly one program, named or shared")
+        let given = fields.program
+        switch (given.named, given.shared, given.clipboard, given.open) {
+        case (let name?, nil, nil, nil) where !name.isEmpty: program = .named(name)
+        case (nil, let path?, nil, nil) where path.hasPrefix("/"): program = .shared(path)
+        case (nil, nil, let operation?, nil): program = .clipboard(operation)
+        case (nil, nil, nil, let target?) where !target.isEmpty: program = .open(target)
+        default:
+            throw corrupted("macStart needs exactly one program: named, shared, clipboard, or open")
+        }
+        if program.isBuiltIn, fields.terminal != nil || fields.sharedOutput == true {
+            throw corrupted("a clipboard or open request has no terminal and no shared output")
         }
         guard !fields.arguments.isEmpty, fields.workingDirectory.hasPrefix("/") else {
             throw corrupted("macStart needs arguments and an absolute working directory")

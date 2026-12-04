@@ -278,8 +278,24 @@ sees:
   in a terminal on the Mac, so `mac top` and `mac vim` work; otherwise each stream is a pipe on
   the Mac, so `echo x | mac ls` lists one name per line.
 
-The only file on the distribution's disk is the link `/usr/local/bin/mac`; everything else is
-under `/run`. The link dangles while the distribution does not run, and an export contains it.
+- **`pbcopy`, `pbpaste`, `xdg-open`, and `x-www-browser`**, links under `/usr/local/bin` →
+  `/run/maw/maw-agent` that the agent makes as it makes `mac`'s, for the Mac's clipboard and for
+  opening URLs and files on the Mac
+  ([decision record 0026](decisions/0026-clipboard-and-open.md); their limits in
+  [docs/security.md](security.md), "The clipboard and opening, from Linux"). `/usr/local/bin`
+  comes before `/usr/bin` on the default `PATH`, so they take precedence over `xdg-utils` if it
+  is installed; `www-browser` is not linked. `xdg-open` opens `http`, `https`, and `mailto` URLs
+  and files and folders under the home directory, and refuses, among others, applications and
+  other packages, executables, certificates, fonts, calendar files, contact cards, books, and
+  audiobooks, which macOS would install or import.
+- **`BROWSER=xdg-open`** in the environment of every session that maw starts, unless the
+  session's request carries its own, so that Python's `webbrowser` and `sensible-browser` find
+  the opener without a display. ssh sessions into the distribution and systemd services do not
+  get it.
+
+The only files on the distribution's disk are the five links under `/usr/local/bin`; everything
+else is under `/run`. The links dangle while the distribution does not run, and an export
+contains them.
 `maw --manage <name> --set-interop false` switches Mac programs off for a distribution, and
 `maw --import … --set-interop false` imports one with them off. Neither is a boundary against
 the distribution's root or default user, who can switch them on again by writing `distro.json`

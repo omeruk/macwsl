@@ -399,6 +399,36 @@ MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are
 - [docs/decisions/0025-mac-commands.md](docs/decisions/0025-mac-commands.md) describes the design,
   and [docs/security.md](docs/security.md), "Mac programs from Linux", what it allows.
 
+### The Mac's clipboard and opening on the Mac
+
+```sh
+echo hello | pbcopy                      # to the Mac's clipboard; Cmd-V pastes it
+pbpaste > notes.txt                      # from the Mac's clipboard
+xdg-open https://example.com             # in the Mac's default browser
+xdg-open /mnt/mac/Documents/report.pdf   # in its Mac application
+xdg-open .                               # a folder under /mnt/mac in the Finder
+```
+
+- `pbcopy` and `pbpaste` carry plain text, as UTF-8, up to 16 MiB, byte for byte, whatever the
+  Linux locale. Text that is not UTF-8, or larger, is refused with a message, and the clipboard
+  stays as it was.
+- **`pbpaste` gives Linux whatever you copy**, passwords included, except items that a password
+  manager marks as concealed or transient: those it refuses, with status 1.
+- `xdg-open` opens `http`, `https`, and `mailto` URLs, and files and folders whose real path is
+  under your home directory. It refuses other URL schemes, applications and other bundles and
+  packages, executables, Terminal command files, installers, disk images, location files and
+  aliases, configuration profiles, Shortcuts files, Wallet passes, certificates and keychains,
+  fonts, calendar files, contact cards, books, and audiobooks. Programs that open a browser
+  through `xdg-open`, `x-www-browser`, or `BROWSER`, which maw's sessions set to `xdg-open`, such
+  as Python's `webbrowser`, open it on the Mac.
+- While your Mac's screen is locked, all three are refused; Mac programs still run.
+- The switch above turns them off with Mac programs. These limits protect you from programs
+  that pass text they did not choose to `xdg-open` or `pbpaste`; they are not a boundary against
+  the distribution itself, which can run `mac pbpaste` or `mac open`.
+- [docs/decisions/0026-clipboard-and-open.md](docs/decisions/0026-clipboard-and-open.md)
+  describes the design, and [docs/security.md](docs/security.md), "The clipboard and opening,
+  from Linux", what it allows.
+
 ### Managing distributions
 
 ```sh

@@ -103,8 +103,50 @@ import Testing
             AgentCommand(argv: ["-maw-agent", "login-shell", "/tmp", "exact", "/bin/sh"])
                 == .loginShell(["/tmp", "exact", "/bin/sh"]))
         #expect(AgentCommand(argv: ["-mawpath", "x"]) == .usage(status: 64))
-        #expect(AgentCommand(argv: ["/run/maw/mawpath-old"]) == .serve)
+        #expect(AgentCommand(argv: ["/run/maw/mawpath-old"]) == .usage(status: 64))
         #expect(AgentCommand(argv: ["mawpath/maw-agent"]) == .serve)
+    }
+
+    /// Every way that the agent's binary is started on main, each by its argv[0]: the
+    /// initramfs (`Guest/initramfs/init`), the systemd units it writes, the binfmt_misc
+    /// interpreter, the links under /usr/local/bin, and runuser -l's login-shell helper.
+    @Test func keepsEveryWayTheAgentIsStarted() {
+        // The initramfs: /sbin/maw-agent self-test, binfmt-entries, mount-mac-share, and the
+        // respawn fallback of its inittab.
+        #expect(AgentCommand(argv: ["/sbin/maw-agent", "self-test"]) == .selfTest)
+        #expect(
+            AgentCommand(argv: ["/sbin/maw-agent", "binfmt-entries", "/sysroot/run/binfmt.d"])
+                == .binfmtEntries(directory: "/sysroot/run/binfmt.d"))
+        #expect(
+            AgentCommand(argv: ["/sbin/maw-agent", "mount-mac-share", "/sysroot", "maw-mac"])
+                == .mountMacShare(root: "/sysroot", tag: "maw-mac"))
+        #expect(AgentCommand(argv: ["/sbin/maw-agent"]) == .serve)
+        // The systemd units: the server and network-dns.
+        #expect(AgentCommand(argv: ["/run/maw/maw-agent"]) == .serve)
+        #expect(AgentCommand(argv: ["/run/maw/maw-agent", "network-dns"]) == .networkDNS)
+        #expect(AgentCommand(argv: ["/run/maw/maw-agent", "--version"]) == .version)
+        // The binfmt_misc interpreter and the links.
+        #expect(
+            AgentCommand(argv: ["/run/maw/mac-exec", "/mnt/mac/true", "true"]) == .mac(.binfmt))
+        #expect(AgentCommand(argv: ["/usr/local/bin/mac", "true"]) == .mac(.launcher))
+        #expect(AgentCommand(argv: ["mac", "true"]) == .mac(.launcher))
+        #expect(
+            AgentCommand(argv: ["/usr/local/bin/mawpath", "-m", "."]) == .mawpath(["-m", "."]))
+        // runuser -l's login-shell helper.
+        #expect(
+            AgentCommand(argv: ["-maw-agent", "login-shell", "/tmp", "fall-back", "/bin/bash"])
+                == .loginShell(["/tmp", "fall-back", "/bin/bash"]))
+    }
+
+    /// Another name, as a link that an older or a newer build made, never serves or runs a
+    /// subcommand, and neither does the login name without one.
+    @Test func servesOnlyUnderTheAgentsOwnName() {
+        #expect(AgentCommand(argv: ["/usr/local/bin/unknown"]) == .usage(status: 64))
+        #expect(AgentCommand(argv: ["unknown", "self-test"]) == .usage(status: 64))
+        #expect(AgentCommand(argv: ["maw-agent-old"]) == .usage(status: 64))
+        #expect(AgentCommand(argv: ["-maw-agent"]) == .usage(status: 64))
+        #expect(AgentCommand(argv: ["-maw-agent", "self-test"]) == .selfTest)
+        #expect(AgentCommand(argv: [""]) == .usage(status: 64))
     }
 
     @Test func readsTheAgentsSubcommands() {
@@ -117,7 +159,7 @@ import Testing
         #expect(
             AgentCommand(argv: ["maw-agent", "mount-mac-share", "/sysroot"]) == .usage(status: 64))
         #expect(AgentCommand(argv: ["maw-agent", "other"]) == .usage(status: 64))
-        #expect(AgentCommand(argv: []) == .serve)
+        #expect(AgentCommand(argv: []) == .usage(status: 64))
     }
 }
 
@@ -153,6 +195,29 @@ import Testing
                 == "/run/maw/maw-agent")
         #expect(MawPathLink.install(root: root.path(percentEncoded: false)) == .alreadyPresent)
         #expect(MawPathLink.consoleLine(.created) == nil)
+    }
+
+    /// mac, pbcopy, pbpaste, xdg-open, and x-www-browser, as the agent links them at its start;
+    /// an xdg-open that is not maw's is left as it is.
+    @Test func createsEveryLinkedName() throws {
+        defer { cleanUp() }
+        try makeBin()
+        try "#!/bin/sh\n".write(
+            toFile: path("usr/local/bin/xdg-open"), atomically: false, encoding: .utf8)
+        for name in AgentCommand.linkedNames {
+            let outcome = MawPathLink.install(root: root.path(percentEncoded: false), name: name)
+            if name == "xdg-open" {
+                #expect(outcome != .created)
+                #expect(
+                    try String(contentsOfFile: path("usr/local/bin/xdg-open"), encoding: .utf8)
+                        == "#!/bin/sh\n")
+            } else {
+                #expect(outcome == .created, "\(name)")
+                #expect(
+                    try FileManager.default.destinationOfSymbolicLink(
+                        atPath: path("usr/local/bin/\(name)")) == "/run/maw/maw-agent")
+            }
+        }
     }
 
     @Test func leavesAnotherMawpathAsItIs() throws {

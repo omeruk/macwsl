@@ -31,14 +31,19 @@
             /// From SIGHUP to SIGKILL.
             public var endGrace: Duration
             public var limits: InteropPolicy.Limits
+            /// The clipboard, the opener, and the session for the built-in requests; without
+            /// them, as for a test daemon without its test options, those requests are refused.
+            public var services: MacServices?
 
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
                 gate: DialBackGate, home: String, daemonEnvironment: [String: String],
                 isEnabled: @escaping @Sendable () -> Bool, programGuard: MacProgramGuardLink,
                 reopenDelay: Duration = .seconds(1), outputGrace: Duration = .milliseconds(250),
-                endGrace: Duration = .seconds(2), limits: InteropPolicy.Limits = .init()
+                endGrace: Duration = .seconds(2), limits: InteropPolicy.Limits = .init(),
+                services: MacServices? = nil
             ) {
+                self.services = services
                 self.openChannel = openChannel
                 self.gate = gate
                 self.home = home
@@ -85,6 +90,8 @@
         /// Counts the switch's turns off; see `switchedOff()`.
         private var switchGeneration = 0
         private var programs: [UInt32: Program] = [:]
+        /// The clipboard and open requests in progress.
+        private var builtIns: [UInt32: BuiltIn] = [:]
         private var link: ChannelLink?
         private var channelTask: Task<Void, Never>?
         private var isStopped = false
@@ -100,8 +107,8 @@
             macPaths = MacPath(home: environment.home)
         }
 
-        /// The programs that run or start now; for tests.
-        var programCount: Int { programs.count }
+        /// The programs that run or start now, built-in requests included; for tests.
+        var programCount: Int { programs.count + builtIns.count }
 
         public func start() {
             guard !isStopped, channelTask == nil else { return }
@@ -117,6 +124,7 @@
             link?.close()
             link = nil
             endAll(resetStreams: true)
+            for builtIn in builtIns.values { endBuiltIn(builtIn) }
             reportHeldBackLines()
         }
 
@@ -236,6 +244,7 @@
             for (id, program) in programs where program.link === link {
                 end(id, program, resetStreams: true)
             }
+            for builtIn in builtIns.values where builtIn.link === link { endBuiltIn(builtIn) }
             var ending = ChannelLink.Ending.closed
             for await value in endings { ending = value }
             if isStopped { return nil }
@@ -262,6 +271,7 @@
                 }
             case .macEnd(let id):
                 if let program = programs[id] { end(id, program, resetStreams: true) }
+                if let builtIn = builtIns[id] { endBuiltIn(builtIn) }
             default:
                 return false
             }
@@ -270,17 +280,27 @@
 
         // MARK: A program's start
 
+        /// The log's line comes first, so that whoever learns of the refusal finds it logged.
         private func refuse(
             _ start: MacStart, _ refusal: MacRefusal, reason: String? = nil, on link: ChannelLink
         ) {
-            link.send(.control(.macRefused(id: start.id, refusal: refusal, reason: reason)))
-            note(
-                MacProgramLogLine.refused(
-                    machine: "\(machine)", guestUser: start.user, refusal: refusal))
+            defer {
+                link.send(.control(.macRefused(id: start.id, refusal: refusal, reason: reason)))
+            }
+            if start.program.isBuiltIn {
+                note(
+                    MacProgramLogLine.builtIn(
+                        machine: "\(machine)", kind: Self.logKind(start.program, item: nil),
+                        guestUser: start.user, duration: nil, outcome: refusal.rawValue))
+            } else {
+                note(
+                    MacProgramLogLine.refused(
+                        machine: "\(machine)", guestUser: start.user, refusal: refusal))
+            }
         }
 
         private func begin(_ start: MacStart, on link: ChannelLink) async {
-            guard programs[start.id] == nil else {
+            guard programs[start.id] == nil, builtIns[start.id] == nil else {
                 refuse(start, .invalidRequest, on: link)
                 return
             }
@@ -295,9 +315,13 @@
                 terminalType: start.terminal?.type)
             if let refusal = policy.decide(
                 request, interopEnabled: enabled, machineRunning: !isStopped,
-                running: programs.count)
+                running: programs.count + builtIns.count)
             {
                 refuse(start, refusal, on: link)
+                return
+            }
+            if start.program.isBuiltIn {
+                beginBuiltIn(start, on: link)
                 return
             }
             let executable: String
@@ -310,6 +334,9 @@
                     return
                 }
                 executable = macPath
+            case .clipboard, .open:
+                // Handled by `beginBuiltIn` above.
+                return
             }
             let program = Program(start: start, executable: executable, link: link)
             for _ in start.streams {
@@ -632,6 +659,349 @@
 
         private func reportHeldBackLines() {
             for line in logWindow.takeHeldBack(prefix: "\(machine)") { log.notice(line) }
+        }
+    }
+
+    // MARK: Clipboard and open
+
+    /// The clipboard, the opener, and the session that the built-in requests use
+    /// (docs/decisions/0026-clipboard-and-open.md), shared by every machine of the daemon.
+    public struct MacServices: Sendable {
+        public var clipboard: any MacClipboard
+        public var opener: any MacOpener
+        public var session: MacSession
+        /// Returns when an open call has taken too long; 10 seconds, or a test's own.
+        public var openDeadline: @Sendable () async -> Void
+
+        public static let openTimeout = Duration.seconds(10)
+
+        public init(
+            clipboard: any MacClipboard, opener: any MacOpener, session: MacSession,
+            openDeadline: @escaping @Sendable () async -> Void = {
+                try? await Task.sleep(for: MacServices.openTimeout)
+            }
+        ) {
+            self.clipboard = clipboard
+            self.opener = opener
+            self.session = session
+            self.openDeadline = openDeadline
+        }
+    }
+
+    extension MacProgramHost {
+        /// A clipboard or open request, from `macStart` until its outcome is reported.
+        final class BuiltIn: @unchecked Sendable {
+            let start: MacStart
+            let link: ChannelLink
+            var kind: String
+            var pending: DialBackGate.Pending?
+            var relay: ByteRelay?
+            var ended = false
+            let startedAt = ContinuousClock.now
+
+            init(start: MacStart, link: ChannelLink, kind: String) {
+                self.start = start
+                self.link = link
+                self.kind = kind
+            }
+        }
+
+        enum BuiltInOutcome: Equatable {
+            case done
+            case refused(MacRefusal, reason: String?)
+        }
+
+        /// The log's name of a request: never its text, URL, scheme, or path.
+        static func logKind(_ program: MacProgram, item: OpenItem?) -> String {
+            switch program {
+            case .clipboard(let operation): "clipboard: \(operation.rawValue)"
+            case .open: "open: \(item?.logKind ?? "request")"
+            case .named, .shared: "mac"
+            }
+        }
+
+        /// Decides what needs no wait, then carries the request out on a task of its own, so
+        /// that the channel goes on.
+        fileprivate func beginBuiltIn(_ start: MacStart, on link: ChannelLink) {
+            guard let services = environment.services else {
+                // A test daemon without its test options (`mawd serve`, decision record 0026).
+                if case .open = start.program {
+                    refuse(
+                        start, .openFailed, reason: "this daemon opens nothing on the Mac",
+                        on: link)
+                } else {
+                    refuse(
+                        start, .clipboardUnavailable,
+                        reason: "this daemon does not use the Mac's clipboard", on: link)
+                }
+                return
+            }
+            // Decision 10 comes before anything is read or checked.
+            if let refusal = services.session.check() {
+                refuse(start, refusal, on: link)
+                return
+            }
+            let builtIn = BuiltIn(
+                start: start, link: link, kind: Self.logKind(start.program, item: nil))
+            if !start.streams.isEmpty {
+                do {
+                    builtIn.pending = try environment.gate.expect()
+                } catch {
+                    refuse(start, .busy, on: link)
+                    return
+                }
+            }
+            builtIns[start.id] = builtIn
+            Task { [weak self] in await self?.runBuiltIn(start.id, builtIn, services) }
+        }
+
+        private func runBuiltIn(_ id: UInt32, _ builtIn: BuiltIn, _ services: MacServices) async {
+            switch builtIn.start.program {
+            case .open(let target):
+                await open(id, builtIn, target, services)
+            case .clipboard(.paste):
+                switch await services.clipboard.paste() {
+                case .refused(let refusal, let reason):
+                    finish(id, builtIn, .refused(refusal, reason: reason))
+                case .text(let bytes):
+                    await paste(id, builtIn, bytes)
+                }
+            case .clipboard(.copy):
+                await copy(id, builtIn, services)
+            case .named, .shared:
+                finish(id, builtIn, .refused(.invalidRequest, reason: nil))
+            }
+        }
+
+        private func open(
+            _ id: UInt32, _ builtIn: BuiltIn, _ target: String, _ services: MacServices
+        ) async {
+            let item: OpenItem
+            do throws(OpenTarget.Problem) {
+                switch try OpenTarget.classify(target) {
+                case .url(let url):
+                    item = .url(url)
+                case .path(let path):
+                    let check = OpenFileCheck(home: environment.home)
+                    let result = await runOnDedicatedThread { check.check(guestPath: path) }
+                    switch result {
+                    case .success(let checked): item = checked
+                    case .failure(let refusal):
+                        builtIn.kind = "open: file"
+                        finish(id, builtIn, .refused(refusal.refusal, reason: refusal.reason))
+                        return
+                    }
+                }
+            } catch {
+                // The client refuses an invalid target itself; only another agent sends one.
+                builtIn.kind = "open: url"
+                finish(
+                    id, builtIn,
+                    .refused(
+                        error == .schemeRefused ? .openSchemeRefused : .invalidRequest, reason: nil)
+                )
+                return
+            }
+            builtIn.kind = Self.logKind(builtIn.start.program, item: item)
+            let failure = await Self.open(
+                item, with: services.opener, deadline: services.openDeadline)
+            if let failure {
+                finish(id, builtIn, .refused(.openFailed, reason: failure))
+                return
+            }
+            builtIn.link.send(.control(.macAccepted(id: id, nonces: [])))
+            finish(id, builtIn, .done)
+        }
+
+        /// Opens `item`, or gives up once `deadline` returns first; Launch Services' call
+        /// cannot be cancelled and is left to end on its own.
+        static func open(
+            _ item: OpenItem, with opener: any MacOpener,
+            deadline: @escaping @Sendable () async -> Void
+        ) async -> String? {
+            let answered = OSAllocatedUnfairLock(initialState: false)
+            let tasks = OSAllocatedUnfairLock<[Task<Void, Never>]>(initialState: [])
+            let result = await withCheckedContinuation {
+                (continuation: CheckedContinuation<String?, Never>) in
+                @Sendable func answer(_ value: String?) {
+                    let first = answered.withLock { answered in
+                        defer { answered = true }
+                        return !answered
+                    }
+                    if first { continuation.resume(returning: value) }
+                }
+                let opening = Task { answer(await opener.open(item)) }
+                let waiting = Task {
+                    await deadline()
+                    answer("the Mac did not answer within \(MacServices.openTimeout)")
+                }
+                tasks.withLock { $0 = [opening, waiting] }
+            }
+            tasks.withLock { tasks in
+                for task in tasks { task.cancel() }
+            }
+            return result
+        }
+
+        /// Accepts the request with its one stream and waits for the agent's connection.
+        private func connect(_ id: UInt32, _ builtIn: BuiltIn) async -> OwnedDescriptor? {
+            guard let pending = builtIn.pending, !builtIn.ended else {
+                // Ended while the clipboard was read: the request is forgotten all the same.
+                finish(id, builtIn, .refused(.unreachable, reason: nil))
+                return nil
+            }
+            builtIn.link.send(.control(.macAccepted(id: id, nonces: [pending.nonce])))
+            let connection = await environment.gate.connection(for: pending)
+            builtIn.pending = nil
+            guard let connection, !builtIn.ended else {
+                connection?.close()
+                finish(id, builtIn, .refused(.unreachable, reason: nil))
+                return nil
+            }
+            return connection
+        }
+
+        /// Relays `connection` to a socket pair whose other end the daemon reads or writes;
+        /// returns that end and the relay's ending.
+        private func relay(_ builtIn: BuiltIn, _ connection: OwnedDescriptor) -> (
+            OwnedDescriptor, AsyncStream<ByteRelay.Ending>
+        )? {
+            var pair: [Int32] = [-1, -1]
+            guard maw_socketpair(&pair) == 0 else {
+                connection.close()
+                return nil
+            }
+            let (endings, continuation) = AsyncStream.makeStream(of: ByteRelay.Ending.self)
+            guard
+                let relay = ByteRelay.start(
+                    .socket(OwnedDescriptor(pair[1])), stream: connection, role: .host,
+                    finished: { ending in
+                        continuation.yield(ending)
+                        continuation.finish()
+                    })
+            else {
+                Darwin.close(pair[0])
+                return nil
+            }
+            builtIn.relay = relay
+            return (OwnedDescriptor(pair[0]), endings)
+        }
+
+        private static func ending(_ endings: AsyncStream<ByteRelay.Ending>) async
+            -> ByteRelay.Ending
+        {
+            var ending = ByteRelay.Ending.aborted
+            for await value in endings { ending = value }
+            return ending
+        }
+
+        private func paste(_ id: UInt32, _ builtIn: BuiltIn, _ bytes: [UInt8]) async {
+            guard let connection = await connect(id, builtIn) else { return }
+            guard let (ours, endings) = relay(builtIn, connection) else {
+                finish(id, builtIn, .refused(.unreachable, reason: nil))
+                return
+            }
+            let descriptor = ours.rawValue
+            await runOnDedicatedThread {
+                try? writeAll(bytes, to: descriptor)
+                _ = shutdown(descriptor, SHUT_WR)
+            }
+            let ending = await Self.ending(endings)
+            ours.close()
+            finish(id, builtIn, ending == .completed ? .done : .refused(.unreachable, reason: nil))
+        }
+
+        private func copy(_ id: UInt32, _ builtIn: BuiltIn, _ services: MacServices) async {
+            guard let connection = await connect(id, builtIn) else { return }
+            guard let (ours, endings) = relay(builtIn, connection) else {
+                finish(id, builtIn, .refused(.unreachable, reason: nil))
+                return
+            }
+            let descriptor = ours.rawValue
+            // Nothing goes back to the guest: that direction ends at once.
+            _ = shutdown(descriptor, SHUT_WR)
+            let (bytes, exceeded) = await runOnDedicatedThread {
+                Self.readAll(descriptor, limit: ClipboardText.maximumSize)
+            }
+            if exceeded { builtIn.relay?.abort() }
+            let ending = await Self.ending(endings)
+            ours.close()
+            if exceeded {
+                finish(id, builtIn, .refused(.clipboardTooLarge, reason: nil))
+                return
+            }
+            // A stream that ended without its end, as when the client was killed, changes
+            // nothing.
+            guard ending == .completed else {
+                finish(id, builtIn, .refused(.unreachable, reason: nil))
+                return
+            }
+            if let refusal = ClipboardRules.copyRefusal(bytes) {
+                finish(id, builtIn, .refused(refusal, reason: nil))
+                return
+            }
+            // The session may have been locked while the text was typed.
+            if let refusal = services.session.check() {
+                finish(id, builtIn, .refused(refusal, reason: nil))
+                return
+            }
+            if let (refusal, reason) = await services.clipboard.copy(bytes) {
+                finish(id, builtIn, .refused(refusal, reason: reason))
+                return
+            }
+            finish(id, builtIn, .done)
+        }
+
+        /// Reads `descriptor` to its end, or until it has given more than `limit` bytes.
+        static func readAll(_ descriptor: Int32, limit: Int) -> (bytes: [UInt8], exceeded: Bool) {
+            var bytes: [UInt8] = []
+            var buffer = [UInt8](repeating: 0, count: AgentProtocol.streamChunkSize)
+            while true {
+                let count = buffer.withUnsafeMutableBytes {
+                    read(descriptor, $0.baseAddress, $0.count)
+                }
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return (bytes, false) }
+                bytes += buffer[..<count]
+                if bytes.count > limit { return (bytes, true) }
+            }
+        }
+
+        /// Logs the outcome, then reports it unless the guest has gone: whoever learns of it
+        /// finds it logged.
+        private func finish(_ id: UInt32, _ builtIn: BuiltIn, _ outcome: BuiltInOutcome) {
+            guard builtIns[id] === builtIn else { return }
+            builtIns[id] = nil
+            if let pending = builtIn.pending { environment.gate.cancel(pending) }
+            builtIn.pending = nil
+            let message: ControlMessage
+            let word: String
+            switch outcome {
+            case .done:
+                word = "done"
+                message = .macExited(id: id, exit: .code(0))
+            case .refused(let refusal, let reason):
+                word = refusal.rawValue
+                let shown = reason.map {
+                    DisplayableText.make(
+                        $0, replacement: "?", byteLimit: ControlMessage.maximumMacReasonSize)
+                }
+                message = .macRefused(id: id, refusal: refusal, reason: shown)
+            }
+            note(
+                MacProgramLogLine.builtIn(
+                    machine: "\(machine)", kind: builtIn.kind, guestUser: builtIn.start.user,
+                    duration: .now - builtIn.startedAt, outcome: word))
+            if !builtIn.ended { builtIn.link.send(.control(message)) }
+        }
+
+        /// The guest's end, the channel's, or the machine's stop: nothing more is reported,
+        /// and the stream is reset.
+        fileprivate func endBuiltIn(_ builtIn: BuiltIn) {
+            builtIn.ended = true
+            if let pending = builtIn.pending { environment.gate.cancel(pending) }
+            builtIn.pending = nil
+            builtIn.relay?.abort()
         }
     }
 

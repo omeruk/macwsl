@@ -229,9 +229,10 @@ import Testing
     }
 
     /// Version 11 adds the interop channel: `interop`, the `mac…` messages, and vsock port
-    /// 19802 (docs/decisions/0025-mac-commands.md).
-    @Test func speaksVersion11() {
-        #expect(ProtocolVersion.current == 11)
+    /// 19802 (docs/decisions/0025-mac-commands.md). Version 12 adds the clipboard and open
+    /// requests (docs/decisions/0026-clipboard-and-open.md).
+    @Test func speaksVersion12() {
+        #expect(ProtocolVersion.current == 12)
         #expect(AgentProtocol.interopStreamPort == 0x4D5A)
     }
 

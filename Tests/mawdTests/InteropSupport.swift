@@ -122,15 +122,18 @@ extension MawIntegration {
     func terminalTimes(of command: String, count: Int) async throws -> [Double] {
         let session = try interactive(["-d", distribution])
         try #require(await session.waitForPrompt(user: user, host: hostname(of: distribution)))
-        // The end marker is computed, so that the echo of the typed line does not contain it.
+        // The end and failure markers are computed, so that the echo of the typed line does not
+        // contain them. A command that fails at once would pass for a fast one.
         session.type(
             "for i in 1 2 3; do \(command); done; for i in $(seq \(count)); do s=$(date +%s%N);"
-                + " \(command); e=$(date +%s%N); echo \"t $(( (e - s) / 1000 ))\"; done;"
+                + " \(command) || echo \"timed-failed-$((40 + 2))\"; e=$(date +%s%N);"
+                + " echo \"t $(( (e - s) / 1000 ))\"; done;"
                 + " echo \"timed-$((\(count) + 1))-end\"\r")
         try #require(
             await session.waitForOutput(
                 containing: "timed-\(count + 1)-end", timeout: .seconds(120)),
             "\(session.output)")
+        try #require(!session.output.contains("timed-failed-42"), "\(session.output)")
         let times = Self.timedLines(session.output)
         try #require(times.count == count, "\(session.output)")
         session.type("exit\r")

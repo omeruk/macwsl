@@ -83,15 +83,19 @@
             public var daemonEnvironment: [String: String]
             public var isEnabled: @Sendable () -> Bool
             public var programGuard: MacProgramGuardLink
+            /// The clipboard, the opener, and the session, shared by every machine.
+            public var services: MacServices?
 
             public init(
                 home: String, daemonEnvironment: [String: String],
-                isEnabled: @escaping @Sendable () -> Bool, programGuard: MacProgramGuardLink
+                isEnabled: @escaping @Sendable () -> Bool, programGuard: MacProgramGuardLink,
+                services: MacServices? = nil
             ) {
                 self.home = home
                 self.daemonEnvironment = daemonEnvironment
                 self.isEnabled = isEnabled
                 self.programGuard = programGuard
+                self.services = services
             }
         }
 
@@ -100,14 +104,16 @@
             public var home: String
             public var daemonEnvironment: [String: String]
             public var programGuard: MacProgramGuardLink
+            public var services: MacServices?
 
             public init(
                 home: String, daemonEnvironment: [String: String],
-                programGuard: MacProgramGuardLink
+                programGuard: MacProgramGuardLink, services: MacServices? = nil
             ) {
                 self.home = home
                 self.daemonEnvironment = daemonEnvironment
                 self.programGuard = programGuard
+                self.services = services
             }
         }
 
@@ -124,7 +130,7 @@
                 isEnabled: {
                     // Read for every request, so that a change applies at once.
                     ((try? store.metadata(for: name)) ?? nil)?.interopEnabled ?? false
-                }, programGuard: factory.programGuard)
+                }, programGuard: factory.programGuard, services: factory.services)
         }
 
         public init(
@@ -267,7 +273,7 @@
                             connectTimeout: Self.connectTimeout)
                     }, gate: virtualMachine.interopGate, home: interop.home,
                     daemonEnvironment: interop.daemonEnvironment, isEnabled: interop.isEnabled,
-                    programGuard: interop.programGuard),
+                    programGuard: interop.programGuard, services: interop.services),
                 log: log)
             macPrograms.withLock { $0 = started }
             await started.start()
