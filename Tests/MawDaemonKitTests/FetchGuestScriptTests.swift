@@ -9,8 +9,9 @@ import Testing
 /// refusal leaves the installed files as they were.
 ///
 /// The stand-in for gh applies the script's filter with /usr/bin/jq, which macOS includes from
-/// macOS 15; without it the suite is skipped.
-@Suite(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/jq")))
+/// macOS 15; without it the suite is skipped. The tests run one at a time, since each starts many
+/// processes, and suites that measure time run beside them.
+@Suite(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/jq")), .serialized)
 struct FetchGuestScriptTests {
     static let repositoryRoot = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -18,9 +19,9 @@ struct FetchGuestScriptTests {
     // MARK: Selection
 
     @Test func installsTheRunOfHEAD() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head)
         try sandbox.installOldFiles()
@@ -45,9 +46,9 @@ struct FetchGuestScriptTests {
     }
 
     @Test func skipsNewerRunsThatDidNotSucceed() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [
             [
                 FakeRun(id: 11, commit: head, status: "in_progress", conclusion: nil),
@@ -66,9 +67,9 @@ struct FetchGuestScriptTests {
     }
 
     @Test func findsAnOlderSuccessOnALaterPage() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [
             [
                 FakeRun(id: 12, commit: head, conclusion: "failure"),
@@ -88,9 +89,9 @@ struct FetchGuestScriptTests {
 
     @Test(arguments: [FakeRun.Origin.fork, .noHeadRepository])
     func skipsARunOfAnotherRepository(_ origin: FakeRun.Origin) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [
             [FakeRun(id: 9, commit: head, origin: origin), FakeRun(id: 7, commit: head)]
         ])
@@ -107,9 +108,9 @@ struct FetchGuestScriptTests {
     /// skipped, and the newest that HEAD contains is installed.
     @Test(arguments: ["ahead", "diverged", "missing"])
     func installsAnOlderRunThatHEADContains(_ relation: String) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
+        let base = try await sandbox.head()
         var newer = String(String(repeating: "0123456789abcdef", count: 3).prefix(40))
         var arguments: [String] = []
         var head = base
@@ -118,17 +119,17 @@ struct FetchGuestScriptTests {
         ]
         switch relation {
         case "ahead":
-            try sandbox.git("switch", "-q", "-c", "ahead")
-            newer = try sandbox.commitChange(to: "Guest/kernel/config")
-            try sandbox.git("switch", "-q", "main")
+            try await sandbox.git("switch", "-q", "-c", "ahead")
+            newer = try await sandbox.commitChange(to: "Guest/kernel/config")
+            try await sandbox.git("switch", "-q", "main")
             expected.append(
                 "fetch-guest: skipped the newer successful run 9 of \(newer.prefix(12)), which is "
                     + "ahead of HEAD.")
         case "diverged":
             // The owner's case: a branch from main, while main has moved on with a Guest change.
-            newer = try sandbox.commitChange(to: "Guest/kernel/config")
-            try sandbox.git("switch", "-q", "-c", "feature", base)
-            head = try sandbox.commitChange(to: "docs/notes.md")
+            newer = try await sandbox.commitChange(to: "Guest/kernel/config")
+            try await sandbox.git("switch", "-q", "-c", "feature", base)
+            head = try await sandbox.commitChange(to: "docs/notes.md")
             arguments = ["main"]
             expected.append(
                 "fetch-guest: 'main' is not the checked-out branch, 'feature'; its run is checked "
@@ -159,13 +160,13 @@ struct FetchGuestScriptTests {
     /// After a rebase, the newest successful run is on the old line of history; the advice is to
     /// wait for the run of the new HEAD.
     @Test func namesTheRunOfARebasedHEAD() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
-        try sandbox.git("switch", "-q", "-c", "old")
-        let old = try sandbox.commitChange(to: "docs/notes.md")
-        try sandbox.git("switch", "-q", "main")
-        let head = try sandbox.commitChange(to: "docs/other.md")
+        let base = try await sandbox.head()
+        try await sandbox.git("switch", "-q", "-c", "old")
+        let old = try await sandbox.commitChange(to: "docs/notes.md")
+        try await sandbox.git("switch", "-q", "main")
+        let head = try await sandbox.commitChange(to: "docs/other.md")
         try sandbox.publish(pages: [
             [
                 FakeRun(id: 50, commit: head, status: "in_progress", conclusion: nil),
@@ -191,11 +192,11 @@ struct FetchGuestScriptTests {
 
     /// With another branch's run ahead of HEAD, pulling the checked-out branch would not help.
     @Test func refusesAnotherBranchsRunAheadOfHEAD() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
-        let ahead = try sandbox.commitChange(to: "docs/notes.md")
-        try sandbox.git("switch", "-q", "-c", "feature", head)
+        let head = try await sandbox.head()
+        let ahead = try await sandbox.commitChange(to: "docs/notes.md")
+        try await sandbox.git("switch", "-q", "-c", "feature", head)
         try sandbox.publish(pages: [[FakeRun(id: 9, commit: ahead)]])
         try sandbox.publishArtifact(of: 9, commit: ahead)
         try sandbox.installOldFiles()
@@ -216,13 +217,13 @@ struct FetchGuestScriptTests {
     /// A run of a commit after HEAD that includes the change counts too: the advice is to pull
     /// and wait for it.
     @Test func namesARunAheadOfHEADThatIncludesTheChange() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
-        let changed = try sandbox.commitChange(to: "Guest/kernel/config")
-        try sandbox.git("switch", "-q", "-c", "teammate")
-        let later = try sandbox.commitChange(to: "docs/notes.md")
-        try sandbox.git("switch", "-q", "main")
+        let base = try await sandbox.head()
+        let changed = try await sandbox.commitChange(to: "Guest/kernel/config")
+        try await sandbox.git("switch", "-q", "-c", "teammate")
+        let later = try await sandbox.commitChange(to: "docs/notes.md")
+        try await sandbox.git("switch", "-q", "main")
         try sandbox.publish(pages: [
             [
                 FakeRun(id: 60, commit: later, status: "in_progress", conclusion: nil),
@@ -246,9 +247,9 @@ struct FetchGuestScriptTests {
     }
 
     @Test func reportsAListingErrorOnALaterPageAsAFailure() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 9, commit: head, conclusion: "failure")]])
         try sandbox.write(
             "gh: HTTP 502: Bad Gateway\n", to: "pages/2.error", in: sandbox.fake)
@@ -266,9 +267,9 @@ struct FetchGuestScriptTests {
     }
 
     @Test func refusesWhenNoRunSucceededInTenPages() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(
             pages: (1...11).map { [FakeRun(id: 100 - $0, commit: head, conclusion: "failure")] })
         try sandbox.installOldFiles()
@@ -289,14 +290,14 @@ struct FetchGuestScriptTests {
     // MARK: The run's commit against HEAD
 
     @Test func acceptsAnAncestorWithNoGuestPathChange() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
+        let base = try await sandbox.head()
         try sandbox.write("more", to: "docs/notes.md")
         try sandbox.write("daemon", to: "Sources/MawDaemonKit/X.swift")
         try sandbox.write("near miss", to: "Sources/MawCoreExtra/X.swift")
         try sandbox.write("near miss", to: "Guestbook/x")
-        let head = try sandbox.commit("Change paths the Guest workflow does not watch")
+        let head = try await sandbox.commit("Change paths the Guest workflow does not watch")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
         try sandbox.publishArtifact(of: 7, commit: base)
 
@@ -315,12 +316,12 @@ struct FetchGuestScriptTests {
         "Guest/a/b/c", "Sources/MawCore/X.swift", "Package.swift", "scripts/fetch-guest.sh",
     ])
     func refusesAnAncestorWithAGuestPathChange(_ path: String) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
+        let base = try await sandbox.head()
         try sandbox.append("\n# changed\n", to: path)
-        let changed = try sandbox.commit("Change \(path)")
-        let head = try sandbox.commitChange(to: "docs/notes.md")
+        let changed = try await sandbox.commit("Change \(path)")
+        let head = try await sandbox.commitChange(to: "docs/notes.md")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
         try sandbox.publishArtifact(of: 7, commit: base)
         try sandbox.installOldFiles()
@@ -352,11 +353,11 @@ struct FetchGuestScriptTests {
     func namesTheRunThatIncludesTheChange(
         _ status: String, _ conclusion: String?, _ advice: String
     ) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
-        let changed = try sandbox.commitChange(to: "Guest/kernel/config")
-        let head = try sandbox.commitChange(to: "docs/notes.md")
+        let base = try await sandbox.head()
+        let changed = try await sandbox.commitChange(to: "Guest/kernel/config")
+        let head = try await sandbox.commitChange(to: "docs/notes.md")
         try sandbox.publish(pages: [
             [
                 FakeRun(id: 11, commit: head, status: status, conclusion: conclusion),
@@ -382,7 +383,7 @@ struct FetchGuestScriptTests {
     }
 
     @Test func refusesACommitMissingLocally() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
         let missing = String(repeating: "0123456789abcdef", count: 3).prefix(40)
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: String(missing))]])
@@ -402,12 +403,12 @@ struct FetchGuestScriptTests {
     }
 
     @Test func refusesACommitAheadOfHEAD() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
-        try sandbox.git("switch", "-q", "-c", "ahead")
-        let ahead = try sandbox.commitChange(to: "docs/notes.md")
-        try sandbox.git("switch", "-q", "main")
+        let head = try await sandbox.head()
+        try await sandbox.git("switch", "-q", "-c", "ahead")
+        let ahead = try await sandbox.commitChange(to: "docs/notes.md")
+        try await sandbox.git("switch", "-q", "main")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: ahead)]])
         try sandbox.publishArtifact(of: 7, commit: ahead)
         try sandbox.installOldFiles()
@@ -425,12 +426,12 @@ struct FetchGuestScriptTests {
     }
 
     @Test func refusesADivergedCommit() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        try sandbox.git("switch", "-q", "-c", "side")
-        let side = try sandbox.commitChange(to: "docs/notes.md")
-        try sandbox.git("switch", "-q", "main")
-        let head = try sandbox.commitChange(to: "docs/other.md")
+        try await sandbox.git("switch", "-q", "-c", "side")
+        let side = try await sandbox.commitChange(to: "docs/notes.md")
+        try await sandbox.git("switch", "-q", "main")
+        let head = try await sandbox.commitChange(to: "docs/other.md")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: side)]])
         try sandbox.publishArtifact(of: 7, commit: side)
         try sandbox.installOldFiles()
@@ -449,11 +450,11 @@ struct FetchGuestScriptTests {
     }
 
     @Test func acceptsAnotherBranchsRunWithNoGuestPathChange() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
-        try sandbox.git("switch", "-q", "-c", "feature")
-        let head = try sandbox.commitChange(to: "docs/notes.md")
+        let base = try await sandbox.head()
+        try await sandbox.git("switch", "-q", "-c", "feature")
+        let head = try await sandbox.commitChange(to: "docs/notes.md")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
         try sandbox.publishArtifact(of: 7, commit: base)
 
@@ -477,13 +478,13 @@ struct FetchGuestScriptTests {
     /// names the branch that is checked out instead.
     @Test(arguments: [false, true])
     func refusesAnotherBranchsRunWithAGuestPathChange(detached: Bool) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
-        try sandbox.git("switch", "-q", "-c", "feature")
-        let head = try sandbox.commitChange(to: "Guest/kernel/config")
+        let base = try await sandbox.head()
+        try await sandbox.git("switch", "-q", "-c", "feature")
+        let head = try await sandbox.commitChange(to: "Guest/kernel/config")
         if detached {
-            try sandbox.git("switch", "-q", "--detach")
+            try await sandbox.git("switch", "-q", "--detach")
         }
         try sandbox.publish(pages: [
             [
@@ -525,9 +526,9 @@ struct FetchGuestScriptTests {
         let entries = try Self.guestPathEntries()
         #expect(entries.count >= 11, "\(entries)")
         #expect(entries.contains("Guest/**"))
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head)
         try sandbox.installOldFiles()
@@ -547,8 +548,8 @@ struct FetchGuestScriptTests {
                         "push them and wait for their Guest run, or stash them, then try again; ",
                         "Guest runs start only for pull requests and pushes to main."),
                 "\(sample)")
-            try sandbox.git("stash", "-q", "--include-untracked")
-            try sandbox.git("stash", "drop", "-q")
+            try await sandbox.git("stash", "-q", "--include-untracked")
+            try await sandbox.git("stash", "drop", "-q")
         }
         #expect(try sandbox.ghCalls().isEmpty)
         try sandbox.expectUnchangedAndNotDownloaded()
@@ -557,7 +558,7 @@ struct FetchGuestScriptTests {
     /// GitHub reads an entry that starts with `!` as an exclusion, which git's pathspecs
     /// would not; the script refuses rather than match it differently.
     @Test func refusesAnExcludedGuestPath() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
         let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
         let original = try String(contentsOf: workflow, encoding: .utf8)
@@ -565,7 +566,7 @@ struct FetchGuestScriptTests {
             of: "      - 'Guest/**'\n", with: "      - 'Guest/**'\n      - '!Guest/docs/**'\n")
         #expect(excluding != original)
         try excluding.write(to: workflow, atomically: true, encoding: .utf8)
-        _ = try sandbox.commit("Exclude a path")
+        _ = try await sandbox.commit("Exclude a path")
         try sandbox.installOldFiles()
 
         let run = try await sandbox.fetch()
@@ -584,7 +585,7 @@ struct FetchGuestScriptTests {
     /// entry after them too.
     @Test(arguments: ["Sources/MawProtocol/X.swift", "Package.swift"])
     func readsEveryEntryAfterABlankLineOrAComment(_ path: String) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
         let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
         let original = try String(contentsOf: workflow, encoding: .utf8)
@@ -593,9 +594,9 @@ struct FetchGuestScriptTests {
             with: "\n      - 'Package.swift' # the agent's package\n")
         #expect(spaced != original)
         try spaced.write(to: workflow, atomically: true, encoding: .utf8)
-        let base = try sandbox.commit("Space out the list")
+        let base = try await sandbox.commit("Space out the list")
         try sandbox.append("\n// changed\n", to: path)
-        let changed = try sandbox.commit("Change \(path)")
+        let changed = try await sandbox.commit("Change \(path)")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
         try sandbox.publishArtifact(of: 7, commit: base)
         try sandbox.installOldFiles()
@@ -612,7 +613,7 @@ struct FetchGuestScriptTests {
     }
 
     @Test func refusesAGuestPathListItCannotRead() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
         let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
         let original = try String(contentsOf: workflow, encoding: .utf8)
@@ -620,7 +621,7 @@ struct FetchGuestScriptTests {
             of: "      - 'Sources/MawCore/**'\n", with: "      - 'Sources/Maw Core/**'\n")
         #expect(unreadable != original)
         try unreadable.write(to: workflow, atomically: true, encoding: .utf8)
-        let head = try sandbox.commit("Name a path with a space")
+        let head = try await sandbox.commit("Name a path with a space")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head)
         try sandbox.installOldFiles()
@@ -639,7 +640,7 @@ struct FetchGuestScriptTests {
     /// `:(glob)` agrees only on `**` as a whole path component, so the script refuses the rest.
     @Test(arguments: ["Sources/**.swift", "Sources/Maw?ore/**", "Sources/[A-Z]*/**"])
     func refusesAGuestPathItCannotMatch(_ entry: String) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
         let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
         let original = try String(contentsOf: workflow, encoding: .utf8)
@@ -647,7 +648,7 @@ struct FetchGuestScriptTests {
             of: "      - 'Guest/**'\n", with: "      - 'Guest/**'\n      - '\(entry)'\n")
         #expect(changed != original)
         try changed.write(to: workflow, atomically: true, encoding: .utf8)
-        _ = try sandbox.commit("Add \(entry)")
+        _ = try await sandbox.commit("Add \(entry)")
         try sandbox.installOldFiles()
 
         let run = try await sandbox.fetch()
@@ -663,10 +664,11 @@ struct FetchGuestScriptTests {
 
     /// git status leaves out ignored files, but SwiftPM compiles a source file in an ignored
     /// directory such as build/ all the same; ignored files that no build compiles do not count.
-    @Test func refusesAnIgnoredSourceFileThatABuildCompiles() async throws {
-        let sandbox = try Sandbox()
+    @Test(arguments: ["Frames.swift", "My Frames.swift"])
+    func refusesAnIgnoredSourceFileThatABuildCompiles(_ name: String) async throws {
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head)
         try sandbox.write("finder\n", to: "Sources/MawCore/.DS_Store")
@@ -677,7 +679,7 @@ struct FetchGuestScriptTests {
         #expect(accepted.status == 0, "\(accepted)")
 
         try sandbox.installOldFiles()
-        try sandbox.write("// compiled\n", to: "Sources/MawProtocol/build/Frames.swift")
+        try sandbox.write("// compiled\n", to: "Sources/MawProtocol/build/\(name)")
         let run = try await sandbox.fetch()
         #expect(run.status == 1, "\(run)")
         #expect(
@@ -685,16 +687,16 @@ struct FetchGuestScriptTests {
                 == text(
                     "fetch-guest: these paths that the Guest workflow builds from have ",
                     "uncommitted changes, which no Guest run contains: ",
-                    "Sources/MawProtocol/build/Frames.swift Commit and push them and wait for ",
+                    "Sources/MawProtocol/build/\(name) Commit and push them and wait for ",
                     "their Guest run, or stash them, then try again; Guest runs start only for ",
                     "pull requests and pushes to main."))
         try sandbox.expectUnchanged()
     }
 
     @Test func runsThroughASymbolicLink() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head)
         let link = sandbox.home.appending(path: "fetch-guest")
@@ -709,9 +711,9 @@ struct FetchGuestScriptTests {
 
     /// A commit missing locally keeps its advice to fetch, even when an older run of HEAD failed.
     @Test func keepsTheFetchAdviceForAMissingCommit() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         let missing = String(String(repeating: "0123456789abcdef", count: 3).prefix(40))
         try sandbox.publish(pages: [
             [FakeRun(id: 9, commit: missing), FakeRun(id: 8, commit: head, conclusion: "failure")]
@@ -729,11 +731,11 @@ struct FetchGuestScriptTests {
     /// The API lists runs by creation time, which need not follow the commits: a run created
     /// later for an older commit does not hide a run whose files match HEAD.
     @Test func takesAMatchingRunListedAfterAnOlderCommitsRun() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
-        let changed = try sandbox.commitChange(to: "Guest/kernel/config")
-        let head = try sandbox.commitChange(to: "docs/notes.md")
+        let base = try await sandbox.head()
+        let changed = try await sandbox.commitChange(to: "Guest/kernel/config")
+        let head = try await sandbox.commitChange(to: "docs/notes.md")
         try sandbox.publish(pages: [
             [FakeRun(id: 9, commit: base), FakeRun(id: 8, commit: changed)]
         ])
@@ -760,7 +762,7 @@ struct FetchGuestScriptTests {
     /// not uncommitted changes, also when no Guest path is outside Guest/.
     @Test(arguments: [false, true])
     func ignoresIgnoredFilesThatNoBuildCompiles(onlyGuestDirectory: Bool) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
         if onlyGuestDirectory {
             let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
@@ -778,7 +780,8 @@ struct FetchGuestScriptTests {
         }
         try sandbox.write("// dependency\n", to: ".build/checkouts/dependency/Sources/A.swift")
         try sandbox.write("resource fork\n", to: "Sources/MawCore/._Core.swift")
-        let head = try onlyGuestDirectory ? sandbox.commit("Watch Guest/ only") : sandbox.head()
+        let head =
+            try await onlyGuestDirectory ? sandbox.commit("Watch Guest/ only") : sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head)
 
@@ -788,9 +791,9 @@ struct FetchGuestScriptTests {
     }
 
     @Test func namesBothSidesOfAnUncommittedRename() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        try sandbox.git("mv", "Guest/kernel/config", "Guest/kernel/configuration")
+        try await sandbox.git("mv", "Guest/kernel/config", "Guest/kernel/configuration")
         try sandbox.installOldFiles()
 
         let run = try await sandbox.fetch()
@@ -804,11 +807,11 @@ struct FetchGuestScriptTests {
     }
 
     @Test func refusesAShallowClone() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        _ = try sandbox.commitChange(to: "docs/notes.md")
+        _ = try await sandbox.commitChange(to: "docs/notes.md")
         let shallow = sandbox.root.appending(path: "shallow", directoryHint: .isDirectory)
-        try sandbox.git(
+        try await sandbox.git(
             "clone", "-q", "--depth", "1",
             "file://\(sandbox.repository.path(percentEncoded: false))",
             shallow.path(percentEncoded: false))
@@ -826,9 +829,9 @@ struct FetchGuestScriptTests {
     }
 
     @Test func suggestsADispatchWhenTheArtifactCannotBeDownloaded() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.installOldFiles()
 
@@ -843,8 +846,46 @@ struct FetchGuestScriptTests {
         try sandbox.expectUnchanged()
     }
 
+    @Test func refusesWhenGitStatusFails() async throws {
+        let sandbox = try await Sandbox()
+        defer { sandbox.remove() }
+        try Data("not an index".utf8).write(to: sandbox.repository.appending(path: ".git/index"))
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == "fetch-guest: could not read the status of the working tree with git status.")
+        #expect(try sandbox.ghCalls().isEmpty)
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    /// Runs created while the script reads move older runs to later pages; a run read twice
+    /// counts once.
+    @Test func countsARunListedOnTwoPagesOnce() async throws {
+        let sandbox = try await Sandbox()
+        defer { sandbox.remove() }
+        let head = try await sandbox.head()
+        try sandbox.publish(pages: [
+            [FakeRun(id: 9, commit: head, conclusion: "failure")],
+            [FakeRun(id: 9, commit: head, conclusion: "failure")],
+        ])
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last?.hasPrefix(
+                text(
+                    "fetch-guest: no successful Guest workflow run of this repository found on ",
+                    "branch 'main' (1 run listed)."))
+                == true, "\(run)")
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
     @Test func refusesOutsideAGitCheckout() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
         let plain = sandbox.root.appending(path: "plain", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(
@@ -870,10 +911,10 @@ struct FetchGuestScriptTests {
     // MARK: The downloaded files
 
     @Test func refusesFilesBuiltFromAnotherCommit() async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let base = try sandbox.head()
-        let head = try sandbox.commitChange(to: "docs/notes.md")
+        let base = try await sandbox.head()
+        let head = try await sandbox.commitChange(to: "docs/notes.md")
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head, manifestCommit: base)
         try sandbox.installOldFiles()
@@ -888,11 +929,11 @@ struct FetchGuestScriptTests {
         try sandbox.expectUnchanged()
     }
 
-    @Test(arguments: [Corruption.changedImage, .missingChecksum, .misnamedChecksum])
+    @Test(arguments: [Corruption.changedImage, .missingChecksum, .misnamedChecksum, .extraChecksum])
     func refusesFilesThatDoNotMatchTheirChecksums(_ corruption: Corruption) async throws {
-        let sandbox = try Sandbox()
+        let sandbox = try await Sandbox()
         defer { sandbox.remove() }
-        let head = try sandbox.head()
+        let head = try await sandbox.head()
         try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
         try sandbox.publishArtifact(of: 7, commit: head, corruption: corruption)
         try sandbox.installOldFiles()
@@ -906,6 +947,10 @@ struct FetchGuestScriptTests {
                         "fetch-guest: the files from run 7 do not match their SHA256SUMS.",
                     .missingChecksum:
                         "fetch-guest: the SHA256SUMS of run 7 has no checksum for manifest.json.",
+                    .extraChecksum:
+                        text(
+                            "fetch-guest: the SHA256SUMS of run 7 lists other files than the ",
+                            "four guest files."),
                     .misnamedChecksum:
                         text(
                             "fetch-guest: the SHA256SUMS of run 7 has no checksum for ",
@@ -979,7 +1024,7 @@ struct FakeRun: Sendable {
     }
 }
 
-enum Corruption: Sendable { case changedImage, missingChecksum, misnamedChecksum }
+enum Corruption: Sendable { case changedImage, missingChecksum, misnamedChecksum, extraChecksum }
 
 /// A temporary directory with a git repository that holds the script and the real guest.yml,
 /// a stand-in `gh` first on PATH, its answers, and a kernel directory.
@@ -1044,7 +1089,7 @@ struct Sandbox {
         "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
     ]
 
-    init() throws {
+    init() async throws {
         // The physical path, as the script's `pwd -P` gives it: /private/var, not /var.
         let resolved = realpath(FileManager.default.temporaryDirectory.path, nil)
         defer { free(resolved) }
@@ -1061,7 +1106,7 @@ struct Sandbox {
         try #"{"workflow_runs": []}"#.write(
             to: fake.appending(path: "pages/empty.json"), atomically: true, encoding: .utf8)
 
-        try git("init", "-q", "-b", "main")
+        try await git("init", "-q", "-b", "main")
         let source = FetchGuestScriptTests.repositoryRoot
         for path in ["scripts/fetch-guest.sh", ".github/workflows/guest.yml", ".gitignore"] {
             let destination = repository.appending(path: path)
@@ -1073,7 +1118,7 @@ struct Sandbox {
         try write("// core\n", to: "Sources/MawCore/Core.swift")
         try write("// package\n", to: "Package.swift")
         try write("notes\n", to: "docs/notes.md")
-        _ = try commit("Begin")
+        _ = try await commit("Begin")
     }
 
     func remove() {
@@ -1083,7 +1128,7 @@ struct Sandbox {
     // MARK: Git
 
     @discardableResult
-    func git(_ arguments: String...) throws -> String {
+    func git(_ arguments: String...) async throws -> String {
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/git")
         process.arguments = arguments
@@ -1098,12 +1143,9 @@ struct Sandbox {
         process.standardOutput = output
         process.standardError = output
         try process.run()
-        // Bounded: a git that waits for a lock or a prompt fails the test instead of hanging it.
-        let deadline = Date().addingTimeInterval(30)
-        while process.isRunning, Date() < deadline {
-            usleep(10_000)
-        }
-        let finished = !process.isRunning
+        // Awaited, not waited for on a thread of the cooperative pool, which other suites' tests
+        // share; bounded, so that a git that waits for a lock or a prompt fails the test.
+        let finished = await process.waitForExit(within: .seconds(30))
         if !finished {
             process.terminate()
         }
@@ -1114,18 +1156,18 @@ struct Sandbox {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func head() throws -> String { try git("rev-parse", "HEAD") }
+    func head() async throws -> String { try await git("rev-parse", "HEAD") }
 
-    func commit(_ message: String) throws -> String {
-        try git("add", "-A")
-        try git("commit", "-q", "-m", message)
-        return try head()
+    func commit(_ message: String) async throws -> String {
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", message)
+        return try await head()
     }
 
     /// Appends a line to a file and commits it.
-    func commitChange(to path: String) throws -> String {
+    func commitChange(to path: String) async throws -> String {
         try append("\(UUID().uuidString)\n", to: path)
-        return try commit("Change \(path)")
+        return try await commit("Change \(path)")
     }
 
     func write(_ text: String, to path: String, in directory: URL? = nil) throws {
@@ -1172,6 +1214,10 @@ struct Sandbox {
         switch corruption {
         case .changedImage: files["Image"]! += "changed\n"
         case .missingChecksum: sums.removeAll { $0.hasSuffix("  manifest.json\n") }
+        case .extraChecksum:
+            files["extra.bin"] = "extra\n"
+            let digest = SHA256.hash(data: Data("extra\n".utf8))
+            sums.append(digest.map { String(format: "%02x", $0) }.joined() + "  extra.bin\n")
         case .misnamedChecksum:
             // A name that the unescaped pattern initramfs.cpio.gz would match.
             sums = sums.map {

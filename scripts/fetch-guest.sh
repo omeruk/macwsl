@@ -116,16 +116,25 @@ runs_start="Guest runs start only for pull requests and pushes to main."
 # but into no Guest run.
 # git status leaves out ignored files, but SwiftPM compiles a source file in an ignored directory
 # such as build/ all the same; Guest/ is built by Guest/build.sh, whose output is ignored.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Writes git status for the given arguments to $work/status, one entry a line, names unquoted;
+# a failure of git status ends the script rather than pass for a clean tree.
 status() {
-    git -c core.quotePath=false status --porcelain --no-renames --untracked-files=all "$@"
+    git status --porcelain -z --no-renames --untracked-files=all "$@" > "$work/status.z" ||
+        fail "could not read the status of the working tree with git status."
+    tr '\0' '\n' < "$work/status.z" > "$work/status"
 }
-dirty=$(status -- $pathspecs | cut -c 4-)
+status -- $pathspecs
+dirty=$(cut -c 4- "$work/status")
 source_pathspecs=$(printf '%s\n' "$pathspecs" | grep -v '^:(glob)Guest/' || true)
 ignored=""
 if [ -n "$source_pathspecs" ]; then
+    status --ignored -- $source_pathspecs
     # SwiftPM skips hidden files, such as the ._ files that macOS writes on other volumes.
-    ignored=$(status --ignored -- $source_pathspecs | sed -n 's/^!! //p' |
-        grep -Ev '(^|/)\.' | grep -E '\.(swift|c|cc|cpp|h|m|mm|s|S|modulemap)$' || true)
+    ignored=$(sed -n 's/^!! //p' "$work/status" | grep -Ev '(^|/)\.' |
+        grep -E '\.(swift|c|cc|cpp|h|m|mm|s|S|modulemap)$' || true)
 fi
 dirty=$(printf '%s\n%s\n' "$dirty" "$ignored" | grep . || true)
 if [ -n "$dirty" ]; then
@@ -140,9 +149,6 @@ last_change=$(git rev-list -1 HEAD -- $pathspecs)
 command -v gh > /dev/null 2>&1 ||
     fail "the GitHub CLI (gh) is not installed. Install it from https://cli.github.com."
 gh auth status > /dev/null 2>&1 || fail "the GitHub CLI is not signed in. Run 'gh auth login'."
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 # Where a commit stands against HEAD: equal, ancestor, ahead, diverged, or missing.
 relation_to_head() {
@@ -210,8 +216,12 @@ while [ "$page" -le "$maximum_pages" ]; do
         length($2) != 40 { exit 1 }' ||
         fail "the runs API listed a Guest run on branch '$branch' (page $page) that this script" \
             "cannot read."
-    printf '%s\n' "$listed" >> "$work/runs"
-    printf '%s\n' "$listed" > "$work/page"
+    # Runs created while the script reads move older runs to later pages: a run read twice
+    # counts once.
+    printf '%s\n' "$listed" | awk -v runs="$work/runs" '
+        BEGIN { while ((getline line < runs) > 0) { split(line, field, " "); seen[field[1]] = 1 } }
+        !($1 in seen) { seen[$1] = 1; print }' > "$work/page"
+    cat "$work/page" >> "$work/runs"
     while read -r id commit status conclusion created url origin; do
         [ "$conclusion" = success ] && [ "$origin" = same ] || continue
         relation=$(relation_to_head "$commit")
@@ -363,6 +373,9 @@ for file in Image initramfs.cpio.gz kernel.config manifest.json; do
         found = 1 } END { exit !found }' "$work/download/SHA256SUMS" ||
         fail "the SHA256SUMS of run $run_id has no checksum for $file."
 done
+# Only the four files are installed; the check after the install covers every line.
+awk 'NF > 0 { lines++ } END { exit lines != 4 }' "$work/download/SHA256SUMS" ||
+    fail "the SHA256SUMS of run $run_id lists other files than the four guest files."
 (cd "$work/download" && shasum -a 256 --check --strict SHA256SUMS) ||
     fail "the files from run $run_id do not match their SHA256SUMS."
 manifest_commit=$(plutil -extract gitCommit raw -o - "$work/download/manifest.json" 2> /dev/null) ||
