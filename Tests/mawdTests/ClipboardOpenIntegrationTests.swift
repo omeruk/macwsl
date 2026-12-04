@@ -47,6 +47,19 @@ struct ClipboardOpenIntegrationTests {
         maw.daemonLog().split(separator: "\n").filter { $0.contains(": open: ") }
     }
 
+    /// Whether the test pasteboard holds exactly `expected`; records what it holds otherwise.
+    func pasteboardIs(
+        _ expected: [UInt8], sourceLocation: SourceLocation = #_sourceLocation
+    ) async -> Bool {
+        let bytes = await maw.pasteboardBytes()
+        if bytes != expected {
+            Issue.record(
+                "the test pasteboard holds \(bytes.map { String(decoding: $0, as: UTF8.self) }.debugDescription)",
+                sourceLocation: sourceLocation)
+        }
+        return bytes == expected
+    }
+
     func shellSession() async throws -> InteractiveSession {
         let session = try maw.interactive(["-d", maw.distribution])
         try #require(
@@ -81,19 +94,19 @@ struct ClipboardOpenIntegrationTests {
     @Test func copiesAndPastesTextExactly() async throws {
         try await maw.withClipboardAndOpener {
             // Turkish letters, CRLF, and both normalization forms, from a pipe, whatever the
-            // guest's locale.
+            // guest's locale. Every byte beyond ASCII is written by printf in the guest: Foundation's
+            // Process passes its arguments decomposed (NFD), so a letter in the script itself would
+            // reach the guest in another form than the test expects.
             let copied = try await maw.guestShell(
                 """
-                printf '%s ğüşıöç\\r\\ne\\314\\201 \\303\\251\\n' \(marker) | pbcopy; echo "s=$?"
+                printf '%s \\304\\237\\303\\274\\305\\237\\304\\261\\303\\266\\303\\247\\r\\ne\\314\\201 \\303\\251\\n' \(marker) | pbcopy; echo "s=$?"
                 """)
             #expect(copied.output == "s=0\n", "\(text(copied))")
-            #expect(
-                await maw.pasteboardBytes()
-                    == Array("\(marker) ğüşıöç\r\ne\u{301} \u{E9}\n".utf8))
+            #expect(await pasteboardIs(Array("\(marker) ğüşıöç\r\ne\u{301} \u{E9}\n".utf8)))
             let localeC = try await maw.guestShell(
-                "printf 'ğ\(marker)' | LANG=C LC_ALL=C pbcopy; echo \"s=$?\"")
+                "printf '\\304\\237%s' \(marker) | LANG=C LC_ALL=C pbcopy; echo \"s=$?\"")
             #expect(localeC.output == "s=0\n", "\(text(localeC))")
-            #expect(await maw.pasteboardBytes() == Array("ğ\(marker)".utf8))
+            #expect(await pasteboardIs(Array("ğ\(marker)".utf8)))
 
             // From the Mac's side to the guest, byte for byte.
             await maw.setPasteboard("Mac ğ \(marker)\n")
@@ -158,7 +171,7 @@ struct ClipboardOpenIntegrationTests {
                 invalid.standardError
                     == "pbcopy: the text is not valid UTF-8; the clipboard is unchanged\n",
                 "\(text(invalid))")
-            #expect(await maw.pasteboardBytes() == Array("kept \(marker)".utf8))
+            #expect(await pasteboardIs(Array("kept \(marker)".utf8)))
             expectNothingPrivateInTheLog()
         }
     }
@@ -177,7 +190,7 @@ struct ClipboardOpenIntegrationTests {
             #expect(
                 closed.output == "in=0\nout=0\nerr=0\noperand=1\n", "\(text(closed))")
             // pbcopy with a closed input copies empty text, as the Mac's pbcopy does.
-            #expect(await maw.pasteboardBytes() == [])
+            #expect(await pasteboardIs([]))
             // pbpaste ends by SIGPIPE when its reader goes, as a Linux program does.
             await maw.setPasteboard(String(repeating: "x", count: 4 << 20))
             let broken = try await maw.guestShell(
@@ -214,7 +227,7 @@ struct ClipboardOpenIntegrationTests {
                     result.standardError.components(separatedBy: line).count == 4,
                     "\(word ?? "no file"): \(text(result))")
             }
-            #expect(await maw.pasteboardBytes() == Array("unchanged \(marker)".utf8))
+            #expect(await pasteboardIs(Array("unchanged \(marker)".utf8)))
             #expect(try maw.openRecords().isEmpty)
             try maw.setSession("unlocked")
             let again = try await maw.guestShell("pbpaste; echo; echo \"p=$?\"")
@@ -232,7 +245,7 @@ struct ClipboardOpenIntegrationTests {
             let base = "https://example.com/\(marker)"
             let result = try await maw.guestShell(
                 """
-                xdg-open '\(base)/plain/ğ'; echo "a=$?"
+                xdg-open "$(printf '%s/plain/\\304\\237' '\(base)')"; echo "a=$?"
                 "$(command -v xdg-open)" '\(base)/lookup'; echo "b=$?"
                 x-www-browser '\(base)/browser'; echo "c=$?"
                 python3 -c 'import sys, webbrowser; sys.exit(0 if webbrowser.open("\(base)/python") else 1)'; echo "d=$?"
@@ -244,11 +257,12 @@ struct ClipboardOpenIntegrationTests {
             #expect(
                 result.output
                     == "a=0\nb=0\nc=0\nd=0\ne=0\nf=0\ng=0\nbrowser=xdg-open\n", "\(text(result))")
+            let records = try maw.openRecords()
             #expect(
-                try maw.openRecords().map(\.value) == [
+                records.map(\.value) == [
                     "\(base)/plain/%C4%9F", "\(base)/lookup", "\(base)/browser", "\(base)/python",
                     "\(base)/background", "\(base)/closed", "mailto:\(marker)@example.com",
-                ])
+                ], "\(records)")
             #expect(try maw.openRecords().allSatisfy { $0.kind == "url" })
             expectNothingPrivateInTheLog()
             for line in openLogLines() {
@@ -384,7 +398,7 @@ struct ClipboardOpenIntegrationTests {
             session.type("typed ğ \(marker)\r")
             session.type([0x04])
             #expect(await session.waitForOutput(containing: "t=0"), "\(session.output)")
-            #expect(await maw.pasteboardBytes() == Array("typed ğ \(marker)\n".utf8))
+            #expect(await pasteboardIs(Array("typed ğ \(marker)\n".utf8)))
 
             // To the terminal.
             session.type("pbpaste; echo \"p=$((1 + 1))\"\r")
@@ -396,7 +410,7 @@ struct ClipboardOpenIntegrationTests {
                 "printf 'bg \(marker)' > /tmp/in-\(marker); pbcopy < /tmp/in-\(marker) & wait $!; echo \"b=$?\"\r"
             )
             #expect(await session.waitForOutput(containing: "b=0"), "\(session.output)")
-            #expect(await maw.pasteboardBytes() == Array("bg \(marker)".utf8))
+            #expect(await pasteboardIs(Array("bg \(marker)".utf8)))
 
             // Ctrl-Z, bg, and fg: the job stops, runs on without reading the terminal in the
             // background, and reads it again in the foreground.
@@ -416,7 +430,7 @@ struct ClipboardOpenIntegrationTests {
             session.type([0x04])
             session.type("echo \"f=$?\"\r")
             #expect(await session.waitForOutput(containing: "f=0"), "\(session.output)")
-            #expect(await maw.pasteboardBytes() == Array("after fg \(marker)\n".utf8))
+            #expect(await pasteboardIs(Array("after fg \(marker)\n".utf8)))
 
             // Ctrl-C: status 130, and the clipboard as it was.
             session.type("pbcopy\r")
@@ -425,14 +439,14 @@ struct ClipboardOpenIntegrationTests {
             session.type([0x03])
             session.type("echo \"c=$?\"\r")
             #expect(await session.waitForOutput(containing: "c=130"), "\(session.output)")
-            #expect(await maw.pasteboardBytes() == Array("after fg \(marker)\n".utf8))
+            #expect(await pasteboardIs(Array("after fg \(marker)\n".utf8)))
 
             // With tostop, a background pbpaste stops at its first write to the terminal, as a
             // Linux program does, and prints once it is in the foreground.
             // Waits for the job's state itself, within 10 seconds, not for a time.
             session.type(
                 "stty tostop; pbpaste & for i in $(seq 100); do jobs | grep -q Stopped && break;"
-                    + " sleep 0.1; done; jobs; echo \"tostop-$((1 + 1))\"\r")
+                    + " sleep 0.1; done; jobs -l; echo \"tostop-$((1 + 1))\"\r")
             #expect(await session.waitForOutput(containing: "tostop-2"), "\(session.output)")
             #expect(session.output.contains("Stopped (tty output)"), "\(session.output)")
             session.type("fg; stty -tostop; echo \"g=$?\"\r")
