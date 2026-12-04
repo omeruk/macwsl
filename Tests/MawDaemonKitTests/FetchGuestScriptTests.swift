@@ -910,11 +910,9 @@ struct Sandbox {
 
     init() throws {
         // The physical path, as the script's `pwd -P` gives it: /private/var, not /var.
-        let temporary = try #require(
-            realpath(FileManager.default.temporaryDirectory.path, nil).map {
-                defer { free($0) }
-                return String(cString: $0)
-            })
+        let resolved = realpath(FileManager.default.temporaryDirectory.path, nil)
+        defer { free(resolved) }
+        let temporary = String(cString: try #require(resolved))
         root = URL(filePath: temporary, directoryHint: .isDirectory)
             .appending(path: "maw-fetch-guest-\(UUID().uuidString)", directoryHint: .isDirectory)
         for directory in [repository, fake.appending(path: "pages"), bin, home] {
@@ -1111,7 +1109,8 @@ struct Sandbox {
         let gh = environment["PATH"]!.split(separator: ":")
             .map { "\($0)/gh" }
             .first { FileManager.default.isExecutableFile(atPath: $0) }
-        try #require(gh.map { Self.isInside($0, root) } == true, "gh on PATH: \(gh ?? "none")")
+        let ghIsInside = gh.map { Self.isInside($0, root) } ?? false
+        try #require(ghIsInside, "gh on PATH: \(gh ?? "none")")
         try #require(FileManager.default.isExecutableFile(atPath: "/usr/bin/jq"))
 
         let outputFile = root.appending(path: "output-\(UUID().uuidString)")
