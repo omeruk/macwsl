@@ -145,6 +145,7 @@
                 [
                     "org.idpf.epub-container", "org.idpf.epub-folder", "com.apple.ibooks.epub",
                     "com.apple.ibooks-container", "com.apple.ibooks-folder",
+                    "com.audible.aa-audiobook", "com.audible.aax-audiobook",
                 ]
             ),
             (
@@ -162,11 +163,11 @@
 
         /// Extensions that an application claims without a declared type, so that no
         /// conformance names them: Keychain Access's PKCS#7 files, certificate requests, and
-        /// `.pkcs12` and `.cert` files, and Contacts' archives and LDIF files, as Launch
+        /// `.pkcs12` and `.cert` files, and Contacts' archives, LDIF files, and card models, as Launch
         /// Services records the applications' claims on macOS 27.0.1.
         public static let claimedExtensions: [(kind: OpenRefusedKind, extensions: [String])] = [
             (.certificate, ["cert", "p7", "p7b", "p7c", "p7m", "p7r", "p7s", "p10", "pkcs12"]),
-            (.contact, ["abbu", "ldi", "ldif"]),
+            (.contact, ["abbu", "ldi", "ldif", "persistentcardmodel"]),
         ]
 
         /// The kind that refuses a regular file or a directory with this extension, by every
