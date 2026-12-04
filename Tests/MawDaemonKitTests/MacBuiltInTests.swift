@@ -33,7 +33,15 @@ enum MacBuiltInTests {
                 }
             }
 
-            func paste() async -> ClipboardPaste { lock.withLock { pasted } }
+            /// While set, a paste waits until the test releases it.
+            var heldPaste: AsyncStream<Void>?
+
+            func paste() async -> ClipboardPaste {
+                if let held = lock.withLock({ heldPaste }) {
+                    for await _ in held { break }
+                }
+                return lock.withLock { pasted }
+            }
         }
 
         final class FakeOpener: MacOpener, @unchecked Sendable {
@@ -257,6 +265,34 @@ enum MacBuiltInTests {
             #expect(
                 try fixture.agent.next() == .macRefused(id: 1, refusal: .unreachable, reason: nil))
             #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        /// The guest's end while the clipboard is read, before the stream's connection is
+        /// awaited: the request is gone afterwards, and does not count against the limit.
+        @Test func forgetsAPasteThatTheGuestEndedEarly() async throws {
+            let fixture = Fixture()
+            let (held, release) = AsyncStream.makeStream(of: Void.self)
+            fixture.clipboard.lock.withLock {
+                fixture.clipboard.pasted = .text(Array("x".utf8))
+                fixture.clipboard.heldPaste = held
+            }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste), id: 1))
+            try fixture.agent.send(.macEnd(id: 1))
+            // The end has been handled once a later request is answered.
+            try fixture.agent.send(Self.request(.open("https://example.com"), id: 2))
+            #expect(try fixture.agent.next() == .macAccepted(id: 2, nonces: []))
+            #expect(try fixture.agent.next() == .macExited(id: 2, exit: .code(0)))
+            release.yield()
+            release.finish()
+            // The paste resumes and ends; a third request is answered after it.
+            let deadline = ContinuousClock.now + .seconds(20)
+            while await fixture.host.programCount > 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await fixture.host.programCount == 0)
+            #expect(fixture.lines.count(containing: "clipboard: paste uid 1000") == 1)
         }
 
         /// The guest's end while the text arrives: no message follows, nothing is copied, and

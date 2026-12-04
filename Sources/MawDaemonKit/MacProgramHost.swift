@@ -793,8 +793,13 @@
                     }
                 }
             } catch {
+                // The client refuses an invalid target itself; only another agent sends one.
                 builtIn.kind = "open: url"
-                finish(id, builtIn, .refused(.openSchemeRefused, reason: nil))
+                finish(
+                    id, builtIn,
+                    .refused(
+                        error == .schemeRefused ? .openSchemeRefused : .invalidRequest, reason: nil)
+                )
                 return
             }
             builtIn.kind = Self.logKind(builtIn.start.program, item: item)
@@ -840,7 +845,11 @@
 
         /// Accepts the request with its one stream and waits for the agent's connection.
         private func connect(_ id: UInt32, _ builtIn: BuiltIn) async -> OwnedDescriptor? {
-            guard let pending = builtIn.pending, !builtIn.ended else { return nil }
+            guard let pending = builtIn.pending, !builtIn.ended else {
+                // Ended while the clipboard was read: the request is forgotten all the same.
+                finish(id, builtIn, .refused(.unreachable, reason: nil))
+                return nil
+            }
             builtIn.link.send(.control(.macAccepted(id: id, nonces: [pending.nonce])))
             let connection = await environment.gate.connection(for: pending)
             builtIn.pending = nil
