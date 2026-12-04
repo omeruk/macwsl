@@ -53,11 +53,16 @@ struct ClipboardOpenIntegrationTests {
     ) async -> Bool {
         let bytes = await maw.pasteboardBytes()
         if bytes != expected {
+            // In hex: a difference of normalization looks the same as text.
             Issue.record(
-                "the test pasteboard holds \(bytes.map { String(decoding: $0, as: UTF8.self) }.debugDescription)",
+                "the test pasteboard holds \(bytes.map(Self.hex) ?? "nothing"), not \(Self.hex(expected))",
                 sourceLocation: sourceLocation)
         }
         return bytes == expected
+    }
+
+    static func hex(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02x", $0) }.joined(separator: " ")
     }
 
     func shellSession() async throws -> InteractiveSession {
@@ -262,7 +267,7 @@ struct ClipboardOpenIntegrationTests {
                 records.map(\.value) == [
                     "\(base)/plain/%C4%9F", "\(base)/lookup", "\(base)/browser", "\(base)/python",
                     "\(base)/background", "\(base)/closed", "mailto:\(marker)@example.com",
-                ], "\(records)")
+                ], "\(records.map { Self.hex(Array($0.value.utf8)) })")
             #expect(try maw.openRecords().allSatisfy { $0.kind == "url" })
             expectNothingPrivateInTheLog()
             for line in openLogLines() {
@@ -330,21 +335,34 @@ struct ClipboardOpenIntegrationTests {
 
                 let opened = try await maw.guestShell(
                     """
-                    xdg-open '\(linux)/doc ğ \(marker).txt'; echo "a=$?"
-                    cd '\(linux)' && xdg-open 'doc ğ \(marker).txt'; echo "b=$?"
+                    xdg-open "$(printf '%s/doc \\304\\237 %s.txt' '\(linux)' '\(marker)')"; echo "a=$?"
+                    cd '\(linux)' && xdg-open "$(printf 'doc \\304\\237 %s.txt' '\(marker)')"; echo "b=$?"
                     xdg-open '\(linux)/Folder'; echo "c=$?"
                     xdg-open 'file://\(linux)/Folder'; echo "d=$?"
                     xdg-open '\(linux)/Talk.key'; echo "e=$?"
                     """)
                 #expect(opened.output == "a=0\nb=0\nc=0\nd=0\ne=0\n", "\(text(opened))")
-                #expect(
-                    try maw.openRecords() == [
-                        .init(kind: "file", value: "\(real)/doc ğ \(marker).txt"),
-                        .init(kind: "file", value: "\(real)/doc ğ \(marker).txt"),
-                        .init(kind: "file", value: "\(real)/Folder"),
-                        .init(kind: "file", value: "\(real)/Folder"),
-                        .init(kind: "file", value: "\(real)/Talk.key"),
-                    ])
+                // Byte for byte: String's == takes either normalization form for the other. The
+                // name is the real one on the Mac: Foundation, which made the file, stores it
+                // decomposed, and the daemon reports the path that realpath(3) gives.
+                let document = String(
+                    cString: realpath(
+                        mac.appending(path: "doc ğ \(marker).txt").path(percentEncoded: false), nil)
+                )
+                let records = try maw.openRecords()
+                let expectedOpened: [MawIntegration.OpenRecord] = [
+                    .init(kind: "file", value: document),
+                    .init(kind: "file", value: document),
+                    .init(kind: "file", value: "\(real)/Folder"),
+                    .init(kind: "file", value: "\(real)/Folder"),
+                    .init(kind: "file", value: "\(real)/Talk.key"),
+                ]
+                let openedBytes: [[UInt8]] = records.map { Array("\($0.kind) \($0.value)".utf8) }
+                let expectedBytes: [[UInt8]] = expectedOpened.map {
+                    Array("\($0.kind) \($0.value)".utf8)
+                }
+                let openedHex: [String] = openedBytes.map { Self.hex($0) }
+                #expect(openedBytes == expectedBytes, "\(openedHex)")
 
                 let refused = try await maw.guestShell(
                     """
