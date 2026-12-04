@@ -42,9 +42,13 @@ struct ClipboardOpenMeasurements {
             """
             for i in 1 2 3; do \(command); done
             for i in $(seq 20); do
-              s=$(date +%s%N); \(command); e=$(date +%s%N); echo "t $(( (e - s) / 1000 ))"
+              s=$(date +%s%N); \(command) || echo "failed with $?"; e=$(date +%s%N)
+              echo "t $(( (e - s) / 1000 ))"
             done
             """)
+        // A command that fails at once would pass for a fast one.
+        try #require(
+            !result.output.contains("failed with"), "\(result.output)\(result.standardError)")
         let times = MawIntegration.timedLines(result.output)
         try #require(times.count == 20, "\(result.output)\(result.standardError)")
         return ForwardingMeasurements.median(times)
@@ -59,12 +63,16 @@ struct ClipboardOpenMeasurements {
     /// daemon has written the text to the pasteboard (target: under 50 ms).
     @Test func measuresPbcopyOf1KiB() async throws {
         try await maw.withClipboardAndOpener {
-            let file = "/tmp/\(MawIntegration.privateMarker)1k"
+            // /var/tmp: the distribution empties /tmp in the moments after a cold boot
+            // (docs/known-limitations.md), and the restart of the test daemon is one.
+            let file = "/var/tmp/\(MawIntegration.privateMarker)1k"
             let made = try await maw.guestShell("head -c 1024 /dev/zero | tr '\\0' m > \(file)")
             try #require(made.status == 0, "\(made.standardError)")
             var pipes: [Double] = []
             var terminals: [Double] = []
             for _ in 1...Self.runs {
+                let present = try await maw.guestShell("test -s \(file) && echo present")
+                try #require(present.output == "present\n", "the input file is gone")
                 pipes.append(try await pipeMedian("pbcopy < \(file)"))
                 terminals.append(try await terminalMedian("pbcopy < \(file)"))
                 #expect(await maw.pasteboardBytes()?.count == 1024)
