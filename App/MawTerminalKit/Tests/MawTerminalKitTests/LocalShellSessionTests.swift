@@ -86,7 +86,7 @@ import Testing
         #expect(await waitUntil(seconds: 5) { !recorder.output.isEmpty })
         #expect(session.foreground == .none)
         session.send(ArraySlice("sleep 30\n".utf8))
-        #expect(await waitUntil(seconds: 5) { session.foreground != .none })
+        #expect(await waitUntil(seconds: 5) { session.foreground == .program(name: "sleep") })
         #expect(session.foreground == .program(name: "sleep"))
         #expect(
             await session.foregroundProgram(within: .milliseconds(500)) == .program(name: "sleep"))
@@ -179,7 +179,7 @@ import Testing
         let recorder = Recorder()
         let session = try await start(shell, recorder)
         session.send(ArraySlice("sleep 30\n".utf8))
-        #expect(await waitUntil(seconds: 5) { session.foreground != .none })
+        #expect(await waitUntil(seconds: 5) { session.foreground == .program(name: "sleep") })
         session.send([0x03])
         #expect(await waitUntil(seconds: 5) { session.foreground == .none })
         session.send(ArraySlice("echo after-$((40 + 2))\n".utf8))
