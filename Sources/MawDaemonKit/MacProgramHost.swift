@@ -280,10 +280,13 @@
 
         // MARK: A program's start
 
+        /// The log's line comes first, so that whoever learns of the refusal finds it logged.
         private func refuse(
             _ start: MacStart, _ refusal: MacRefusal, reason: String? = nil, on link: ChannelLink
         ) {
-            link.send(.control(.macRefused(id: start.id, refusal: refusal, reason: reason)))
+            defer {
+                link.send(.control(.macRefused(id: start.id, refusal: refusal, reason: reason)))
+            }
             if start.program.isBuiltIn {
                 note(
                     MacProgramLogLine.builtIn(
@@ -955,34 +958,32 @@
             }
         }
 
-        /// Reports the outcome, unless the guest has gone, and logs it.
+        /// Logs the outcome, then reports it unless the guest has gone: whoever learns of it
+        /// finds it logged.
         private func finish(_ id: UInt32, _ builtIn: BuiltIn, _ outcome: BuiltInOutcome) {
             guard builtIns[id] === builtIn else { return }
             builtIns[id] = nil
             if let pending = builtIn.pending { environment.gate.cancel(pending) }
             builtIn.pending = nil
+            let message: ControlMessage
             let word: String
             switch outcome {
             case .done:
                 word = "done"
-                if !builtIn.ended {
-                    builtIn.link.send(.control(.macExited(id: id, exit: .code(0))))
-                }
+                message = .macExited(id: id, exit: .code(0))
             case .refused(let refusal, let reason):
                 word = refusal.rawValue
-                if !builtIn.ended {
-                    let shown = reason.map {
-                        DisplayableText.make(
-                            $0, replacement: "?", byteLimit: ControlMessage.maximumMacReasonSize)
-                    }
-                    builtIn.link.send(
-                        .control(.macRefused(id: id, refusal: refusal, reason: shown)))
+                let shown = reason.map {
+                    DisplayableText.make(
+                        $0, replacement: "?", byteLimit: ControlMessage.maximumMacReasonSize)
                 }
+                message = .macRefused(id: id, refusal: refusal, reason: shown)
             }
             note(
                 MacProgramLogLine.builtIn(
                     machine: "\(machine)", kind: builtIn.kind, guestUser: builtIn.start.user,
                     duration: .now - builtIn.startedAt, outcome: word))
+            if !builtIn.ended { builtIn.link.send(.control(message)) }
         }
 
         /// The guest's end, the channel's, or the machine's stop: nothing more is reported,

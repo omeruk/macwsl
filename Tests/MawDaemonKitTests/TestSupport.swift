@@ -325,6 +325,14 @@ final class LogLines: Sendable {
         DaemonLog { [lines] line in lines.withLock { $0.append(line) } }
     }
 
+    /// The same, with each line arriving 50 ms after it is written, as on a busy machine.
+    var slowLog: DaemonLog {
+        DaemonLog { [lines] line in
+            usleep(50_000)
+            lines.withLock { $0.append(line) }
+        }
+    }
+
     func count(containing text: String) -> Int {
         all.filter { $0.contains(text) }.count
     }

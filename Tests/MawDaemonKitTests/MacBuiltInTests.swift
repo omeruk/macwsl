@@ -71,7 +71,8 @@ enum MacBuiltInTests {
             let fireDeadline: AsyncStream<Void>.Continuation
             let host: MacProgramHost
 
-            init(home: String = NSHomeDirectory()) {
+            /// `slowLog` makes each log line take 50 ms to arrive, as a busy machine can.
+            init(home: String = NSHomeDirectory(), slowLog: Bool = false) {
                 (deadline, fireDeadline) = AsyncStream.makeStream(of: Void.self)
                 let deadline = deadline
                 let services = MacServices(
@@ -88,7 +89,7 @@ enum MacBuiltInTests {
                         programGuard: MacProgramGuardLink(
                             launch: MacProgramGuardTests.inProcessGuard),
                         endGrace: .milliseconds(500), services: services),
-                    log: lines.log)
+                    log: slowLog ? lines.slowLog : lines.log)
             }
         }
 
@@ -405,6 +406,23 @@ enum MacBuiltInTests {
             #expect(
                 try fixture.agent.next()
                     == .macRefused(id: 1, refusal: .openFailed, reason: "no application"))
+        }
+
+        /// Each request's line is in the log before its outcome reaches the agent, however
+        /// slowly the log takes it, so that a reader of the log after the outcome finds it.
+        @Test func logsARequestBeforeItReportsIt() async throws {
+            let fixture = Fixture(slowLog: true)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("https://example.com"), id: 1))
+            #expect(try fixture.agent.next() == .macAccepted(id: 1, nonces: []))
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+            #expect(fixture.lines.count(containing: "open: url uid 1000") == 1)
+            try fixture.agent.send(Self.request(.open("ftp://example.com"), id: 2))
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 2, refusal: .openSchemeRefused, reason: nil))
+            #expect(fixture.lines.count(containing: "openSchemeRefused") == 1)
         }
 
         /// Decision 11: the log names each request's kind and outcome, and never its text,
