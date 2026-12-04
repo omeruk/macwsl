@@ -1,0 +1,812 @@
+import CryptoKit
+import Foundation
+import MawTestSupport
+import Testing
+
+/// `scripts/fetch-guest.sh`, run against a stand-in for the GitHub CLI and a temporary git
+/// repository, never against GitHub or the Mac's kernel directory. It checks which Guest run the
+/// script selects, when it accepts or refuses a run whose commit differs from HEAD, and that a
+/// refusal leaves the installed files as they were.
+@Suite struct FetchGuestScriptTests {
+    static let repositoryRoot = URL(filePath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    // MARK: Selection
+
+    @Test func installsTheRunOfHEAD() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head)
+        try sandbox.installOldFiles()
+        // Changes outside the Guest paths do not matter.
+        try sandbox.write("changed", to: "docs/notes.md")
+        try sandbox.write("new", to: "Sources/MawDaemonKit/New.swift")
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 0, "\(run)")
+        #expect(
+            run.lines.first
+                == "fetch-guest: run 7 on 'main', commit \(head.prefix(12)), 2026-12-04T10:00:00Z")
+        #expect(!run.output.contains("ancestor"), "\(run)")
+        #expect(run.output.contains("fetch-guest: installed and verified in"), "\(run)")
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
+        let listings = try sandbox.ghCalls().filter { $0.hasPrefix("api ") }
+        #expect(listings.count == 1)
+        for listing in listings {
+            #expect(listing.hasPrefix("api --method GET "), "\(listing)")
+            #expect(listing.contains("-f branch=main"), "\(listing)")
+        }
+    }
+
+    @Test func skipsNewerRunsThatDidNotSucceed() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [
+            [
+                FakeRun(id: 11, commit: head, status: "in_progress", conclusion: nil),
+                FakeRun(id: 10, commit: head, status: "queued", conclusion: nil),
+                FakeRun(id: 9, commit: head, conclusion: "failure"),
+                FakeRun(id: 8, commit: head, conclusion: "cancelled"),
+                FakeRun(id: 7, commit: head),
+            ]
+        ])
+        try sandbox.publishArtifact(of: 7, commit: head)
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 0, "\(run)")
+        #expect(run.lines.first?.hasPrefix("fetch-guest: run 7 on 'main'") == true, "\(run)")
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
+    }
+
+    @Test func findsAnOlderSuccessOnALaterPage() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [
+            [
+                FakeRun(id: 12, commit: head, conclusion: "failure"),
+                FakeRun(id: 11, commit: head, conclusion: "failure"),
+            ],
+            [FakeRun(id: 10, commit: head, conclusion: "failure"), FakeRun(id: 7, commit: head)],
+        ])
+        try sandbox.publishArtifact(of: 7, commit: head)
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 0, "\(run)")
+        #expect(run.lines.first?.hasPrefix("fetch-guest: run 7 on 'main'") == true, "\(run)")
+        let pages = try sandbox.ghCalls().filter { $0.hasPrefix("api ") }
+            .compactMap { $0.split(separator: " ").last(where: { $0.hasPrefix("page=") }) }
+        #expect(pages == ["page=1", "page=2"])
+    }
+
+    @Test(arguments: [FakeRun.Origin.fork, .noHeadRepository])
+    func skipsARunOfAnotherRepository(_ origin: FakeRun.Origin) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [
+            [FakeRun(id: 9, commit: head, origin: origin), FakeRun(id: 7, commit: head)]
+        ])
+        try sandbox.publishArtifact(of: 9, commit: head)
+        try sandbox.publishArtifact(of: 7, commit: head)
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 0, "\(run)")
+        #expect(run.lines.first?.hasPrefix("fetch-guest: run 7 on 'main'") == true, "\(run)")
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
+    }
+
+    @Test func reportsAListingErrorOnALaterPageAsAFailure() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 9, commit: head, conclusion: "failure")]])
+        try sandbox.write(
+            "gh: HTTP 502: Bad Gateway\n", to: "pages/2.error", in: sandbox.fake)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: could not list the Guest workflow's runs on branch 'main' ",
+                    "(page 2)."))
+        #expect(!run.output.contains("no successful"), "\(run)")
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func refusesWhenNoRunSucceededInTenPages() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(
+            pages: (1...11).map { [FakeRun(id: 100 - $0, commit: head, conclusion: "failure")] })
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: none of the newest 10 Guest workflow runs on branch 'main' ",
+                    "succeeded in this repository."))
+        #expect(try sandbox.ghCalls().filter { $0.hasPrefix("api ") }.count == 10)
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    // MARK: The run's commit against HEAD
+
+    @Test func acceptsAnAncestorWithNoGuestPathChange() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        try sandbox.write("more", to: "docs/notes.md")
+        try sandbox.write("daemon", to: "Sources/MawDaemonKit/X.swift")
+        try sandbox.write("near miss", to: "Sources/MawCoreExtra/X.swift")
+        try sandbox.write("near miss", to: "Guestbook/x")
+        let head = try sandbox.commit("Change paths the Guest workflow does not watch")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
+        try sandbox.publishArtifact(of: 7, commit: base)
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 0, "\(run)")
+        #expect(
+            run.lines.dropFirst().first
+                == text(
+                    "fetch-guest: run 7 built \(base.prefix(12)), an ancestor of HEAD ",
+                    "\(head.prefix(12)); no path that the Guest workflow builds from changed ",
+                    "between them, so its files match HEAD."))
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
+    }
+
+    @Test(arguments: [
+        "Guest/a/b/c", "Sources/MawCore/X.swift", "Package.swift", "scripts/fetch-guest.sh",
+    ])
+    func refusesAnAncestorWithAGuestPathChange(_ path: String) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        try sandbox.append("\n# changed\n", to: path)
+        let changed = try sandbox.commit("Change \(path)")
+        let head = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
+        try sandbox.publishArtifact(of: 7, commit: base)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: a path that the Guest workflow builds from changed after the ",
+                    "run's commit \(base.prefix(12)): \(path) (last in \(changed.prefix(12))), so ",
+                    "the run's files do not match HEAD \(head.prefix(12)). No Guest run on 'main' ",
+                    "includes \(changed.prefix(12)): push it, or check that its Guest run started.")
+        )
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    /// The advice names the newest run whose commit includes the change: here a run of a later
+    /// commit, while the run of the change itself was cancelled by it.
+    @Test(
+        arguments: [
+            ("in_progress", nil, "is in_progress: wait for it (URL), then try again."),
+            ("queued", nil, "is queued: wait for it (URL), then try again."),
+            ("completed", "failure", "ended with 'failure': look at URL."),
+            ("completed", "cancelled", "ended with 'cancelled': look at URL."),
+        ] as [(String, String?, String)])
+    func namesTheRunThatIncludesTheChange(
+        _ status: String, _ conclusion: String?, _ advice: String
+    ) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        let changed = try sandbox.commitChange(to: "Guest/kernel/config")
+        let head = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.publish(pages: [
+            [
+                FakeRun(id: 11, commit: head, status: status, conclusion: conclusion),
+                FakeRun(id: 10, commit: changed, conclusion: "cancelled"),
+                FakeRun(id: 7, commit: base),
+            ]
+        ])
+        try sandbox.publishArtifact(of: 7, commit: base)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        let url = "https://github.com/owner/repo/actions/runs/11"
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: a path that the Guest workflow builds from changed after the ",
+                    "run's commit \(base.prefix(12)): Guest/kernel/config (last in ",
+                    "\(changed.prefix(12))), so the run's files do not match HEAD ",
+                    "\(head.prefix(12)). Guest run 11 of \(head.prefix(12)), which includes that ",
+                    "change, \(advice.replacingOccurrences(of: "URL", with: url))"))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func refusesACommitMissingLocally() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let missing = String(repeating: "0123456789abcdef", count: 3).prefix(40)
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: String(missing))]])
+        try sandbox.publishArtifact(of: 7, commit: String(missing))
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the run's commit 0123456789ab is not in this repository. Run ",
+                    "'git fetch', then try again."))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func refusesACommitAheadOfHEAD() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.git("switch", "-q", "-c", "ahead")
+        let ahead = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.git("switch", "-q", "main")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: ahead)]])
+        try sandbox.publishArtifact(of: 7, commit: ahead)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the run's commit \(ahead.prefix(12)) is ahead of HEAD ",
+                    "\(head.prefix(12)). Run 'git pull --ff-only', then try again."))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func refusesADivergedCommit() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        try sandbox.git("switch", "-q", "-c", "side")
+        let side = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.git("switch", "-q", "main")
+        let head = try sandbox.commitChange(to: "docs/other.md")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: side)]])
+        try sandbox.publishArtifact(of: 7, commit: side)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the run's commit \(side.prefix(12)) and HEAD \(head.prefix(12)) ",
+                    "are on different lines of history. Check out the branch whose guest ",
+                    "files you ",
+                    "want, or pass the branch that is checked out."))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func acceptsAnotherBranchsRunWithNoGuestPathChange() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        try sandbox.git("switch", "-q", "-c", "feature")
+        let head = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: base)]])
+        try sandbox.publishArtifact(of: 7, commit: base)
+
+        let run = try await sandbox.fetch("main")
+        #expect(run.status == 0, "\(run)")
+        #expect(
+            Array(run.lines.prefix(3)) == [
+                "fetch-guest: run 7 on 'main', commit \(base.prefix(12)), 2026-12-04T10:00:00Z",
+                text(
+                    "fetch-guest: 'main' is not the checked-out branch, 'feature'; its run is ",
+                    "checked against HEAD \(head.prefix(12)) all the same."),
+                text(
+                    "fetch-guest: run 7 built \(base.prefix(12)), an ancestor of HEAD ",
+                    "\(head.prefix(12)); no path that the Guest workflow builds from changed ",
+                    "between them, so its files match HEAD."),
+            ])
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
+    }
+
+    /// With another branch's run, the change's own run may belong to any branch, so the advice
+    /// names the branch that is checked out instead.
+    @Test(arguments: [false, true])
+    func refusesAnotherBranchsRunWithAGuestPathChange(detached: Bool) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        try sandbox.git("switch", "-q", "-c", "feature")
+        let head = try sandbox.commitChange(to: "Guest/kernel/config")
+        if detached {
+            try sandbox.git("switch", "-q", "--detach")
+        }
+        try sandbox.publish(pages: [
+            [
+                FakeRun(id: 9, commit: head, status: "in_progress", conclusion: nil),
+                FakeRun(id: 7, commit: base),
+            ]
+        ])
+        try sandbox.publishArtifact(of: 7, commit: base)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch("main")
+        #expect(run.status == 1, "\(run)")
+        let reason = text(
+            "fetch-guest: a path that the Guest workflow builds from changed after the run's ",
+            "commit \(base.prefix(12)): Guest/kernel/config (last in \(head.prefix(12))), so ",
+            "the run's files do not match HEAD \(head.prefix(12)).")
+        let note =
+            detached
+            ? text(
+                "fetch-guest: HEAD \(head.prefix(12)) is detached; the run of 'main' is checked ",
+                "against it.")
+            : text(
+                "fetch-guest: 'main' is not the checked-out branch, 'feature'; its run is ",
+                "checked against HEAD \(head.prefix(12)) all the same.")
+        let advice =
+            detached
+            ? " HEAD is detached: check out the branch whose guest files you want."
+            : " Run scripts/fetch-guest.sh feature."
+        #expect(run.lines.dropFirst().first == note)
+        #expect(run.lines.last == text(reason, advice))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    // MARK: The working tree
+
+    /// Every entry of the real workflow's `&guest-paths` list, read here independently of the
+    /// script, counts: an uncommitted change to a path it matches is refused.
+    @Test func refusesUncommittedChangesToEveryGuestPath() async throws {
+        let entries = try Self.guestPathEntries()
+        #expect(entries.count >= 11, "\(entries)")
+        #expect(entries.contains("Guest/**"))
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head)
+        try sandbox.installOldFiles()
+
+        // A tracked file changed, and for each entry an untracked or changed file it matches.
+        var samples = ["Guest/kernel/config"]
+        samples += entries.map { $0.replacingOccurrences(of: "**", with: "a/b/sample.txt") }
+        for sample in samples {
+            try sandbox.append("\n# uncommitted\n", to: sample)
+            let run = try await sandbox.fetch()
+            #expect(run.status == 1, "\(sample): \(run)")
+            #expect(
+                run.lines.last
+                    == text(
+                        "fetch-guest: these paths that the Guest workflow builds from have ",
+                        "uncommitted changes, which no Guest run contains: \(sample) Commit and ",
+                        "push them and wait for their Guest run, or stash them, then try again."),
+                "\(sample)")
+            try sandbox.git("stash", "-q", "--include-untracked")
+            try sandbox.git("stash", "drop", "-q")
+        }
+        #expect(try sandbox.ghCalls().isEmpty)
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func refusesOutsideAGitCheckout() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let plain = sandbox.root.appending(path: "plain", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: plain.appending(path: "scripts"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: sandbox.repository.appending(path: "scripts/fetch-guest.sh"),
+            to: plain.appending(path: "scripts/fetch-guest.sh"))
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch(script: plain.appending(path: "scripts/fetch-guest.sh"))
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: \(plain.path(percentEncoded: false).dropLast()) is not a git ",
+                    "checkout. The script installs only guest files that match the ",
+                    "checkout's HEAD, ",
+                    "so run it from the repository's working tree."))
+        #expect(try sandbox.ghCalls().isEmpty)
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    // MARK: The downloaded files
+
+    @Test func refusesFilesBuiltFromAnotherCommit() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        let head = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head, manifestCommit: base)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the files of run 7 were built from commit \(base.prefix(12)), ",
+                    "not from the run's commit \(head.prefix(12))."))
+        try sandbox.expectUnchanged()
+    }
+
+    @Test(arguments: [Corruption.changedImage, .missingChecksum])
+    func refusesFilesThatDoNotMatchTheirChecksums(_ corruption: Corruption) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head, corruption: corruption)
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == (corruption == .changedImage
+                    ? "fetch-guest: the files from run 7 do not match their SHA256SUMS."
+                    : "fetch-guest: the SHA256SUMS of run 7 has no checksum for manifest.json."))
+        try sandbox.expectUnchanged()
+    }
+
+    // MARK: Support
+
+    /// The parts joined, so that long expected lines need no chain of `+`.
+    func text(_ parts: String...) -> String {
+        parts.joined()
+    }
+
+    /// The entries of the `paths: &guest-paths` list in the repository's own guest.yml.
+    static func guestPathEntries() throws -> [String] {
+        let workflow = try String(
+            contentsOf: repositoryRoot.appending(path: ".github/workflows/guest.yml"),
+            encoding: .utf8)
+        var entries: [String] = []
+        var inList = false
+        for line in workflow.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasSuffix("paths: &guest-paths") {
+                inList = true
+            } else if inList, trimmed.hasPrefix("#") {
+                continue
+            } else if inList, trimmed.hasPrefix("- ") {
+                entries.append(
+                    String(trimmed.dropFirst(2)).trimmingCharacters(in: CharacterSet(["'", "\""])))
+            } else if inList {
+                break
+            }
+        }
+        return entries
+    }
+}
+
+struct FakeRun: Sendable {
+    enum Origin: Sendable, CustomTestStringConvertible {
+        case same, fork, noHeadRepository
+        var testDescription: String { "\(self)" }
+    }
+
+    var id: Int
+    var commit: String
+    var status = "completed"
+    var conclusion: String? = "success"
+    var origin = Origin.same
+
+    var json: [String: Any] {
+        let repository = ["full_name": "owner/repo"]
+        let head: Any =
+            switch origin {
+            case .same: repository
+            case .fork: ["full_name": "someone/repo"]
+            case .noHeadRepository: NSNull()
+            }
+        return [
+            "id": id, "head_sha": commit, "status": status,
+            "conclusion": conclusion.map { $0 as Any } ?? NSNull(),
+            "created_at": "2026-12-04T10:00:00Z",
+            "html_url": "https://github.com/owner/repo/actions/runs/\(id)",
+            "head_repository": head, "repository": repository,
+        ]
+    }
+}
+
+enum Corruption: Sendable { case changedImage, missingChecksum }
+
+/// A temporary directory with a git repository that holds the script and the real guest.yml,
+/// a stand-in `gh` first on PATH, its answers, and a kernel directory.
+struct Sandbox {
+    let root: URL
+    var repository: URL { root.appending(path: "repository", directoryHint: .isDirectory) }
+    var fake: URL { root.appending(path: "fake", directoryHint: .isDirectory) }
+    var bin: URL { root.appending(path: "bin", directoryHint: .isDirectory) }
+    var kernel: URL { root.appending(path: "kernel", directoryHint: .isDirectory) }
+    var home: URL { root.appending(path: "home", directoryHint: .isDirectory) }
+
+    struct Run: CustomStringConvertible {
+        var status: Int32
+        var output: String
+        var lines: [String] { output.split(separator: "\n").map(String.init) }
+        var description: String { "status \(status):\n\(output)" }
+    }
+
+    static let fakeGH = #"""
+        #!/bin/sh
+        # Answers the calls that scripts/fetch-guest.sh makes, from files in $FAKE_GH.
+        echo "$*" >> "$FAKE_GH/calls"
+        case $1 in
+            auth) exit 0 ;;
+            api)
+                [ "$2" = --method ] && [ "$3" = GET ] ||
+                    { echo "fake gh: not a GET request: $*" >&2; exit 2; }
+                [ "$4" = 'repos/{owner}/{repo}/actions/workflows/guest.yml/runs' ] ||
+                    { echo "fake gh: unexpected endpoint: $4" >&2; exit 2; }
+                shift 4
+                page="" jq=""
+                while [ "$#" -gt 0 ]; do
+                    case $1 in
+                        -f) case $2 in page=*) page=${2#page=} ;; esac; shift 2 ;;
+                        --jq) jq=$2; shift 2 ;;
+                        *) echo "fake gh: unexpected argument: $1" >&2; exit 2 ;;
+                    esac
+                done
+                if [ -f "$FAKE_GH/pages/$page.error" ]; then
+                    cat "$FAKE_GH/pages/$page.error" >&2
+                    exit 1
+                fi
+                answer="$FAKE_GH/pages/$page.json"
+                [ -f "$answer" ] || answer="$FAKE_GH/pages/empty.json"
+                exec /usr/bin/jq -r "$jq" "$answer"
+                ;;
+            run)
+                [ "$2" = download ] && [ "$4" = --name ] && [ "$5" = maw-guest ] &&
+                    [ "$6" = --dir ] || { echo "fake gh: unexpected call: $*" >&2; exit 2; }
+                [ -d "$FAKE_GH/artifacts/$3" ] ||
+                    { echo "fake gh: run $3 has no artifact" >&2; exit 1; }
+                mkdir -p "$7" && cp "$FAKE_GH/artifacts/$3/"* "$7/"
+                ;;
+            *) echo "fake gh: unexpected call: $*" >&2; exit 2 ;;
+        esac
+
+        """#
+
+    static let gitEnvironment = [
+        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    ]
+
+    init() throws {
+        // The physical path, as the script's `pwd -P` gives it: /private/var, not /var.
+        let temporary = try #require(
+            realpath(FileManager.default.temporaryDirectory.path, nil).map {
+                defer { free($0) }
+                return String(cString: $0)
+            })
+        root = URL(filePath: temporary, directoryHint: .isDirectory)
+            .appending(path: "maw-fetch-guest-\(UUID().uuidString)", directoryHint: .isDirectory)
+        for directory in [repository, fake.appending(path: "pages"), bin, home] {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+        }
+        try Self.fakeGH.write(to: bin.appending(path: "gh"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: bin.appending(path: "gh").path)
+        try #"{"workflow_runs": []}"#.write(
+            to: fake.appending(path: "pages/empty.json"), atomically: true, encoding: .utf8)
+
+        try git("init", "-q", "-b", "main")
+        let source = FetchGuestScriptTests.repositoryRoot
+        for path in ["scripts/fetch-guest.sh", ".github/workflows/guest.yml"] {
+            let destination = repository.appending(path: path)
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: source.appending(path: path), to: destination)
+        }
+        try write("kernel configuration\n", to: "Guest/kernel/config")
+        try write("// core\n", to: "Sources/MawCore/Core.swift")
+        try write("// package\n", to: "Package.swift")
+        try write("notes\n", to: "docs/notes.md")
+        _ = try commit("Begin")
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: Git
+
+    @discardableResult
+    func git(_ arguments: String...) throws -> String {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/git")
+        process.arguments = arguments
+        process.currentDirectoryURL = repository
+        process.environment = Self.gitEnvironment.merging([
+            "PATH": "/usr/bin:/bin", "HOME": home.path(percentEncoded: false),
+        ]) { $1 }
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        try #require(process.terminationStatus == 0, "git \(arguments): \(text)")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func head() throws -> String { try git("rev-parse", "HEAD") }
+
+    func commit(_ message: String) throws -> String {
+        try git("add", "-A")
+        try git("commit", "-q", "-m", message)
+        return try head()
+    }
+
+    /// Appends a line to a file and commits it.
+    func commitChange(to path: String) throws -> String {
+        try append("\(UUID().uuidString)\n", to: path)
+        return try commit("Change \(path)")
+    }
+
+    func write(_ text: String, to path: String, in directory: URL? = nil) throws {
+        let file = (directory ?? repository).appending(path: path)
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    func append(_ text: String, to path: String) throws {
+        let file = repository.appending(path: path)
+        let existing = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        try write(existing + text, to: path)
+    }
+
+    // MARK: The stand-in's answers
+
+    /// The runs API's pages, newest run first, page 1 first.
+    func publish(pages: [[FakeRun]]) throws {
+        for (index, runs) in pages.enumerated() {
+            let data = try JSONSerialization.data(
+                withJSONObject: ["total_count": runs.count, "workflow_runs": runs.map(\.json)])
+            try data.write(to: fake.appending(path: "pages/\(index + 1).json"))
+        }
+    }
+
+    /// The maw-guest artifact of a run, with a manifest naming `manifestCommit`.
+    func publishArtifact(
+        of run: Int, commit: String, manifestCommit: String? = nil,
+        corruption: Corruption? = nil
+    ) throws {
+        let directory = fake.appending(path: "artifacts/\(run)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var files = [
+            "Image": "kernel of run \(run)\n",
+            "initramfs.cpio.gz": "initramfs of run \(run)\n",
+            "kernel.config": "configuration of run \(run)\n",
+            "manifest.json": "{\n  \"gitCommit\": \"\(manifestCommit ?? commit)\"\n}\n",
+        ]
+        var sums = files.keys.sorted().map { name in
+            let digest = SHA256.hash(data: Data(files[name]!.utf8))
+            return digest.map { String(format: "%02x", $0) }.joined() + "  \(name)\n"
+        }
+        switch corruption {
+        case .changedImage: files["Image"]! += "changed\n"
+        case .missingChecksum: sums.removeAll { $0.hasSuffix("  manifest.json\n") }
+        case nil: break
+        }
+        files["SHA256SUMS"] = sums.joined()
+        for (name, contents) in files {
+            try Data(contents.utf8).write(to: directory.appending(path: name))
+        }
+    }
+
+    func artifactFiles(of run: Int) throws -> [String: Data] {
+        try files(in: fake.appending(path: "artifacts/\(run)"))
+    }
+
+    func ghCalls() throws -> [String] {
+        let calls = fake.appending(path: "calls")
+        guard FileManager.default.fileExists(atPath: calls.path) else { return [] }
+        return try String(contentsOf: calls, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+            .filter { !$0.hasPrefix("auth ") }
+    }
+
+    // MARK: The kernel directory
+
+    static let oldFiles = [
+        "Image": "old kernel\n", "initramfs.cpio.gz": "old initramfs\n",
+        "kernel.config": "old configuration\n", "manifest.json": "{}\n", "SHA256SUMS": "old\n",
+    ]
+
+    func installOldFiles() throws {
+        try FileManager.default.createDirectory(at: kernel, withIntermediateDirectories: true)
+        for (name, contents) in Self.oldFiles {
+            try Data(contents.utf8).write(to: kernel.appending(path: name))
+        }
+    }
+
+    func installedFiles() throws -> [String: Data] {
+        try files(in: kernel)
+    }
+
+    /// The kernel directory holds exactly the files it held before the run.
+    func expectUnchanged() throws {
+        #expect(try installedFiles() == Self.oldFiles.mapValues { Data($0.utf8) })
+    }
+
+    /// The kernel directory is unchanged, and the run was refused before any download.
+    func expectUnchangedAndNotDownloaded() throws {
+        try expectUnchanged()
+        #expect(try !ghCalls().contains { $0.hasPrefix("run download") })
+    }
+
+    private func files(in directory: URL) throws -> [String: Data] {
+        var files: [String: Data] = [:]
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            files[name] = try Data(contentsOf: directory.appending(path: name))
+        }
+        return files
+    }
+
+    // MARK: Running the script
+
+    /// Runs the script with the stand-in `gh` first on PATH and MAW_KERNEL_DIR in the sandbox,
+    /// and refuses to run it otherwise.
+    func fetch(_ arguments: String..., script: URL? = nil) async throws -> Run {
+        let script = script ?? repository.appending(path: "scripts/fetch-guest.sh")
+        let environment = Self.gitEnvironment.merging([
+            "PATH": "\(bin.path(percentEncoded: false)):/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": home.path(percentEncoded: false),
+            "MAW_KERNEL_DIR": kernel.path(percentEncoded: false),
+            "FAKE_GH": fake.path(percentEncoded: false),
+            "TMPDIR": root.path(percentEncoded: false),
+        ]) { $1 }
+        try #require(Self.isInside(environment["MAW_KERNEL_DIR"]!, root))
+        let gh = environment["PATH"]!.split(separator: ":")
+            .map { "\($0)/gh" }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+        try #require(gh.map { Self.isInside($0, root) } == true, "gh on PATH: \(gh ?? "none")")
+        try #require(FileManager.default.isExecutableFile(atPath: "/usr/bin/jq"))
+
+        let outputFile = root.appending(path: "output-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: outputFile.path, contents: nil)
+        let output = try FileHandle(forWritingTo: outputFile)
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = [script.path(percentEncoded: false)] + arguments
+        process.currentDirectoryURL = root
+        process.environment = environment
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let exited = await process.waitForExit(within: .seconds(60))
+        if !exited {
+            process.terminate()
+        }
+        try output.close()
+        try #require(exited, "the script did not finish within 60 seconds")
+        let text = try String(contentsOf: outputFile, encoding: .utf8)
+        try FileManager.default.removeItem(at: outputFile)
+        return Run(status: process.terminationStatus, output: text)
+    }
+
+    static func isInside(_ path: String, _ directory: URL) -> Bool {
+        let prefix = directory.path(percentEncoded: false)
+        return path.hasPrefix(prefix.hasSuffix("/") ? prefix : prefix + "/")
+    }
+}
