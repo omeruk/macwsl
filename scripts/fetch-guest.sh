@@ -45,8 +45,10 @@ short() {
     printf '%s' "$1" | cut -c 1-12
 }
 
-# The checkout is the one this script belongs to; gh's {owner}/{repo} resolve from it too.
-repository=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+# The checkout is the one this script belongs to, also when it runs through a symbolic link;
+# gh's {owner}/{repo} resolve from it too.
+script=$(realpath "$0")
+repository=$(CDPATH='' cd -- "$(dirname -- "$script")/.." && pwd -P)
 cd "$repository"
 top=$(git rev-parse --show-toplevel 2> /dev/null) || top=""
 [ "$top" = "$repository" ] ||
@@ -95,19 +97,35 @@ $guest_paths" in
 !"*) fail "the paths: &guest-paths list of HEAD's .github/workflows/guest.yml excludes a" \
         "path with !, which this script cannot match as GitHub does." ;;
 esac
+# GitHub gives ** a meaning in any position, and ?, +, and [ ] their own; git's :(glob) agrees
+# only on ** as a whole path component, and on *.
+for path in $guest_paths; do
+    case $(printf '/%s/\n' "$path" | sed 's#/\*\*/#/#g') in
+        *'**'* | *'?'* | *'+'* | *'['* | *']'*)
+            fail "the paths: &guest-paths list of HEAD's .github/workflows/guest.yml has the" \
+                "entry $path, whose pattern this script cannot match as GitHub does." ;;
+    esac
+done
 pathspecs=$(for path in $guest_paths; do printf ':(glob)%s\n' "$path"; done)
+runs_start="Guest runs start only for pull requests and pushes to main."
 
 # Uncommitted changes to a Guest path would go into the daemon that scripts/sign-dev.sh builds,
 # but into no Guest run.
-dirty=$(git status --porcelain --untracked-files=all -- $pathspecs)
+# git status leaves out ignored files, but SwiftPM compiles a source file in an ignored directory
+# such as build/ all the same; Guest/ is built by Guest/build.sh, whose output is ignored.
+dirty=$(git status --porcelain --untracked-files=all -- $pathspecs | cut -c 4-)
+source_pathspecs=$(printf '%s\n' "$pathspecs" | grep -v '^:(glob)Guest/' || true)
+ignored=$(git status --porcelain --ignored --untracked-files=all -- $source_pathspecs |
+    sed -n 's/^!! //p' | grep -E '\.(swift|c|cc|cpp|h|m|mm|s|S|modulemap)$' || true)
+dirty=$(printf '%s\n%s\n' "$dirty" "$ignored" | grep . || true)
 if [ -n "$dirty" ]; then
     fail "these paths that the Guest workflow builds from have uncommitted changes, which no" \
-        "Guest run contains: $(printf '%s\n' "$dirty" | cut -c 4- | tr '\n' ' ')Commit and push" \
-        "them and wait for their Guest run, or stash them, then try again."
+        "Guest run contains: $(printf '%s\n' "$dirty" | tr '\n' ' ')Commit and push them and" \
+        "wait for their Guest run, or stash them, then try again; $runs_start"
 fi
 # The newest commit in HEAD's history that changed a Guest path: a run whose commit includes it
 # and is HEAD, or an ancestor of HEAD, built files that match HEAD.
-last_change=$(git log -1 --format=%H HEAD -- $pathspecs)
+last_change=$(git rev-list -1 HEAD -- $pathspecs)
 
 command -v gh > /dev/null 2>&1 ||
     fail "the GitHub CLI (gh) is not installed. Install it from https://cli.github.com."
@@ -224,8 +242,12 @@ if [ -z "$run" ]; then
                 ;;
             *)
                 reason="$newest which is on another line of history than HEAD $(short "$head")."
-                advice="Check out the branch whose guest files you want, or pass the branch that"
-                advice="$advice is checked out."
+                if [ "$branch" = "$checked_out" ]; then
+                    advice="Push HEAD and wait for its Guest run, then try again; $runs_start"
+                else
+                    advice="Check out the branch whose guest files you want, or pass the branch"
+                    advice="$advice that is checked out."
+                fi
                 ;;
         esac
         reason="$reason No other successful run was built from HEAD or an ancestor of it"
@@ -283,9 +305,9 @@ if [ "$relation" = ancestor ]; then
         fi
         run_advice=$(advice_on_run)
         if [ -z "$run_advice" ]; then
-            run_advice="No Guest run on '$branch' includes $(short "$last_change"): push it if it"
-            run_advice="$run_advice is not pushed, or run 'git fetch' and check that its Guest"
-            run_advice="$run_advice run started."
+            run_advice="No Guest run on '$branch' includes $(short "$last_change"): push it and"
+            run_advice="$run_advice wait for its Guest run, or run 'git fetch' and check that its"
+            run_advice="$run_advice Guest run started; $runs_start"
         fi
         fail "$reason $run_advice"
     fi

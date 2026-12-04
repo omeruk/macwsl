@@ -333,8 +333,9 @@ struct FetchGuestScriptTests {
                     "fetch-guest: a path that the Guest workflow builds from changed after the ",
                     "run's commit \(base.prefix(12)): \(path) (last in \(changed.prefix(12))), so ",
                     "the run's files do not match HEAD \(head.prefix(12)). No Guest run on 'main' ",
-                    "includes \(changed.prefix(12)): push it if it is not pushed, or run ",
-                    "'git fetch' and check that its Guest run started.")
+                    "includes \(changed.prefix(12)): push it and wait for its Guest run, or run ",
+                    "'git fetch' and check that its Guest run started; Guest runs start only for ",
+                    "pull requests and pushes to main.")
         )
         try sandbox.expectUnchangedAndNotDownloaded()
     }
@@ -442,8 +443,8 @@ struct FetchGuestScriptTests {
                     "fetch-guest: the newest successful Guest run on 'main', 7, built ",
                     "\(side.prefix(12)), which is on another line of history than HEAD ",
                     "\(head.prefix(12)). No other successful run was built from HEAD or an ",
-                    "ancestor of it (1 runs listed). Check out the branch whose guest files you ",
-                    "want, or pass the branch that is checked out."))
+                    "ancestor of it (1 runs listed). Push HEAD and wait for its Guest run, then ",
+                    "try again; Guest runs start only for pull requests and pushes to main."))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
 
@@ -543,7 +544,8 @@ struct FetchGuestScriptTests {
                     == text(
                         "fetch-guest: these paths that the Guest workflow builds from have ",
                         "uncommitted changes, which no Guest run contains: \(sample) Commit and ",
-                        "push them and wait for their Guest run, or stash them, then try again."),
+                        "push them and wait for their Guest run, or stash them, then try again; ",
+                        "Guest runs start only for pull requests and pushes to main."),
                 "\(sample)")
             try sandbox.git("stash", "-q", "--include-untracked")
             try sandbox.git("stash", "drop", "-q")
@@ -631,6 +633,78 @@ struct FetchGuestScriptTests {
                     "fetch-guest: could not read the paths: &guest-paths list of HEAD's ",
                     ".github/workflows/guest.yml."))
         try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    /// GitHub gives `**` a meaning in any position, and `?`, `+`, and `[ ]` their own; git's
+    /// `:(glob)` agrees only on `**` as a whole path component, so the script refuses the rest.
+    @Test(arguments: ["Sources/**.swift", "Sources/Maw?ore/**", "Sources/[A-Z]*/**"])
+    func refusesAGuestPathItCannotMatch(_ entry: String) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
+        let original = try String(contentsOf: workflow, encoding: .utf8)
+        let changed = original.replacingOccurrences(
+            of: "      - 'Guest/**'\n", with: "      - 'Guest/**'\n      - '\(entry)'\n")
+        #expect(changed != original)
+        try changed.write(to: workflow, atomically: true, encoding: .utf8)
+        _ = try sandbox.commit("Add \(entry)")
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the paths: &guest-paths list of HEAD's ",
+                    ".github/workflows/guest.yml has the entry \(entry), whose pattern this ",
+                    "script cannot match as GitHub does."))
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    /// git status leaves out ignored files, but SwiftPM compiles a source file in an ignored
+    /// directory such as build/ all the same; ignored files that no build compiles do not count.
+    @Test func refusesAnIgnoredSourceFileThatABuildCompiles() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head)
+        try sandbox.write("finder\n", to: "Sources/MawCore/.DS_Store")
+        try sandbox.write("output\n", to: "Guest/out/Image")
+        try sandbox.installOldFiles()
+
+        let accepted = try await sandbox.fetch()
+        #expect(accepted.status == 0, "\(accepted)")
+
+        try sandbox.installOldFiles()
+        try sandbox.write("// compiled\n", to: "Sources/MawProtocol/build/Frames.swift")
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: these paths that the Guest workflow builds from have ",
+                    "uncommitted changes, which no Guest run contains: ",
+                    "Sources/MawProtocol/build/Frames.swift Commit and push them and wait for ",
+                    "their Guest run, or stash them, then try again; Guest runs start only for ",
+                    "pull requests and pushes to main."))
+        try sandbox.expectUnchanged()
+    }
+
+    @Test func runsThroughASymbolicLink() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head)
+        let link = sandbox.home.appending(path: "fetch-guest")
+        try FileManager.default.createSymbolicLink(
+            at: link,
+            withDestinationURL: sandbox.repository.appending(path: "scripts/fetch-guest.sh"))
+
+        let run = try await sandbox.fetch(script: link)
+        #expect(run.status == 0, "\(run)")
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
     }
 
     @Test func refusesOutsideAGitCheckout() async throws {
@@ -855,7 +929,7 @@ struct Sandbox {
 
         try git("init", "-q", "-b", "main")
         let source = FetchGuestScriptTests.repositoryRoot
-        for path in ["scripts/fetch-guest.sh", ".github/workflows/guest.yml"] {
+        for path in ["scripts/fetch-guest.sh", ".github/workflows/guest.yml", ".gitignore"] {
             let destination = repository.appending(path: path)
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
