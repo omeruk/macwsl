@@ -16,13 +16,31 @@ extension MawIntegration {
             label: label, program: mawd, logDirectory: logDirectory,
             machineIdleTimeout: machineIdleTimeout, imageCacheDirectory: imageCache)
         var list = agent.propertyList
-        list["ProgramArguments"] = agent.arguments + options
+        // Always with the test pasteboard, the recording opener, and the session file, so that
+        // no registration of the test daemon reaches the owner's clipboard or opens anything
+        // (docs/decisions/0026-clipboard-and-open.md, decision 8).
+        list["ProgramArguments"] = agent.arguments + options + builtInOptions
         let plist = paths.launchAgentFile(label: label)
         try PropertyListSerialization.data(fromPropertyList: list, format: .xml, options: 0)
             .write(to: plist, options: .atomic)
         try Launchctl.bootout(label)
         try await Launchctl.waitUntilRemoved(label)
         try Launchctl.bootstrap(plist)
+    }
+
+    /// The test daemon's pasteboard, of a name of this run's own.
+    var pasteboardName: String { "dev.maw.integration-test.\(prefix)" }
+    /// Where the test daemon records what it is asked to open; in the run's log directory.
+    var openerRecord: URL { logDirectory.appending(path: "opener-record.jsonl") }
+    /// The word that the test daemon reads as the owner's session.
+    var sessionStateFile: URL { logDirectory.appending(path: "session-state") }
+
+    var builtInOptions: [String] {
+        [
+            "--pasteboard-name", pasteboardName,
+            "--opener-record", openerRecord.path(percentEncoded: false),
+            "--session-state-file", sessionStateFile.path(percentEncoded: false),
+        ]
     }
 
     /// Registers the test daemon again as scripts/integration-test.sh does.

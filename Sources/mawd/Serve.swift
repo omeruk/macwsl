@@ -74,6 +74,17 @@ struct Serve: AsyncParsableCommand {
     @Option(name: .customLong("session-state-file"), help: .hidden)
     var sessionStateFile: String?
 
+    /// Whether a daemon under `label` may have the clipboard, the opener, and the session. A
+    /// daemon under another label than `dev.maw.mawd`, which only the tests use, gets them only
+    /// with all three test options, so that a test daemon never reaches the owner's clipboard
+    /// or opens anything on the Mac (docs/decisions/0026-clipboard-and-open.md, decision 8).
+    static func hasBuiltInServices(
+        label: String, pasteboardName: String?, openerRecord: String?, sessionStateFile: String?
+    ) -> Bool {
+        label == DaemonInterface.defaultLabel
+            || (pasteboardName != nil && openerRecord != nil && sessionStateFile != nil)
+    }
+
     /// The clipboard, the opener, and the session of the built-in requests, from the hidden
     /// options or from macOS, and the lock monitor to keep alive with them, if any.
     static func services(
@@ -142,9 +153,21 @@ struct Serve: AsyncParsableCommand {
         }
 
         // Kept alive for the daemon's life with the services that it feeds.
-        let (services, lockMonitor) = await Self.services(
-            pasteboardName: pasteboardName, openerRecord: openerRecord,
-            sessionStateFile: sessionStateFile, log: log)
+        var services: MacServices?
+        var lockMonitor: ScreenLockMonitor?
+        if Self.hasBuiltInServices(
+            label: label, pasteboardName: pasteboardName, openerRecord: openerRecord,
+            sessionStateFile: sessionStateFile)
+        {
+            (services, lockMonitor) = await Self.services(
+                pasteboardName: pasteboardName, openerRecord: openerRecord,
+                sessionStateFile: sessionStateFile, log: log)
+        } else {
+            log.notice(
+                "\(label) is not maw's own label and was not given --pasteboard-name, "
+                    + "--opener-record, and --session-state-file: clipboard and open requests "
+                    + "are refused")
+        }
         defer { withExtendedLifetime(lockMonitor) {} }
 
         let clock = ContinuousClock()

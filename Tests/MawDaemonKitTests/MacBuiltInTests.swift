@@ -113,6 +113,27 @@ enum MacBuiltInTests {
             if ends { try writeAll(FramedStream.endFrame, to: descriptor.rawValue) }
         }
 
+        /// A host without the services, as in a test daemon without its test options, refuses
+        /// every clipboard and open request and touches nothing.
+        @Test func refusesEveryRequestWithoutServices() async throws {
+            let agent = FakeAgent()
+            let host = MacProgramHostTests.Load.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            try agent.send(Self.request(.clipboard(.paste), id: 1))
+            #expect(
+                try agent.next()
+                    == .macRefused(
+                        id: 1, refusal: .clipboardUnavailable,
+                        reason: "this daemon does not use the Mac's clipboard"))
+            try agent.send(Self.request(.open("https://example.com"), id: 2))
+            #expect(
+                try agent.next()
+                    == .macRefused(
+                        id: 2, refusal: .openFailed, reason: "this daemon opens nothing on the Mac")
+            )
+        }
+
         @Test func copiesTheGuestsTextUnchanged() async throws {
             let fixture = Fixture()
             await fixture.host.start()

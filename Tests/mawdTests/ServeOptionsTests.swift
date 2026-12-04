@@ -45,6 +45,42 @@ import Testing
         #expect((try Mawd.parseAsRoot(["serve"]) as? Serve)?.withoutDNS == false)
     }
 
+    /// The test options of the clipboard and open requests
+    /// (docs/decisions/0026-clipboard-and-open.md, decision 8).
+    @Test func acceptsTheClipboardAndOpenTestOptions() throws {
+        let command = try Mawd.parseAsRoot([
+            "serve", "--pasteboard-name", "dev.maw.test", "--opener-record", "/tmp/r",
+            "--session-state-file", "/tmp/s",
+        ])
+        let serve = try #require(command as? Serve)
+        #expect(serve.pasteboardName == "dev.maw.test")
+        #expect(serve.openerRecord == "/tmp/r" && serve.sessionStateFile == "/tmp/s")
+        let plain = try #require(try Mawd.parseAsRoot(["serve"]) as? Serve)
+        #expect(plain.pasteboardName == nil && plain.openerRecord == nil)
+        #expect(plain.sessionStateFile == nil)
+    }
+
+    /// A daemon under another label than maw's own gets the clipboard, the opener, and the
+    /// session only with all three test options.
+    @Test func givesATestDaemonTheClipboardOnlyWithEveryTestOption() {
+        #expect(
+            Serve.hasBuiltInServices(
+                label: "dev.maw.mawd", pasteboardName: nil, openerRecord: nil,
+                sessionStateFile: nil))
+        #expect(
+            !Serve.hasBuiltInServices(
+                label: "dev.maw.mawd.integration-test", pasteboardName: nil, openerRecord: nil,
+                sessionStateFile: nil))
+        #expect(
+            !Serve.hasBuiltInServices(
+                label: "dev.maw.mawd.integration-test", pasteboardName: "p", openerRecord: "r",
+                sessionStateFile: nil))
+        #expect(
+            Serve.hasBuiltInServices(
+                label: "dev.maw.mawd.integration-test", pasteboardName: "p", openerRecord: "r",
+                sessionStateFile: "s"))
+    }
+
     /// `mawd install` accepts neither option, so neither can reach the LaunchAgent.
     @Test func installRejectsTheMeasurementOptions() {
         #expect(failure("install", "--sample-interval-ms", "100") != nil)
@@ -52,5 +88,9 @@ import Testing
         #expect(failure("install", "--without-mac-share") != nil)
         #expect(failure("install", "--without-forwarding") != nil)
         #expect(failure("install", "--without-dns") != nil)
+        #expect(failure("install", "--without-interop") != nil)
+        #expect(failure("install", "--pasteboard-name", "p") != nil)
+        #expect(failure("install", "--opener-record", "/tmp/r") != nil)
+        #expect(failure("install", "--session-state-file", "/tmp/s") != nil)
     }
 }

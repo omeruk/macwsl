@@ -32,7 +32,7 @@
             public var endGrace: Duration
             public var limits: InteropPolicy.Limits
             /// The clipboard, the opener, and the session for the built-in requests; without
-            /// them, those requests are refused as malformed.
+            /// them, as for a test daemon without its test options, those requests are refused.
             public var services: MacServices?
 
             public init(
@@ -721,7 +721,16 @@
         /// that the channel goes on.
         fileprivate func beginBuiltIn(_ start: MacStart, on link: ChannelLink) {
             guard let services = environment.services else {
-                refuse(start, .invalidRequest, on: link)
+                // A test daemon without its test options (`mawd serve`, decision record 0026).
+                if case .open = start.program {
+                    refuse(
+                        start, .openFailed, reason: "this daemon opens nothing on the Mac",
+                        on: link)
+                } else {
+                    refuse(
+                        start, .clipboardUnavailable,
+                        reason: "this daemon does not use the Mac's clipboard", on: link)
+                }
                 return
             }
             // Decision 10 comes before anything is read or checked.
