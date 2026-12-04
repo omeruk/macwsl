@@ -621,6 +621,21 @@ from `main`.
 
 ## No phase yet
 
+- **Four signal tests of `MacProgramProcessTests` depend on `/bin/sleep 30` outliving the load
+  on CI.**
+  - **Seen:** `keepsItsTerminalAfterTheCallerClosedIt`, `reportsAStopWithoutTakingItForTheEnd`,
+    `runsAProgramInAPseudoTerminalAsItsControllingTerminal`, and
+    `resetsTheDaemonsIgnoredAndBlockedSignals` start `/bin/sleep 30` and expect it to end by
+    their signal. If a test is delayed by more than 30 seconds, the program ends by itself with
+    status 0 and the test fails. On CI the four took 19.840 to 20.065 s each on `main`, and 22.957
+    to 23.226 s each with `FetchGuestScriptTests` in the same group, the times that Swift
+    Testing reports from each test's start. Before that suite awaited git, CI 47417454542 failed
+    the four this way.
+  - **Evidence:** CI 47406180621 at `6a9e3f0` and CI 47421070566 at `033746f` of the
+    `fix/fetch-guest-run-selection` pull request, "Build, test, lint".
+  - **Phase:** None; a `fix/` branch after that pull request, which makes the tests independent
+    of how long CI delays them.
+
 - **`scripts/fetch-guest.sh` replaces the guest files one by one, not as a set.**
   - **Seen:** Found by reading the code in the review of the `fix/fetch-guest-run-selection`
     pull request; not reproduced. The script renames each of the five files into place, so
