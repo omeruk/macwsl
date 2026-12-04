@@ -158,9 +158,12 @@ platform does").
         (`feedface`, `feedfacf`, `cefaedfe`, `cffaedfe`, `cafebabe`, `cafebabf`), Java class
         files included; a directory that Launch Services reports as a package (`isPackage`) is
         refused.
-     6. Its type is taken twice, from the name's extension (`UTType(filenameExtension:)`) and as
-        Launch Services sees the path (`URLResourceValues.contentType`), and refused if either
-        conforms to a type in the table below.
+     6. Its type is taken twice, from the name's extension and as Launch Services sees the path
+        (`URLResourceValues.contentType`), and refused if either conforms to a type in the table
+        below. For the extension, every type that it names is taken: for a regular file, those
+        that conform to `public.data`, as `UTType(filenameExtension:)` gives them; for a
+        directory, all of them (`UTType.types(tag:tagClass:conformingTo:)`), since the first
+        lookup never names a package's type, such as `.bundle`'s or `.plugin`'s.
      7. The path that the open file has now (`F_GETPATH`) must still be the checked one; then
         `NSWorkspace.shared.open` opens it. A call that has not returned after 10 seconds is
         reported as a failure, status 4.
@@ -184,6 +187,10 @@ platform does").
    | Wallet passes | `com.apple.pkpass`, `com.apple.pkpass-data`, `com.apple.pkpasses-data` | `.pkpass`, `.pkpasses` | Wallet adds them after one confirmation |
 
    Every other URL scheme and file type is opened by the application that macOS assigns to it.
+   Documents that are packages, such as Pages, Keynote, and Numbers documents saved as
+   packages, RTFD documents, and Xcode projects, conform to `com.apple.package` and are refused
+   with the bundles, as decision 13 names "other packages"; the same documents saved as a single
+   file are opened.
 
 5. **The session (decision 10).** Each clipboard and open request is refused while the screen
    is locked or the owner's session is not on the console.
@@ -230,7 +237,12 @@ platform does").
    a pasteboard of that name instead of the general one; `--opener-record <file>`, which appends
    each request to the file instead of opening it; and `--session-state-file <file>`, whose
    word, `unlocked`, `locked`, or `notOnConsole`, replaces both signals of decision 5, with a
-   missing or unreadable file refusing. `mawd install` neither accepts nor writes them.
+   missing or unreadable file refusing. `mawd install` neither accepts nor writes them. A daemon
+   under another label than `dev.maw.mawd`, as the test daemon is, refuses every clipboard and
+   open request unless it has all three, so that no registration of the test daemon reaches the
+   owner's clipboard or opens anything; every text, URL, and path that the tests send carries
+   the word `maw-private-`, and `scripts/integration-test.sh` fails a run whose daemon log holds
+   it.
 
 ## Limits
 

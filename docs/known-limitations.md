@@ -135,7 +135,38 @@ from `main`.
   - **Phase:** 12, with the boot's ordering: holding sessions until systemd-binfmt has run, or
     the agent registering the entries itself before it is ready, both unmeasured.
 
+- **What a clipboard or open request sees while the Mac sleeps is not measured.**
+  - **Seen:** Nothing handles sleep. The machine pauses while the Mac sleeps; a request made just
+    before is expected to be answered after the wake, and refused if the screen is locked by
+    then. Neither was measured.
+  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5.
+  - **Phase:** 12, with sleep and wake.
+- **`BROWSER` reaches only maw's sessions.**
+  - **Seen:** The agent sets `BROWSER=xdg-open` in the sessions that maw starts. An ssh session
+    into the distribution and a systemd service do not get it, so Python's `webbrowser` and
+    `sensible-browser` find no browser there; programs that call `xdg-open` or `x-www-browser`
+    are not affected.
+  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 1. Only
+    a file under `/etc` could set it for every process.
+  - **Phase:** 12, with `/etc/maw.conf`.
+
 ## Phase 12b: Hardening
+
+- **The screen lock is read partly from an undocumented key.**
+  - **Seen:** Clipboard and open requests are refused while the screen is locked, by the
+    distributed lock notifications or the undocumented `CGSSessionScreenIsLocked` key. A lock in
+    the daemon's first moments, before any notification, is known from the key alone, and a
+    macOS that drops the key leaves the notifications alone, which `mawd.log` then reports.
+  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), "What the
+    platform does" and decision 5.
+  - **Phase:** 12b.
+- **Fast user switching was not measured.**
+  - **Seen:** A session that is not on the console (`kCGSessionOnConsoleKey`) refuses clipboard
+    and open requests, as does a missing session dictionary; no switch to another user was
+    tried, because the owner's Mac has no second account.
+  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), "What the
+    platform does".
+  - **Phase:** 12b.
 
 - **A terminal program's process ID can be signaled after it was reaped.**
   - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
@@ -1090,6 +1121,17 @@ from `main`.
 ## Accepted trade-offs
 
 Deliberate choices that a decision record explains and that no phase plans to change.
+
+- **The limits of the clipboard and of opening hold for `pbcopy`, `pbpaste`, and `xdg-open`
+  only.** A distribution that may run Mac programs can run `mac pbpaste`, which reads concealed
+  items, or `mac open` on any file, locked or not; the limits protect the owner from programs
+  that pass what they did not choose to `xdg-open` or `pbpaste`. For the same reason, a file
+  that the guest replaces between the opener's checks and Launch Services' open gains it nothing.
+  [Decision record 0026](decisions/0026-clipboard-and-open.md), "Consequences".
+- **Documents saved as packages are not opened.** Pages, Keynote, and Numbers documents saved
+  as packages, RTFD documents, and Xcode projects conform to `com.apple.package`, and decision 13
+  refuses packages; the same documents saved as a single file are opened.
+  [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 4.
 
 - **maw's kernel carries a patch of its own.**
   `Guest/kernel/patches/0001-virtiofs-owner-options.patch` gives virtiofs `uid=` and `gid=`

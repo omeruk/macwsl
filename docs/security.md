@@ -831,8 +831,9 @@ started.
   `mawd`, as `/mnt/mac` does.
 - **The test daemon's options.** `mawd serve --pasteboard-name`, `--opener-record`, and
   `--session-state-file` replace the general pasteboard, Launch Services, and the session's
-  signals for the integration tests. `mawd install` neither accepts nor writes them; whoever
-  can change the LaunchAgent's property list controls the daemon already.
+  signals for the integration tests. A daemon under another label than `dev.maw.mawd` without
+  all three refuses every clipboard and open request. `mawd install` neither accepts nor writes
+  them; whoever can change the LaunchAgent's property list controls the daemon already.
 - **Logging.** One line per request: its kind (`clipboard: copy`, `clipboard: paste`,
   `open: url`, `open: file`, `open: folder`), the guest user ID, the duration, and the outcome.
   Clipboard text, URLs, their schemes, and paths are never logged; a unit test and a check of
