@@ -302,6 +302,67 @@ compares with `memcmp`. The cold start's single runs ranged from 843 to 929 ms i
 run, more than the difference between the two medians, and pull request A's official run 2
 gave -4 ms; the two come from different runs.
 
+## The owner's official runs
+
+Both runs were taken by the owner with `caffeinate -dims scripts/measure-clipboard-open.sh` after
+a restart, on AC power, with the lid open, Low Power Mode off, and only Terminal open, through
+the test daemon, at commit `7b18037` with the guest files of `70d77f3` (Guest run 47342767343),
+on the Mac described in "What the platform does". Each figure is the median of 5 runs, each run
+itself the median of 20 timings in the guest. The `xdg-open` figures use the recording opener and
+add Part 1's 57.2 ms for `NSWorkspace.open`. Nothing was left behind in either run.
+
+- **Run 1:** 2026-12-04T17:49:39Z, a load average of 1.48 over one minute (18.35 and 16.04 over
+  five and fifteen minutes).
+- **Run 2:** 2026-12-04T18:04:26Z, in the same boot, a load average of 1.51 (8.86 and 14.89).
+
+| Measurement | Target | Run 1 | Run 2 |
+|---|---|---|---|
+| `pbcopy` of 1 KiB, from a guest shell | under 50 ms | 3.260 ms: met | 3.322 ms: met |
+| `pbcopy` of 1 KiB, typed into a guest shell | under 50 ms | 2.844 ms: met | 2.919 ms: met |
+| `pbpaste` of 1 MiB, from a guest shell | under 100 ms | 6.269 ms: met | 6.191 ms: met |
+| `pbpaste` of 1 MiB, typed into a guest shell | under 100 ms | 6.668 ms: met | 6.617 ms: met |
+| `xdg-open https://…`, from a guest shell, plus 57.2 ms | under 200 ms | 59.231 ms: met | 59.068 ms: met |
+| `xdg-open https://…`, typed, plus 57.2 ms | under 200 ms | 59.258 ms: met | 59.184 ms: met |
+| Cold start to a prompt, with interop against `--without-interop` | adds under 20 ms | 891.010 against 871.098 ms: +19.912 ms | 855.079 against 880.256 ms: -25.177 ms |
+
+The cold start's single runs ranged from 816 to 957 ms over both runs, a spread of 141 ms. Both
+differences, +19.912 and -25.177 ms, lie well within that run-to-run range, so neither shows an
+effect of interop on the cold start: the two runs disagree in sign by 45 ms. Pull request A's
+official run 2 gave -4 ms, in a different run. Run 1 printed its difference rounded, as "adds
+20 ms"; the measurement now prints three decimals.
+
+**An observation beside the median targets.** In the owner's manual check of `xdg-open
+https://example.com` through the installed daemon, timed in the guest, the first open after the
+daemon's restart took 260 ms, of which the daemon's log gives 257 ms to its own work, which the
+owner attributes to the daemon's first `NSWorkspace.open`; five more opens took 142, 33, 40, 31,
+and 27 ms (139, 24, 27, 22, and 20 ms in the daemon). The 200 ms target is for the median; the
+first open of a daemon's life exceeds it once.
+
+## The owner's checks
+
+At `7b18037` with the guest files of `70d77f3`, on `Ubuntu-24.04` through the installed daemon,
+on 2026-12-04. The only macOS prompt was the "App Background Activity" notice after the rebuilt
+`mawd` was installed.
+
+| Check | Result |
+|---|---|
+| `echo maw-check \| pbcopy`, then Cmd-V in TextEdit | Status 0; TextEdit pasted `maw-check` |
+| Text copied in TextEdit, then `pbpaste` | Printed exactly; the bytes ended in `c4 9f c3 bc c5 9f c4 b1 c3 b6 c3 a7` |
+| Turkish letters through `pbcopy`, then the Mac's `pbpaste \| od` | `c4 9f c3 bc c5 9f c4 b1 c3 b6 c3 a7 0a`: the letters stay composed |
+| `xdg-open https://example.com` | The default browser opened it, status 0, every time |
+| `xdg-open` of a text file under `/mnt/mac`, and of `/mnt/mac` | TextEdit opened the file; the Finder opened the home folder |
+| Refused by decision 13: a `.command` file, `ftp://example.com`, a link to `/etc/hosts`, `/etc/hosts` | Status 4 with "is a Terminal command or settings file", "only http, https, and mailto URLs", "resolves outside the Mac's home directory", and "is not under /mnt/mac"; nothing opened. The daemon logged the first and the third; the guest's client refuses the other two before any request |
+| Refused by decision 13: a `.txt` with an execute bit, a Mach-O file named `.png`, an `.app`, a `.pkg`, a `.dmg`, a `.webloc` | Status 4 with "is an executable" (twice), "is an application or another bundle", "is an installer package", "is a disk image", and "is a location file"; nothing opened |
+| Refused by decision 12: text that is not UTF-8, and 16 MiB and one byte, to `pbcopy` | Status 1 with "the text is not valid UTF-8; the clipboard is unchanged" and "the text is larger than 16 MiB; the clipboard is unchanged" |
+| Refused by decision 12: 16 MiB and one byte on the Mac's clipboard, then `pbpaste` | Status 1 with "the clipboard's text is larger than 16 MiB; nothing was printed" |
+| Refused by decision 12: a concealed and a transient item, put on the clipboard with `osascript` | Status 1 with "the clipboard holds an item marked concealed or transient, as password managers mark theirs; it is not given to Linux"; the item's text never printed |
+| Plain text only: a screenshot on the clipboard, then `pbpaste` | No output, status 0 |
+| Refused by decision 10: the screen locked, twice | `pbpaste` 1 and `xdg-open` 4, each with "the Mac's screen is locked; the clipboard and opening on the Mac are refused until it is unlocked"; `mac /usr/bin/true` 0; no browser tab |
+| Decision 10: fast user switching | Not checked: the owner's Mac has one account. Covered by `SessionGateTests.refusesASessionThatIsNotOnTheConsole`, `SessionGateTests.refusesWithoutASessionDictionary`, `MacBuiltInTests.Load.refusesEveryRequestWhileTheSessionIsAway`, and `ClipboardOpenIntegrationTests.refusesWhileTheSessionIsAway` |
+| Job control: `pbcopy`, Ctrl-Z, `bg`, `fg`, a typed line, Ctrl-D, then `pbpaste` | Stopped, continued, and printed the line |
+| `mawd.log` | The clipboard and open lines show only the kind, the user ID, the duration, and the outcome |
+| `Ubuntu-24.04` otherwise unchanged | `find /usr/local` listed only the four new links (2026-12-04 14:15, each to `/run/maw/maw-agent`) besides `mac` and `mawpath` from earlier phases; `find /usr /etc -newer /usr/local/bin/x-www-browser` printed only `/usr/local/bin`, whose time the links changed; `distro.json` and `state.json` were unchanged after every test run |
+
 ## Consequences
 
 - **Decisions 10, 12, and 13 bind `pbcopy`, `pbpaste`, and `xdg-open`, not the
