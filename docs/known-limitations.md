@@ -621,19 +621,41 @@ from `main`.
 
 ## No phase yet
 
-- **`scripts/fetch-guest.sh` can install the guest files of another commit.**
-  - **Seen:** The script asks the runs API for the branch's Guest runs with the filter
-    `status=success` and installs the newest that it lists. On 2026-12-04, for more than
-    50 minutes after Guest run 47342767343 at `70d77f3` of pull request #45 had succeeded, that
-    filter did not list it, and the script would have installed the files of run 47325966474
-    at `caafd77`, which do not match `70d77f3`'s daemon: their agent lacks the kinds of refused
-    files that `70d77f3` added. The script does not compare the run's commit with `HEAD`.
-  - **Evidence:** The owner's install of pull request #45 at `70d77f3`, made with a temporary
-    copy of the script that drops `status=success` and selects `conclusion == "success"` with
-    `jq`; the repository's script is unchanged, since it is a path of the Guest workflow.
-  - **Phase:** None; a `fix/` branch after pull request #45: select the run by its conclusion,
-    and refuse a run whose commit differs from `HEAD` unless no path of the Guest workflow
-    changed between the two commits, since a commit that changes none has no Guest run.
+- **Four signal tests of `MacProgramProcessTests` depend on `/bin/sleep 30` outliving the load
+  on CI.**
+  - **Seen:** `keepsItsTerminalAfterTheCallerClosedIt`, `reportsAStopWithoutTakingItForTheEnd`,
+    `runsAProgramInAPseudoTerminalAsItsControllingTerminal`, and
+    `resetsTheDaemonsIgnoredAndBlockedSignals` start `/bin/sleep 30` and expect it to end by
+    their signal. If a test is delayed by more than 30 seconds, the program ends by itself with
+    status 0 and the test fails. On CI the four took 19.840 to 20.065 s each on `main`, and 22.957
+    to 23.226 s each with `FetchGuestScriptTests` in the same group, the times that Swift
+    Testing reports from each test's start. Before that suite awaited git, CI 47417454542 failed
+    the four this way.
+  - **Evidence:** CI 47406180621 at `6a9e3f0` and CI 47421070566 at `033746f` of the
+    `fix/fetch-guest-run-selection` pull request, "Build, test, lint".
+  - **Phase:** None; a `fix/` branch after that pull request, which makes the tests independent
+    of how long CI delays them.
+
+- **`scripts/fetch-guest.sh` replaces the guest files one by one, not as a set.**
+  - **Seen:** Found by reading the code in the review of the `fix/fetch-guest-run-selection`
+    pull request; not reproduced. The script renames each of the five files into place, so
+    that no file is ever read partly written; if a rename fails partway, or the check after the
+    install fails, the directory holds files of two builds, and the next machine to start
+    boots a kernel and an initramfs that may not belong together. A rename within one directory
+    fails only on a permission change or a damaged volume.
+  - **Evidence:** `scripts/fetch-guest.sh`, the staging and the renames after the download;
+    the behavior predates that pull request.
+  - **Phase:** None; installing a versioned directory and switching one symbolic link, or
+    restoring the previous files on failure, would replace the set as a whole.
+- **`FetchGuestScriptTests` is skipped on macOS 14.**
+  - **Seen:** The tests' stand-in for the GitHub CLI applies the script's `--jq` filter with
+    `/usr/bin/jq`, which macOS includes from macOS 15, so the suite is skipped where it is
+    missing. CI runs it on macOS 26.
+  - **Evidence:** `Tests/MawDaemonKitTests/FetchGuestScriptTests.swift`, the suite's
+    `.enabled(if:)` trait.
+  - **Phase:** None; a stand-in that does not need `jq` would also leave the script's filter
+    untested.
+
 - **macOS answers `SEEK_DATA` and `SEEK_HOLE` wrongly on APFS-compressed files.**
   - **Seen:** Below the end of a compressed file, macOS answers both with `ENXIO`, on the Mac
     and through the share. maw's kernel works around it in the guest; programs on the Mac that
@@ -1209,6 +1231,7 @@ Deliberate choices that a decision record explains and that no phase plans to ch
   idle Mac is listed under "No phase yet".
 - **Guest files and the host must come from the same build.** A host and guest files from
   different builds fail at session open with `guestAgentVersionMismatch` (protocol version 5,
-  `Sources/MawProtocol/ProtocolVersion.swift:7`). `scripts/fetch-guest.sh` installs guest
-  files built from the same commit. [Decision record 0016](decisions/0016-input-window.md),
+  `Sources/MawProtocol/ProtocolVersion.swift:7`). `scripts/fetch-guest.sh` installs only guest
+  files built from the checked-out commit, or from an ancestor with the same content at every
+  path that the Guest workflow builds from. [Decision record 0016](decisions/0016-input-window.md),
   "Consequences".

@@ -346,9 +346,17 @@ the guest.
 
 ### Guest files from CI
 
-`scripts/fetch-guest.sh` downloads the kernel and initramfs that the Guest workflow built, from
-the latest successful run on a branch, with the signed-in GitHub CLI. It checks every file
-against the run's `SHA256SUMS` before installing it and again after.
+`scripts/fetch-guest.sh` downloads the kernel and initramfs that the Guest workflow built, with
+the signed-in GitHub CLI, from the newest run on a branch whose conclusion is `success`, whose
+head repository is this repository, and whose commit is the checked-out `HEAD`, or an ancestor
+of it with the same content as `HEAD` at every path that the workflow builds from (its
+`paths: &guest-paths` list, read from `HEAD`'s committed workflow); runs from forks are never
+installed. Without such a run it refuses before any download, and it refuses while those paths
+have uncommitted changes, including ignored source files that a build would compile. After the download it refuses files whose `manifest.json`
+names another commit than the run's, and files that `SHA256SUMS` does not cover or that do not
+match it. It replaces each file by a rename, so that `mawd` never reads a partly written one,
+and checks the installed files against `SHA256SUMS` again; the five files are replaced one by
+one, not as a set (`docs/known-limitations.md`).
 
 - The trust anchor is the GitHub repository and its workflow: whoever can push a branch and get
   a Guest run to succeed can produce files that `fetch-guest.sh` accepts. The build is

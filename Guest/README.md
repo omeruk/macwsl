@@ -102,9 +102,13 @@ reference build.
 | `manifest.json` | kernel version and source sha256, initramfs component versions, the agent's sha256, `SOURCE_DATE_EPOCH`, git commit, builder image |
 | `SHA256SUMS` | sha256 of the four files above |
 
-To use a CI build instead of building locally, run `scripts/fetch-guest.sh [<branch>]`. It
-downloads the latest successful build of the branch (default `main`), verifies it, and
-installs it into `~/Library/Application Support/maw/kernel/`.
+To use a CI build instead of building locally, run `scripts/fetch-guest.sh [<branch>]` from
+the repository's working tree. It downloads the newest successful build of this repository on
+the branch (default `main`) whose files match the checked-out `HEAD`: built from `HEAD`, or from
+an ancestor of it with the same content at every path of the workflow's `paths: &guest-paths`
+list. It installs it into `~/Library/Application Support/maw/kernel/` only while those paths
+have no uncommitted change, and refuses when no run matches. It checks every file against
+`SHA256SUMS`, and the manifest's `gitCommit` against the run's commit.
 
 ## Building the agent locally
 
