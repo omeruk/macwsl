@@ -60,8 +60,8 @@
 
         /// `ClipboardText.isValidUTF8`'s rule, checked with `memcmp`: the bytes decode to
         /// themselves exactly when they are valid. The generic comparison there costs a debug
-        /// build, as `scripts/sign-dev.sh` makes, about 85 ms per MiB of text, and 16 MiB about
-        /// 1.3 s; `memcmp` takes about 1.4 ms for 16 MiB. The guest's agent, which `MawCore`
+        /// build, as `scripts/sign-dev.sh` makes, about 88 ms per MiB of text, and 16 MiB about
+        /// 1.32 s; `memcmp` takes about 1.4 ms for 16 MiB. The guest's agent, which `MawCore`
         /// builds, never checks text this large.
         public static func isValidUTF8(_ bytes: [UInt8]) -> Bool {
             var decoded = String(decoding: bytes, as: UTF8.self)
