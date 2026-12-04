@@ -114,6 +114,24 @@ import Testing
         #expect(throws: FrameError.self) { try ControlMessage(json: Array(text.utf8)) }
     }
 
+    /// Each kind of a refused file travels as `openTypeRefused`'s reason.
+    @Test(arguments: OpenRefusedKind.allCases)
+    func carriesEveryRefusedKind(_ kind: OpenRefusedKind) throws {
+        let message = ControlMessage.macRefused(
+            id: 1, refusal: .openTypeRefused, reason: kind.rawValue)
+        #expect(try ControlMessage(json: message.encodedJSON()) == message)
+        #expect(OpenRefusedKind(rawValue: kind.rawValue) == kind)
+    }
+
+    @Test func namesEveryRefusedKind() {
+        #expect(
+            OpenRefusedKind.allCases.map(\.rawValue) == [
+                "executable", "bundle", "terminalFile", "installer", "diskImage", "locationFile",
+                "profile", "shortcut", "walletPass", "certificate", "font", "calendar", "contact",
+                "book", "special",
+            ])
+    }
+
     /// docs/decisions/0026-clipboard-and-open.md, decision 6.
     @Test func mapsEachRefusalToTheCommandsStatus() {
         let copy = MacProgram.clipboard(.copy)

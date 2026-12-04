@@ -284,7 +284,10 @@ sees:
   ([decision record 0026](decisions/0026-clipboard-and-open.md); their limits in
   [docs/security.md](security.md), "The clipboard and opening, from Linux"). `/usr/local/bin`
   comes before `/usr/bin` on the default `PATH`, so they take precedence over `xdg-utils` if it
-  is installed; `www-browser` is not linked.
+  is installed; `www-browser` is not linked. `xdg-open` opens `http`, `https`, and `mailto` URLs
+  and files and folders under the home directory, and refuses, among others, applications and
+  other packages, executables, certificates, fonts, calendar files, contact cards, and books,
+  which macOS would install or import.
 - **`BROWSER=xdg-open`** in the environment of every session that maw starts, unless the
   session's request carries its own, so that Python's `webbrowser` and `sensible-browser` find
   the opener without a display. ssh sessions into the distribution and systemd services do not

@@ -807,8 +807,11 @@ started.
   opening runs them. Application bundles and every other package: opening launches or installs
   them. `.command`, `.tool`, and `.terminal` files: Terminal runs their commands. Installer
   packages and disk images. `.webloc`, `.inetloc`, `.fileloc`, and Windows `.url` files, and
-  Finder aliases, which open another location without these checks. Configuration profiles, network settings, Shortcuts files, and
-  Wallet passes, which macOS installs or imports after a single confirmation. Anything that is
+  Finder aliases, which open another location without these checks. Configuration profiles,
+  network settings, Shortcuts files, Wallet passes, certificates, keychains, and key stores,
+  fonts, calendar files, and contact cards, which macOS installs or imports into a setting or an
+  application after a single confirmation, and books, which Books copies into its library
+  without one. Anything that is
   neither a regular file nor a folder. The types are checked by UTType, from the name's
   extension and as Launch Services sees the path, by conformance; the table is in decision
   record 0026.

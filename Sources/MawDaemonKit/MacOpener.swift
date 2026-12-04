@@ -124,6 +124,29 @@
                 .walletPass,
                 ["com.apple.pkpass", "com.apple.pkpass-data", "com.apple.pkpasses-data"]
             ),
+            // Keychain Access adds certificates and keys to a keychain, and Font Book installs a
+            // font, Calendar its events, and Contacts its cards, each after one confirmation;
+            // Books copies a book into its library without one.
+            (
+                .certificate,
+                [
+                    "public.x509-certificate", "public.x509-printable-encoded-archive",
+                    "com.rsa.pkcs-12", "com.apple.keychain",
+                ]
+            ),
+            (.font, ["public.font"]),
+            (.calendar, ["public.calendar-event", "com.apple.ical.backup-package"]),
+            (
+                .contact,
+                ["public.contact", "com.apple.addressbook.person", "com.apple.addressbook.group"]
+            ),
+            (
+                .book,
+                [
+                    "org.idpf.epub-container", "org.idpf.epub-folder", "com.apple.ibooks.epub",
+                    "com.apple.ibooks-container", "com.apple.ibooks-folder",
+                ]
+            ),
             (
                 .bundle,
                 [
@@ -137,6 +160,15 @@
             (.executable, ["public.executable", "public.unix-executable"]),
         ]
 
+        /// Extensions that an application claims without a declared type, so that no
+        /// conformance names them: Keychain Access's PKCS#7 files, certificate requests, and
+        /// `.pkcs12` and `.cert` files, and Contacts' archives and LDIF files, as Launch
+        /// Services records the applications' claims on macOS 27.0.1.
+        public static let claimedExtensions: [(kind: OpenRefusedKind, extensions: [String])] = [
+            (.certificate, ["cert", "p7", "p7b", "p7c", "p7m", "p7r", "p7s", "p10", "pkcs12"]),
+            (.contact, ["abbu", "ldi", "ldif"]),
+        ]
+
         /// The kind that refuses a regular file or a directory with this extension, by every
         /// type that the extension names for it: for a file, the types that conform to
         /// `public.data`, as `UTType(filenameExtension:)` gives them; for a directory, every
@@ -145,6 +177,10 @@
         public static func kind(ofExtension filenameExtension: String, isDirectory: Bool)
             -> OpenRefusedKind?
         {
+            let lowercased = filenameExtension.lowercased()
+            for (kind, extensions) in claimedExtensions where extensions.contains(lowercased) {
+                return kind
+            }
             let types = UTType.types(
                 tag: filenameExtension, tagClass: .filenameExtension,
                 conformingTo: isDirectory ? nil : .data)

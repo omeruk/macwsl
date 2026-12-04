@@ -118,6 +118,12 @@ public enum OpenRefusedKind: String, Equatable, Sendable, CaseIterable {
     case profile
     case shortcut
     case walletPass
+    /// A certificate, a keychain, or a key store such as PKCS#12 or PKCS#7.
+    case certificate
+    case font
+    case calendar
+    case contact
+    case book
     /// Neither a regular file nor a folder.
     case special
 }

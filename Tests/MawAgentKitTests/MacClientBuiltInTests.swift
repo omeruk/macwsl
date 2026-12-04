@@ -215,6 +215,23 @@ import Testing
                 + "password managers mark theirs; it is not given to Linux\n")
     }
 
+    /// Each kind of a refused file has a message of its own.
+    @Test(arguments: [
+        (OpenRefusedKind.certificate, "a certificate, a keychain, or a key store"),
+        (.font, "a font"), (.calendar, "a calendar file"), (.contact, "a contact card"),
+        (.book, "a book"),
+    ])
+    func wordsEachRefusedKind(_ kind: OpenRefusedKind, _ words: String) {
+        #expect(
+            MacClient.message(
+                for: .openTypeRefused, reason: kind.rawValue, program: "/mnt/mac/f",
+                command: "xdg-open")
+                == "xdg-open: /mnt/mac/f is \(words); it is not opened on the Mac\n")
+        for other in OpenRefusedKind.allCases {
+            #expect(MacClient.describe(other) != MacClient.describe(nil), "\(other)")
+        }
+    }
+
     /// `pbpaste | head -c 1`: a pipe whose reader has gone.
     @Test func seesAnOutputWhoseReaderHasGone() throws {
         var fds: [Int32] = [-1, -1]

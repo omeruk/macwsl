@@ -347,6 +347,11 @@ public enum MacClient {
         case .profile: "a configuration profile or a network setting"
         case .shortcut: "a Shortcuts file"
         case .walletPass: "a Wallet pass"
+        case .certificate: "a certificate, a keychain, or a key store"
+        case .font: "a font"
+        case .calendar: "a calendar file"
+        case .contact: "a contact card"
+        case .book: "a book"
         case .special: "neither a regular file nor a folder"
         case nil: "of a type that is refused"
         }

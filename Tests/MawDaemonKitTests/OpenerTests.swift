@@ -58,10 +58,54 @@ import UniformTypeIdentifiers
         #expect(RefusedTypes.kind(of: alias) == .locationFile)
     }
 
+    /// Every identifier of the table names a type of its own kind (decision 3's classes
+    /// included): one test per identifier.
+    @Test(
+        arguments: RefusedTypes.table.flatMap { entry in
+            entry.identifiers.map { (entry.kind, $0) }
+        })
+    func refusesEachIdentifierAsItsKind(_ kind: OpenRefusedKind, _ identifier: String) throws {
+        let type = try #require(UTType(identifier), "\(identifier)")
+        #expect(type.isDeclared, "\(identifier)")
+        #expect(RefusedTypes.kind(of: type) == kind, "\(identifier)")
+    }
+
+    /// The classes of decision 3, by the extensions of their files.
+    @Test(arguments: [
+        ("cer", OpenRefusedKind.certificate), ("crt", .certificate), ("der", .certificate),
+        ("pem", .certificate), ("p12", .certificate), ("pfx", .certificate),
+        ("keychain", .certificate), ("keychain-db", .certificate), ("cert", .certificate),
+        ("p7", .certificate), ("p7b", .certificate), ("p7c", .certificate),
+        ("p7m", .certificate), ("p7r", .certificate), ("p7s", .certificate),
+        ("p10", .certificate), ("pkcs12", .certificate), ("ttf", .font), ("otf", .font),
+        ("ttc", .font), ("otc", .font), ("dfont", .font), ("suit", .font), ("sfont", .font),
+        ("ics", .calendar), ("vcs", .calendar), ("vcal", .calendar), ("vcf", .contact),
+        ("vcard", .contact), ("abcdp", .contact), ("abcdg", .contact), ("abbu", .contact),
+        ("ldif", .contact), ("ldi", .contact), ("epub", .book), ("ibooks", .book),
+    ])
+    func refusesDecision3sClassesByExtension(_ ext: String, _ kind: OpenRefusedKind) {
+        #expect(RefusedTypes.kind(ofExtension: ext, isDirectory: false) == kind, "\(ext)")
+        #expect(
+            RefusedTypes.kind(ofExtension: ext.uppercased(), isDirectory: false) == kind, "\(ext)")
+    }
+
+    /// Books and Calendar's backups stored as folders.
+    @Test(arguments: [
+        ("epub", OpenRefusedKind.book), ("ibooks", .book), ("icbu", .calendar),
+    ])
+    func refusesDecision3sPackages(_ ext: String, _ kind: OpenRefusedKind) {
+        #expect(RefusedTypes.kind(ofExtension: ext, isDirectory: true) == kind, "\(ext)")
+    }
+
+    /// A Keynote document saved as one file is a document, not a key: it is opened.
+    @Test func opensAKeynoteFile() {
+        #expect(RefusedTypes.kind(ofExtension: "key", isDirectory: false) == nil)
+        #expect(RefusedTypes.kind(ofExtension: "KEY", isDirectory: false) == nil)
+    }
+
     @Test(arguments: [
         "txt", "pdf", "png", "jpg", "html", "md", "swift", "sh", "py", "json", "zip", "mp4",
-        "docx", "csv", "scpt", "rtf", "webarchive", "epub", "ics", "vcf", "pem", "ttf",
-        "pages", "key", "numbers",
+        "docx", "csv", "scpt", "rtf", "webarchive", "pages", "key", "numbers",
     ])
     func opensCommonDocumentFiles(_ ext: String) {
         #expect(RefusedTypes.kind(ofExtension: ext, isDirectory: false) == nil, "\(ext)")
@@ -197,7 +241,10 @@ import UniformTypeIdentifiers
         ("run.command", OpenRefusedKind.terminalFile), ("x.tool", .terminalFile),
         ("x.terminal", .terminalFile), ("x.pkg", .installer), ("x.dmg", .diskImage),
         ("x.webloc", .locationFile), ("x.fileloc", .locationFile), ("x.mobileconfig", .profile),
-        ("x.shortcut", .shortcut), ("x.jar", .executable),
+        ("x.shortcut", .shortcut), ("x.jar", .executable), ("x.url", .locationFile),
+        ("cert.pem", .certificate), ("bundle.p7b", .certificate), ("font.ttf", .font),
+        ("invite.ics", .calendar), ("card.vcf", .contact), ("old.abbu", .contact),
+        ("novel.epub", .book),
     ])
     func refusesAFileOfARefusedType(_ name: String, _ kind: OpenRefusedKind) throws {
         try write(name)
@@ -210,6 +257,25 @@ import UniformTypeIdentifiers
             at: home.appending(path: name).appending(path: "Contents"),
             withIntermediateDirectories: true)
         #expect(check.check(guestPath: "/mnt/mac/" + name) == .failure(OpenRefusal(kind: .bundle)))
+    }
+
+    /// A Keynote document saved as one file is opened.
+    @Test func opensAKeynoteDocumentFile() throws {
+        try write("Talk.key", Array("PK\u{3}\u{4}".utf8))
+        #expect(
+            check.check(guestPath: "/mnt/mac/Talk.key")
+                == .success(.file(real("Talk.key"), isDirectory: false)))
+    }
+
+    /// Every refusal has a message and a suggestion.
+    @Test func describesEachRefusal() {
+        for refusal in [
+            OpenRefusal(kind: .font), OpenRefusal(.openOutsideHome), OpenRefusal(.openNotFound),
+            OpenRefusal(.notShared), OpenRefusal(.openFailed, "no application"),
+        ] {
+            #expect(refusal.errorDescription?.isEmpty == false)
+        }
+        #expect(OpenRefusal(kind: .font).recoverySuggestion?.isEmpty == false)
     }
 
     @Test func refusesAFIFO() throws {

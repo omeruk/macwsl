@@ -29,7 +29,10 @@ The owner decided before the work began (the prompt's numbering):
     `.webloc`, `.inetloc`, and `.fileloc` files; and every other URL scheme. When the plan was
     approved, the owner added: **every type that macOS installs, or imports into a system
     setting or an application, after a single confirmation, such as configuration profiles and
-    Shortcuts files.**
+    Shortcuts files.** Asked about the common types that this covers, the owner decided to
+    refuse all five classes: **certificates, keychains, and key stores such as PKCS#12 and
+    PKCS#7; fonts; calendar files; contact cards; and books**, each by conformance to its base
+    types as the system declares them; Keynote documents stay opened.
 
 ## What the platform does
 
@@ -185,12 +188,27 @@ platform does").
    | Profiles and settings | `com.apple.mobileconfig`, `com.apple.configprofile`, `com.apple.provisionprofile`, `com.apple.mobileprovision`, `com.apple.preference.network` | `.mobileconfig`, `.configprofile`, `.provisionprofile`, `.mobileprovision`, `.networkconnect` | macOS installs them into System Settings after one confirmation |
    | Shortcuts | `com.apple.shortcut`, `com.apple.shortcuts.workflow-file` | `.shortcut`, `.wflow` | Shortcuts adds them after one confirmation, and they can run actions |
    | Wallet passes | `com.apple.pkpass`, `com.apple.pkpass-data`, `com.apple.pkpasses-data` | `.pkpass`, `.pkpasses` | Wallet adds them after one confirmation |
+   | Certificates, keychains, and key stores | `public.x509-certificate`, `public.x509-printable-encoded-archive`, `com.rsa.pkcs-12`, `com.apple.keychain`; and the extensions `.cert`, `.p7`, `.p7b`, `.p7c`, `.p7m`, `.p7r`, `.p7s`, `.p10`, `.pkcs12` | `.cer`, `.crt`, `.der`, `.pem`, `.p12`, `.pfx`, `.keychain`, `.keychain-db` | Keychain Access adds their certificates and keys to a keychain after one confirmation |
+   | Fonts | `public.font` | `.ttf`, `.otf`, `.ttc`, `.otc`, `.dfont`, `.suit`, `.sfont` | Font Book installs them after one confirmation |
+   | Calendar files | `public.calendar-event`, `com.apple.ical.backup-package` | `.ics`, `.vcs`, `.vcal`, `.icbu` | Calendar adds their events, or restores a backup, after one confirmation |
+   | Contact cards | `public.contact`, `com.apple.addressbook.person`, `com.apple.addressbook.group`; and the extensions `.abbu`, `.ldif`, `.ldi` | `.vcf`, `.vcard`, `.abcdp`, `.abcdg` | Contacts imports them after one confirmation, or restores an archive |
+   | Books | `org.idpf.epub-container`, `org.idpf.epub-folder`, `com.apple.ibooks.epub`, `com.apple.ibooks-container`, `com.apple.ibooks-folder` | `.epub`, `.ibooks` | Books copies them into its library without a confirmation |
+
+   PKCS#7 files, certificate requests, `.pkcs12` and `.cert` files, Contacts' archives, and LDIF
+   files have no declared type on macOS 27.0.1: Keychain Access and Contacts claim them by
+   extension only, as Launch Services' records show (`lsregister -dump`). No conformance can
+   name them, so these extensions are refused by name. A Keynote document saved as one file
+   (`com.apple.iwork.keynote.sffkey`, `.key`) conforms to none of these types and is opened; a
+   PDF, which Books also claims, opens in its default application.
 
    Every other URL scheme and file type is opened by the application that macOS assigns to it.
    Documents that are packages, such as Pages, Keynote, and Numbers documents saved as
    packages, RTFD documents, and Xcode projects, conform to `com.apple.package` and are refused
    with the bundles, as decision 13 names "other packages"; the same documents saved as a single
-   file are opened.
+   file are opened. The owner kept this after the question was raised: opening an `.xcodeproj`,
+   an `.xcworkspace`, or a `.swiftpm` can make Xcode or Swift Playgrounds resolve its packages,
+   which evaluates their manifests and downloads their dependencies, and a `.playground` can
+   run code.
 
 5. **The session (decision 10).** Each clipboard and open request is refused while the screen
    is locked or the owner's session is not on the console.

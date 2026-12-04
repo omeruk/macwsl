@@ -300,6 +300,9 @@ struct ClipboardOpenIntegrationTests {
                 try make("doc ğ \(marker).txt")
                 try make("run.command")
                 try make("x.webloc")
+                try make("cert.pem")
+                try make("invite.ics")
+                try make("Talk.key", Array("PK\u{3}\u{4}".utf8))
                 try make("notes.txt", mode: 0o755)
                 // A Mach-O header without an execute bit: a copy of /usr/bin/true, never run.
                 try make("image.png", Array(try Data(contentsOf: URL(filePath: "/usr/bin/true"))))
@@ -317,30 +320,35 @@ struct ClipboardOpenIntegrationTests {
                     cd '\(linux)' && xdg-open 'doc ğ \(marker).txt'; echo "b=$?"
                     xdg-open '\(linux)/Folder'; echo "c=$?"
                     xdg-open 'file://\(linux)/Folder'; echo "d=$?"
+                    xdg-open '\(linux)/Talk.key'; echo "e=$?"
                     """)
-                #expect(opened.output == "a=0\nb=0\nc=0\nd=0\n", "\(text(opened))")
+                #expect(opened.output == "a=0\nb=0\nc=0\nd=0\ne=0\n", "\(text(opened))")
                 #expect(
                     try maw.openRecords() == [
                         .init(kind: "file", value: "\(real)/doc ğ \(marker).txt"),
                         .init(kind: "file", value: "\(real)/doc ğ \(marker).txt"),
                         .init(kind: "file", value: "\(real)/Folder"),
                         .init(kind: "file", value: "\(real)/Folder"),
+                        .init(kind: "file", value: "\(real)/Talk.key"),
                     ])
 
                 let refused = try await maw.guestShell(
                     """
-                    for name in run.command x.webloc notes.txt image.png Tool.app away none; do
+                    for name in run.command x.webloc cert.pem invite.ics notes.txt image.png Tool.app away none; do
                       xdg-open "\(linux)/$name"; echo "$name=$?"
                     done
                     echo private > /tmp/\(marker); xdg-open /tmp/\(marker); echo "tmp=$?"
                     """)
                 #expect(
                     refused.output
-                        == "run.command=4\nx.webloc=4\nnotes.txt=4\nimage.png=4\nTool.app=4\n"
+                        == "run.command=4\nx.webloc=4\ncert.pem=4\ninvite.ics=4\nnotes.txt=4\n"
+                        + "image.png=4\nTool.app=4\n"
                         + "away=4\nnone=2\ntmp=4\n", "\(text(refused))")
                 for line in [
                     "run.command is a Terminal command or settings file; it is not opened",
-                    "x.webloc is a location file", "notes.txt is an executable",
+                    "x.webloc is a location file",
+                    "cert.pem is a certificate, a keychain, or a key store",
+                    "invite.ics is a calendar file", "notes.txt is an executable",
                     "image.png is an executable", "Tool.app is an application or another bundle",
                     "away resolves outside the Mac's home directory",
                     "none: no such file or folder on the Mac",
@@ -348,7 +356,7 @@ struct ClipboardOpenIntegrationTests {
                 ] {
                     #expect(refused.standardError.contains(line), "\(line): \(text(refused))")
                 }
-                #expect(try maw.openRecords().count == 4)
+                #expect(try maw.openRecords().count == 5)
                 expectNothingPrivateInTheLog([real, linux])
                 for line in openLogLines() {
                     for word in ["Folder", "Tool.app", "run.command", "/etc/hosts"] {

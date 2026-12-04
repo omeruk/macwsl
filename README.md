@@ -417,7 +417,8 @@ xdg-open .                               # a folder under /mnt/mac in the Finder
 - `xdg-open` opens `http`, `https`, and `mailto` URLs, and files and folders whose real path is
   under your home directory. It refuses other URL schemes, applications and other bundles and
   packages, executables, Terminal command files, installers, disk images, location files and
-  aliases, configuration profiles, Shortcuts files, and Wallet passes. Programs that open a browser
+  aliases, configuration profiles, Shortcuts files, Wallet passes, certificates and keychains,
+  fonts, calendar files, contact cards, and books. Programs that open a browser
   through `xdg-open`, `x-www-browser`, or `BROWSER`, which maw's sessions set to `xdg-open`, such
   as Python's `webbrowser`, open it on the Mac.
 - While your Mac's screen is locked, all three are refused; Mac programs still run.
