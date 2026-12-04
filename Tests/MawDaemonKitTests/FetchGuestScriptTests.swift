@@ -207,7 +207,7 @@ struct FetchGuestScriptTests {
                 == text(
                     "fetch-guest: the newest successful Guest run on 'main', 9, built ",
                     "\(ahead.prefix(12)), which is ahead of HEAD \(head.prefix(12)). No other ",
-                    "successful run was built from HEAD or an ancestor of it (1 runs listed). ",
+                    "successful run was built from HEAD or an ancestor of it (1 run listed). ",
                     "Check out 'main' and run 'git pull --ff-only', or run ",
                     "scripts/fetch-guest.sh feature."))
         try sandbox.expectUnchangedAndNotDownloaded()
@@ -396,7 +396,7 @@ struct FetchGuestScriptTests {
                 == text(
                     "fetch-guest: the newest successful Guest run on 'main', 7, built ",
                     "0123456789ab, which is not in this repository. No other successful run was ",
-                    "built from HEAD or an ancestor of it (1 runs listed). Run 'git fetch', then ",
+                    "built from HEAD or an ancestor of it (1 run listed). Run 'git fetch', then ",
                     "try again."))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
@@ -419,7 +419,7 @@ struct FetchGuestScriptTests {
                 == text(
                     "fetch-guest: the newest successful Guest run on 'main', 7, built ",
                     "\(ahead.prefix(12)), which is ahead of HEAD \(head.prefix(12)). No other ",
-                    "successful run was built from HEAD or an ancestor of it (1 runs listed). ",
+                    "successful run was built from HEAD or an ancestor of it (1 run listed). ",
                     "Run 'git pull --ff-only', then try again."))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
@@ -443,7 +443,7 @@ struct FetchGuestScriptTests {
                     "fetch-guest: the newest successful Guest run on 'main', 7, built ",
                     "\(side.prefix(12)), which is on another line of history than HEAD ",
                     "\(head.prefix(12)). No other successful run was built from HEAD or an ",
-                    "ancestor of it (1 runs listed). Push HEAD and wait for its Guest run, then ",
+                    "ancestor of it (1 run listed). Push HEAD and wait for its Guest run, then ",
                     "try again; Guest runs start only for pull requests and pushes to main."))
         try sandbox.expectUnchangedAndNotDownloaded()
     }
@@ -707,6 +707,142 @@ struct FetchGuestScriptTests {
         #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
     }
 
+    /// A commit missing locally keeps its advice to fetch, even when an older run of HEAD failed.
+    @Test func keepsTheFetchAdviceForAMissingCommit() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        let missing = String(String(repeating: "0123456789abcdef", count: 3).prefix(40))
+        try sandbox.publish(pages: [
+            [FakeRun(id: 9, commit: missing), FakeRun(id: 8, commit: head, conclusion: "failure")]
+        ])
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last?.hasSuffix("(2 runs listed). Run 'git fetch', then try again.") == true,
+            "\(run)")
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    /// The API lists runs by creation time, which need not follow the commits: a run created
+    /// later for an older commit does not hide a run whose files match HEAD.
+    @Test func takesAMatchingRunListedAfterAnOlderCommitsRun() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let base = try sandbox.head()
+        let changed = try sandbox.commitChange(to: "Guest/kernel/config")
+        let head = try sandbox.commitChange(to: "docs/notes.md")
+        try sandbox.publish(pages: [
+            [FakeRun(id: 9, commit: base), FakeRun(id: 8, commit: changed)]
+        ])
+        try sandbox.publishArtifact(of: 9, commit: base)
+        try sandbox.publishArtifact(of: 8, commit: changed)
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 0, "\(run)")
+        #expect(
+            Array(run.lines.prefix(3)) == [
+                "fetch-guest: run 8 on 'main', commit \(changed.prefix(12)), 2026-12-04T10:00:00Z",
+                text(
+                    "fetch-guest: skipped the newer successful run 9 of \(base.prefix(12)), ",
+                    "whose files do not match HEAD."),
+                text(
+                    "fetch-guest: run 8 built \(changed.prefix(12)), an ancestor of HEAD ",
+                    "\(head.prefix(12)); no path that the Guest workflow builds from changed ",
+                    "between them, so its files match HEAD."),
+            ], "\(run)")
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 8))
+    }
+
+    /// Ignored files outside the Guest paths, and hidden files that SwiftPM never compiles, are
+    /// not uncommitted changes, also when no Guest path is outside Guest/.
+    @Test(arguments: [false, true])
+    func ignoresIgnoredFilesThatNoBuildCompiles(onlyGuestDirectory: Bool) async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        if onlyGuestDirectory {
+            let workflow = sandbox.repository.appending(path: ".github/workflows/guest.yml")
+            var lines = try String(contentsOf: workflow, encoding: .utf8)
+                .split(separator: "\n", omittingEmptySubsequences: false)
+            let start = try #require(lines.firstIndex { $0.hasSuffix("paths: &guest-paths") })
+            var end = start + 1
+            while lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("-")
+                || lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("#")
+            {
+                end += 1
+            }
+            lines.replaceSubrange((start + 1)..<end, with: ["      - 'Guest/**'"])
+            try lines.joined(separator: "\n").write(to: workflow, atomically: true, encoding: .utf8)
+        }
+        try sandbox.write("// dependency\n", to: ".build/checkouts/dependency/Sources/A.swift")
+        try sandbox.write("resource fork\n", to: "Sources/MawCore/._Core.swift")
+        let head = try onlyGuestDirectory ? sandbox.commit("Watch Guest/ only") : sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.publishArtifact(of: 7, commit: head)
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 0, "\(run)")
+        #expect(try sandbox.installedFiles() == sandbox.artifactFiles(of: 7))
+    }
+
+    @Test func namesBothSidesOfAnUncommittedRename() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        try sandbox.git("mv", "Guest/kernel/config", "Guest/kernel/configuration")
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last?.contains(
+                "which no Guest run contains: Guest/kernel/config Guest/kernel/configuration Commit"
+            )
+                == true, "\(run)")
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func refusesAShallowClone() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        _ = try sandbox.commitChange(to: "docs/notes.md")
+        let shallow = sandbox.root.appending(path: "shallow", directoryHint: .isDirectory)
+        try sandbox.git(
+            "clone", "-q", "--depth", "1",
+            "file://\(sandbox.repository.path(percentEncoded: false))",
+            shallow.path(percentEncoded: false))
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch(script: shallow.appending(path: "scripts/fetch-guest.sh"))
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: the checkout is a shallow clone, whose history cannot show ",
+                    "which runs match HEAD. Run 'git fetch --unshallow', then try again."))
+        #expect(try sandbox.ghCalls().isEmpty)
+        try sandbox.expectUnchangedAndNotDownloaded()
+    }
+
+    @Test func suggestsADispatchWhenTheArtifactCannotBeDownloaded() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let head = try sandbox.head()
+        try sandbox.publish(pages: [[FakeRun(id: 7, commit: head)]])
+        try sandbox.installOldFiles()
+
+        let run = try await sandbox.fetch()
+        #expect(run.status == 1, "\(run)")
+        #expect(
+            run.lines.last
+                == text(
+                    "fetch-guest: could not download the maw-guest artifact of run 7 ",
+                    "(https://github.com/owner/repo/actions/runs/7). If it has expired, run ",
+                    "'gh workflow run guest.yml --ref main', wait for that run, then try again."))
+        try sandbox.expectUnchanged()
+    }
+
     @Test func refusesOutsideAGitCheckout() async throws {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
@@ -955,13 +1091,25 @@ struct Sandbox {
         process.environment = Self.gitEnvironment.merging([
             "PATH": "/usr/bin:/bin", "HOME": home.path(percentEncoded: false),
         ]) { $1 }
-        let output = Pipe()
+        let outputFile = root.appending(path: "git-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: outputFile.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: outputFile) }
+        let output = try FileHandle(forWritingTo: outputFile)
         process.standardOutput = output
         process.standardError = output
         try process.run()
-        let data = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self)
+        // Bounded: a git that waits for a lock or a prompt fails the test instead of hanging it.
+        let deadline = Date().addingTimeInterval(30)
+        while process.isRunning, Date() < deadline {
+            usleep(10_000)
+        }
+        let finished = !process.isRunning
+        if !finished {
+            process.terminate()
+        }
+        try output.close()
+        let text = try String(contentsOf: outputFile, encoding: .utf8)
+        try #require(finished, "git \(arguments) did not finish within 30 seconds: \(text)")
         try #require(process.terminationStatus == 0, "git \(arguments): \(text)")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }

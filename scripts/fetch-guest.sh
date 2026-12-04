@@ -57,6 +57,9 @@ top=$(git rev-parse --show-toplevel 2> /dev/null) || top=""
 head=$(git rev-parse --verify --quiet 'HEAD^{commit}') ||
     fail "the checkout has no commit at HEAD."
 checked_out=$(git symbolic-ref --quiet --short HEAD) || checked_out=""
+[ "$(git rev-parse --is-shallow-repository)" = false ] ||
+    fail "the checkout is a shallow clone, whose history cannot show which runs match HEAD." \
+        "Run 'git fetch --unshallow', then try again."
 
 # The paths that the Guest workflow watches, from HEAD's committed guest.yml, so that an edit
 # in the working tree cannot change the list that the checks use: the entries of its
@@ -113,10 +116,17 @@ runs_start="Guest runs start only for pull requests and pushes to main."
 # but into no Guest run.
 # git status leaves out ignored files, but SwiftPM compiles a source file in an ignored directory
 # such as build/ all the same; Guest/ is built by Guest/build.sh, whose output is ignored.
-dirty=$(git status --porcelain --untracked-files=all -- $pathspecs | cut -c 4-)
+status() {
+    git -c core.quotePath=false status --porcelain --no-renames --untracked-files=all "$@"
+}
+dirty=$(status -- $pathspecs | cut -c 4-)
 source_pathspecs=$(printf '%s\n' "$pathspecs" | grep -v '^:(glob)Guest/' || true)
-ignored=$(git status --porcelain --ignored --untracked-files=all -- $source_pathspecs |
-    sed -n 's/^!! //p' | grep -E '\.(swift|c|cc|cpp|h|m|mm|s|S|modulemap)$' || true)
+ignored=""
+if [ -n "$source_pathspecs" ]; then
+    # SwiftPM skips hidden files, such as the ._ files that macOS writes on other volumes.
+    ignored=$(status --ignored -- $source_pathspecs | sed -n 's/^!! //p' |
+        grep -Ev '(^|/)\.' | grep -E '\.(swift|c|cc|cpp|h|m|mm|s|S|modulemap)$' || true)
+fi
 dirty=$(printf '%s\n%s\n' "$dirty" "$ignored" | grep . || true)
 if [ -n "$dirty" ]; then
     fail "these paths that the Guest workflow builds from have uncommitted changes, which no" \
@@ -183,6 +193,7 @@ advice_on_run() {
 : > "$work/runs"
 : > "$work/skipped"
 run=""
+stale=""
 page=1
 while [ "$page" -le "$maximum_pages" ]; do
     listed=$(gh api --method GET 'repos/{owner}/{repo}/actions/workflows/guest.yml/runs' \
@@ -205,9 +216,19 @@ while [ "$page" -le "$maximum_pages" ]; do
         [ "$conclusion" = success ] && [ "$origin" = same ] || continue
         relation=$(relation_to_head "$commit")
         case $relation in
-            equal | ancestor)
+            equal)
                 run="$id $commit $created $url $relation"
                 break
+                ;;
+            ancestor)
+                if git diff --quiet "$commit" "$head" -- $pathspecs; then
+                    run="$id $commit $created $url $relation"
+                    break
+                fi
+                # The API lists runs by creation time, not by commit: an older run may still
+                # have built a later commit whose files match HEAD.
+                [ -n "$stale" ] || stale="$id $commit $created $url $relation"
+                relation=stale
                 ;;
         esac
         echo "$id $commit $relation" >> "$work/skipped"
@@ -216,6 +237,17 @@ while [ "$page" -le "$maximum_pages" ]; do
     page=$((page + 1))
 done
 count=$(grep -c . "$work/runs" || true)
+if [ "$count" = 1 ]; then
+    listed="1 run listed"
+else
+    listed="$count runs listed"
+fi
+if [ "$page" -gt "$maximum_pages" ]; then
+    listed="$listed, the most that the script reads"
+fi
+# Without a run whose files match HEAD, the newest successful ancestor's refusal below says
+# which Guest path changed.
+[ -n "$run" ] || run=$stale
 
 if [ -z "$run" ]; then
     advice=""
@@ -227,6 +259,7 @@ if [ -z "$run" ]; then
             missing)
                 reason="$newest which is not in this repository."
                 advice="Run 'git fetch', then try again."
+                wait_advice=""
                 ;;
             ahead)
                 reason="$newest which is ahead of HEAD $(short "$head")."
@@ -251,13 +284,13 @@ if [ -z "$run" ]; then
                 ;;
         esac
         reason="$reason No other successful run was built from HEAD or an ancestor of it"
-        reason="$reason ($count runs listed)."
+        reason="$reason ($listed)."
     elif [ "$page" -gt "$maximum_pages" ]; then
         reason="none of the newest $count Guest workflow runs on branch '$branch' succeeded in"
         reason="$reason this repository."
     else
         reason="no successful Guest workflow run of this repository found on branch '$branch'"
-        reason="$reason ($count runs listed)."
+        reason="$reason ($listed)."
     fi
     # The listed runs are of the branch asked for: they help only when it is checked out.
     if [ -n "$wait_advice" ] && [ "$branch" = "$checked_out" ]; then
@@ -279,12 +312,14 @@ if [ "$branch" != "$checked_out" ]; then
     fi
 fi
 while read -r id commit skipped_relation; do
+    [ "$id" != "$run_id" ] || break
     case $skipped_relation in
-        missing) where="not in this repository" ;;
-        ahead) where="ahead of HEAD" ;;
-        *) where="on another line of history" ;;
+        missing) where="which is not in this repository" ;;
+        ahead) where="which is ahead of HEAD" ;;
+        stale) where="whose files do not match HEAD" ;;
+        *) where="which is on another line of history" ;;
     esac
-    note "skipped the newer successful run $id of $(short "$commit"), which is $where."
+    note "skipped the newer successful run $id of $(short "$commit"), $where."
 done < "$work/skipped"
 
 # The run's files match HEAD when the run built HEAD, or an ancestor of HEAD with the same
@@ -316,7 +351,9 @@ if [ "$relation" = ancestor ]; then
 fi
 
 gh run download "$run_id" --name maw-guest --dir "$work/download" ||
-    fail "could not download the maw-guest artifact of run $run_id ($run_url)."
+    fail "could not download the maw-guest artifact of run $run_id ($run_url). If it has" \
+        "expired, run 'gh workflow run guest.yml --ref $branch', wait for that run, then try" \
+        "again."
 
 for file in $files; do
     [ -f "$work/download/$file" ] || fail "the artifact of run $run_id has no $file."
