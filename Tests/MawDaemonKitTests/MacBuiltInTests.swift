@@ -313,8 +313,16 @@ enum MacBuiltInTests {
             try fixture.agent.send(Self.request(.open("https://example.com"), id: 2))
             #expect(try fixture.agent.next() == .macAccepted(id: 2, nonces: []))
             #expect(try fixture.agent.next() == .macExited(id: 2, exit: .code(0)))
-            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+            // The request ends once its stream, which the end reset, has wound down on its
+            // own threads, after the answer above: the test waits for that state, within a
+            // limit, rather than look at once.
+            let deadline = ContinuousClock.now + .seconds(20)
+            while await fixture.host.programCount > 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             #expect(await fixture.host.programCount == 0)
+            #expect(fixture.lines.count(containing: "clipboard: copy uid 1000") == 1)
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
         }
 
         @Test(
