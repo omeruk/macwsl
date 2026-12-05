@@ -1,0 +1,59 @@
+# arm64-counterpart: a static arm64 Linux ELF executable with the behavior of x86_64-fixture: it
+# writes "maw rosetta fixture ok\n" to standard output and exits with status 42. The fixture is
+# timed against it (prompts/10-rosetta.md, "Tests", "The fixture").
+# Written by hand from this listing; no compiler, assembler, or download produced it.
+#
+# Each byte line is "<offset in hex>: <bytes in hex, each followed by a space>; <meaning>". The
+# file is the byte lines' bytes in order:
+#
+#   sed -n 's/^[0-9a-f]\{4\}: \(\([0-9a-f][0-9a-f] \)*\).*/\1/p' arm64-counterpart.listing \
+#       | xxd -r -p > arm64-counterpart
+#
+# One PT_LOAD segment maps the whole file, read and execute, at 0x400000; the code starts at
+# 0x400078. Each instruction is a 32-bit little-endian word; the comment gives the word.
+
+# ELF header (Elf64_Ehdr)
+0000: 7f 45 4c 46 ; e_ident[EI_MAG0..3]: "\x7fELF"
+0004: 02 ; e_ident[EI_CLASS]: ELFCLASS64
+0005: 01 ; e_ident[EI_DATA]: ELFDATA2LSB, little-endian
+0006: 01 ; e_ident[EI_VERSION]: EV_CURRENT
+0007: 00 ; e_ident[EI_OSABI]: ELFOSABI_SYSV
+0008: 00 00 00 00 00 00 00 00 ; e_ident[EI_ABIVERSION] and padding
+0010: 02 00 ; e_type: ET_EXEC
+0012: b7 00 ; e_machine: EM_AARCH64 (183)
+0014: 01 00 00 00 ; e_version: EV_CURRENT
+0018: 78 00 40 00 00 00 00 00 ; e_entry: 0x400078
+0020: 40 00 00 00 00 00 00 00 ; e_phoff: 64
+0028: 00 00 00 00 00 00 00 00 ; e_shoff: 0, no section headers
+0030: 00 00 00 00 ; e_flags: 0
+0034: 40 00 ; e_ehsize: 64
+0036: 38 00 ; e_phentsize: 56
+0038: 01 00 ; e_phnum: 1
+003a: 40 00 ; e_shentsize: 64
+003c: 00 00 ; e_shnum: 0
+003e: 00 00 ; e_shstrndx: 0
+
+# Program header (Elf64_Phdr)
+0040: 01 00 00 00 ; p_type: PT_LOAD
+0044: 05 00 00 00 ; p_flags: PF_R | PF_X
+0048: 00 00 00 00 00 00 00 00 ; p_offset: 0
+0050: 00 00 40 00 00 00 00 00 ; p_vaddr: 0x400000
+0058: 00 00 40 00 00 00 00 00 ; p_paddr: 0x400000
+0060: af 00 00 00 00 00 00 00 ; p_filesz: 175, the whole file
+0068: af 00 00 00 00 00 00 00 ; p_memsz: 175
+0070: 00 10 00 00 00 00 00 00 ; p_align: 0x1000
+
+# Code, at 0x400078
+0078: 20 00 80 d2 ; d2800020 movz x0, #1        ; standard output
+007c: e1 00 00 10 ; 100000e1 adr x1, #28        ; 0x7c + 28 = 0x98, the message
+0080: e2 02 80 d2 ; d28002e2 movz x2, #23       ; the message's length
+0084: 08 08 80 d2 ; d2800808 movz x8, #64       ; write
+0088: 01 00 00 d4 ; d4000001 svc #0
+008c: 40 05 80 d2 ; d2800540 movz x0, #42       ; status 42
+0090: a8 0b 80 d2 ; d2800ba8 movz x8, #93       ; exit
+0094: 01 00 00 d4 ; d4000001 svc #0
+
+# The message, 23 bytes: "maw rosetta fixture ok\n"
+0098: 6d 61 77 20 72 6f 73 65 74 74 61 20 ; "maw rosetta "
+00a4: 66 69 78 74 75 72 65 20 6f 6b 0a ; "fixture ok\n"
+# End of file: 0xaf, 175 bytes.

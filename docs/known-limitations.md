@@ -22,6 +22,24 @@ from `main`.
 
 ## Phase 12: Configuration and lifecycle
 
+- **Rosetta cannot be switched off, for one distribution or for all.**
+  - **Seen:** Every distribution's machine whose Mac has Rosetta gets its share and entry. There
+    is no switch per distribution, no global default in `.mawconfig`, and no preference in
+    `/etc/maw.conf`; guest root can remove or mask the entry
+    (`/etc/binfmt.d/maw-rosetta.conf`), which holds only for that distribution.
+  - **Evidence:** [Decision record 0028](decisions/0028-rosetta.md), decision 1.
+  - **Phase:** 12, with the other `.mawconfig` and `/etc/maw.conf` settings.
+- **Rosetta's translation cache is not used.**
+  - **Seen:** The share has no caching options, so Rosetta translates each x86_64 program again
+    at each start. The abstract-socket mode is rejected, because any guest user can take its
+    name and a root process's runtime connects to whoever holds it; the Unix-socket mode gives no
+    user but root a cache. The fixture of Part 1 ran no faster with the cache; a gain would need
+    a larger x86_64 program to measure.
+  - **Evidence:** [Decision record 0028](decisions/0028-rosetta.md), "What the platform does",
+    and decision 8.
+  - **Phase:** 12, a cache with a socket that only its own server can hold, measured on a larger
+    program.
+
 - **The switch on the Mac does not hold against the guest.**
   - **Seen:** The daemon reads each distribution's switch for Mac programs from its
     `distro.json`, which guest root and the default user can write through `/mnt/mac`, so they
@@ -124,14 +142,17 @@ from `main`.
     session has ended ends when the machine stops, 60 seconds after its last session.
   - **Evidence:** `MachineRegistry.scheduleIdleStopIfUnused` counts the daemon's leases.
   - **Phase:** 12, with idle shutdown.
-- **A Mach-O file run right after a cold boot fails with `Exec format error`.**
+- **A Mach-O or x86_64 file run right after a cold boot fails with `Exec format error`.**
   - **Seen:** Sessions do not wait for the boot. The distribution's systemd-binfmt registers
     the `binfmt_misc` entries for Mach-O files from `/run/binfmt.d` about 200 ms after the agent
-    accepts the first session, so a Mach-O file under `/mnt/mac` executed in that moment, as
-    the first command of a stopped distribution, is not recognized. `mac` is not affected.
+    accepts the first session, and Rosetta's entry in the same run, after them, so a Mach-O file
+    under `/mnt/mac` or an x86_64 program executed in that moment, as the first command of a
+    stopped distribution, is not recognized. `mac` is not affected.
   - **Evidence:** The first integration run of phase 09 A, 2026-11-29: the entries were
     registered after 2 polls of 100 ms; a test that ran a Mach-O file in the first session
-    after the test daemon was killed failed with status 126.
+    after the test daemon was killed failed with status 126. Part 1 of phase 10, 2026-12-05:
+    the Mach-O entries appeared 0.3 to 43.7 ms (median 28.5 ms) after the first session's shell
+    started, in five boots ([decision record 0028](decisions/0028-rosetta.md)).
   - **Phase:** 12, with the boot's ordering: holding sessions until systemd-binfmt has run, or
     the agent registering the entries itself before it is ready, both unmeasured.
 
@@ -620,6 +641,25 @@ from `main`.
   - **Phase:** 13, with the app bundle.
 
 ## No phase yet
+
+- **Rosetta on macOS 14 to 26 is not verified.**
+  - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
+    `availability` always answers `installed`. The install command that maw names on macOS 14
+    to 26 (`softwareupdate --install-rosetta`), and whether `availability` then answers
+    `installed` without `installRosetta`, were read from `softwareupdate(8)` and Apple's
+    documentation, not tried; the not-installed path is tested with
+    `mawd serve --rosetta-not-installed` only.
+  - **Evidence:** [Decision record 0028](decisions/0028-rosetta.md), "What the platform does";
+    pull request 48, note 12.
+  - **Phase:** None; a run of the Rosetta tests on a Mac with macOS 14 to 26 would settle it, at
+    the latest in phase 12b's beta testing.
+- **Dynamic x86_64 programs and x86_64 containers are not tested.**
+  - **Seen:** The tests run hand-written static x86_64 programs only. A dynamic one needs x86_64
+    libraries that the image does not have, and multiarch `apt` and x86_64 containers in Docker
+    or Podman are out of phase 10's scope; the `F` flag may let containers use Rosetta's entry.
+  - **Evidence:** `prompts/10-rosetta.md`, "Out of scope"; decision record 0028,
+    "Consequences".
+  - **Phase:** None.
 
 - **`scripts/fetch-guest.sh` replaces the guest files one by one, not as a set.**
   - **Seen:** Found by reading the code in the review of the `fix/fetch-guest-run-selection`
@@ -1156,6 +1196,13 @@ from `main`.
 
 Deliberate choices that a decision record explains and that no phase plans to change.
 
+- **`setuid` and `setgid` x86_64 programs run without their privilege.** Rosetta's entry has no
+  `C` flag, so an x86_64 program runs with its caller's credentials; with `C`, any guest user
+  could make a `setuid`-root x86_64 program wait for a debugger as root
+  (`ROSETTA_DEBUGSERVER_PORT`) and read the code of `setuid` and execute-only programs
+  (`ROSETTA_PRINT_IR`). Without `C` there is no `O` either, so an x86_64 program that its caller
+  may execute but not read does not run, as the integration tests show.
+  [Decision record 0028](decisions/0028-rosetta.md), decision 4.
 - **The limits of the clipboard and of opening hold for `pbcopy`, `pbpaste`, and `xdg-open`
   only.** A distribution that may run Mac programs can run `mac pbpaste`, which reads concealed
   items, or `mac open` on any file, locked or not; the limits protect the owner from programs

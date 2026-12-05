@@ -61,6 +61,10 @@
             configuration.directorySharingDevices = try directoryShares.map {
                 share throws(MawError) in try Self.fileSystemDevice(for: share)
             }
+            if let rosettaShareTag {
+                configuration.directorySharingDevices.append(
+                    try Self.rosettaDevice(tag: rosettaShareTag))
+            }
 
             if validate {
                 do {
@@ -103,6 +107,26 @@
             let device = VZVirtioFileSystemDeviceConfiguration(tag: share.tag)
             device.share = VZSingleDirectoryShare(
                 directory: VZSharedDirectory(url: share.url, readOnly: share.isReadOnly))
+            return device
+        }
+
+        /// A virtiofs device with Rosetta's share, without caching options
+        /// (docs/decisions/0028-rosetta.md, decision 8).
+        private static func rosettaDevice(
+            tag: String
+        ) throws(MawError) -> VZVirtioFileSystemDeviceConfiguration {
+            do {
+                try VZVirtioFileSystemDeviceConfiguration.validateTag(tag)
+            } catch {
+                throw .invalidVMConfiguration(reason: "'\(tag)' is not a virtiofs tag")
+            }
+            let device = VZVirtioFileSystemDeviceConfiguration(tag: tag)
+            do {
+                device.share = try VZLinuxRosettaDirectoryShare()
+            } catch {
+                throw .invalidVMConfiguration(
+                    reason: "Rosetta's share cannot be created: \(error.localizedDescription)")
+            }
             return device
         }
 

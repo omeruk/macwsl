@@ -81,6 +81,17 @@ import Testing
                 sessionStateFile: "s"))
     }
 
+    /// The Rosetta options (docs/decisions/0028-rosetta.md, decision 9).
+    @Test func acceptsTheRosettaOptions() throws {
+        let without = try Mawd.parseAsRoot(["serve", "--without-rosetta"])
+        #expect((without as? Serve)?.withoutRosetta == true)
+        let notInstalled = try Mawd.parseAsRoot(["serve", "--rosetta-not-installed"])
+        #expect((notInstalled as? Serve)?.rosettaNotInstalled == true)
+        let neither = try Mawd.parseAsRoot(["serve"])
+        #expect((neither as? Serve)?.withoutRosetta == false)
+        #expect((neither as? Serve)?.rosettaNotInstalled == false)
+    }
+
     /// `mawd install` accepts neither option, so neither can reach the LaunchAgent.
     @Test func installRejectsTheMeasurementOptions() {
         #expect(failure("install", "--sample-interval-ms", "100") != nil)
@@ -89,6 +100,8 @@ import Testing
         #expect(failure("install", "--without-forwarding") != nil)
         #expect(failure("install", "--without-dns") != nil)
         #expect(failure("install", "--without-interop") != nil)
+        #expect(failure("install", "--without-rosetta") != nil)
+        #expect(failure("install", "--rosetta-not-installed") != nil)
         #expect(failure("install", "--pasteboard-name", "p") != nil)
         #expect(failure("install", "--opener-record", "/tmp/r") != nil)
         #expect(failure("install", "--session-state-file", "/tmp/s") != nil)

@@ -404,6 +404,28 @@ MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are
 - [docs/decisions/0025-mac-commands.md](docs/decisions/0025-mac-commands.md) describes the design,
   and [docs/security.md](docs/security.md), "Mac programs from Linux", what it allows.
 
+### Running x86_64 Linux programs
+
+x86_64 Linux programs run in a distribution through Apple's Rosetta, as arm64 ones do:
+
+```sh
+./some-x86_64-program        # runs through Rosetta
+file ./some-x86_64-program   # ELF 64-bit LSB executable, x86-64
+```
+
+- On macOS 27 and later, Intel binary translation is part of macOS, and nothing needs
+  installing.
+- On macOS 14 to 26, Rosetta must be installed on the Mac. maw does not install it: run
+  `softwareupdate --install-rosetta`, which asks for an administrator's password, and then
+  `maw --terminate <name>` for each running distribution. `maw --status` shows whether maw sees
+  Rosetta.
+- `setuid` and `setgid` x86_64 programs run with their caller's rights, not their own.
+- A dynamic x86_64 program needs its x86_64 libraries in the distribution, which maw does not
+  provide.
+
+[docs/decisions/0028-rosetta.md](docs/decisions/0028-rosetta.md) describes the design, and
+[docs/security.md](docs/security.md), "Rosetta", what it allows.
+
 ### The Mac's clipboard and opening on the Mac
 
 ```sh

@@ -301,6 +301,35 @@ contains them.
 the distribution's root or default user, who can switch them on again by writing `distro.json`
 through `/mnt/mac` ([docs/security.md](security.md), "Mac programs from Linux").
 
+## Running x86_64 programs
+
+A distribution runs x86_64 Linux programs through Apple's Rosetta when the Mac has it
+([decision record 0028](decisions/0028-rosetta.md); its security in [docs/security.md](security.md),
+"Rosetta"). On macOS 27 and later, Intel binary translation is part of macOS. A distribution
+sees:
+
+- **`/run/maw/rosetta`**, Rosetta's share, which the initramfs mounts read-only, with `nosuid`,
+  `nodev`, `uid=0`, and `gid=0`. It holds Apple's `rosetta` and `rosettad`.
+- **`/run/binfmt.d/maw-rosetta.conf`**, which the initramfs writes at every boot and the
+  distribution's systemd-binfmt registers after `maw-macos.conf`: the entry `maw-rosetta`, for
+  x86_64 ELF executables and shared objects, with Rosetta as its interpreter and the flags `P`
+  and `F`. Without `C`, an x86_64 program runs with its caller's credentials, so a `setuid` or
+  `setgid` x86_64 program runs without its privilege.
+- **When Rosetta is missing**, the same file holds an entry of the same name whose interpreter
+  is `/run/maw/rosetta-missing`, a link to the agent. Run in place of an x86_64 program, it names
+  the cause and exits with status 126.
+- **The kernel command line** carries `maw.rosetta=maw-rosetta` or
+  `maw.rosetta-missing=<reason>`, and `maw.distro=<name>`.
+
+Nothing is written to the distribution's disk for Rosetta. A dynamic x86_64 program needs its
+x86_64 libraries, which maw does not provide; Ubuntu's documentation of multiarch
+(`dpkg --add-architecture amd64`) describes how to add them. An x86_64 entry of the
+distribution's own whose file's name sorts after `maw-rosetta.conf`, such as the
+`qemu-x86_64.conf` of `qemu-user-static`, is registered after maw's and wins; a file
+`/etc/binfmt.d/maw-rosetta.conf`, even an empty one, masks maw's. An x86_64 program run as the
+first command of a stopped distribution can fail until systemd-binfmt has run
+([known limitations](known-limitations.md)).
+
 ## Sessions
 
 A session runs as the distribution's default user, `[user] default` in `/etc/maw.conf`, or as

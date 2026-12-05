@@ -232,6 +232,27 @@ their security in docs/security.md, "Mac programs from Linux").
   (`MacServices.openTimeout`). The log has one line per request, such as
   `Ubuntu-24.04: clipboard: copy uid 1000 ran 3 ms, done`, within the same window.
 
+### Rosetta
+
+Every distribution's machine whose Mac has Rosetta gets Apple's Rosetta through
+`VZLinuxRosettaDirectoryShare` ([decision record 0028](decisions/0028-rosetta.md); its security
+in docs/security.md, "Rosetta").
+
+- **At each start.** The machine factory (`VirtualMachineHandle.factory`) asks
+  `RosettaPlatform.availability()` (`Sources/MawVirtualization/RosettaPlatform.swift`), never a
+  cached answer. With `installed`, the machine gets a virtiofs device with the tag `maw-rosetta`
+  and the kernel arguments `maw.rosetta=maw-rosetta maw.distro=<name>`; otherwise no device and
+  `maw.rosetta-missing=<reason> maw.distro=<name>`, the reason `not-installed-command` (macOS 14
+  to 26), `not-installed` (macOS 27 and later), or `not-supported`. The initramfs machine and the
+  provisioning machines never get either.
+- **A start that fails with the share.** `RosettaFallbackHandle`
+  (`Sources/MawDaemonKit/RosettaMachine.swift`) starts the machine once more without the share,
+  with `maw.rosetta-missing=share-failed`, when it cannot be configured or started with it. Only
+  if that start succeeds does `RosettaFailures` record the distribution, until its next start;
+  if it fails too, the start fails with both errors. Each step has a line in the log.
+- **Status.** Each `status` reply carries `RosettaStatus`: `availability`, asked for that reply;
+  whether Intel binary translation is part of macOS; and the distributions in `RosettaFailures`.
+
 ### Terminating one distribution
 
 `maw --terminate <name>` sends `terminate(name)`; launchd starts the daemon if it is not
@@ -376,6 +397,13 @@ its own, so that it never shares a file with a distribution's console log: a dis
   distribution machines open no interop channel, so that `scripts/measure-interop.sh` can compare
   a cold start and the agent's idle cost with and without Mac programs. `mawd install` neither
   accepts nor writes it.
+- **`--without-rosetta`** is a hidden option of `mawd serve` for measurements only: distribution
+  machines get no Rosetta share and no Rosetta argument, so that `scripts/measure-rosetta.sh` can
+  compare a cold start and a shutdown with and without Rosetta. `mawd install` neither accepts
+  nor writes it.
+- **`--rosetta-not-installed`** is a hidden option of `mawd serve` for the integration tests
+  only: distribution machines start as if Rosetta were not installed, so that the entry that
+  stands in for Rosetta's can be tested on any Mac. `mawd install` neither accepts nor writes it.
 - **`--pasteboard-name <name>`, `--opener-record <file>`, and `--session-state-file <file>`**
   are hidden options of `mawd serve` for the integration tests only: the clipboard requests use
   a pasteboard of that name instead of the general one, open requests are appended to the file
@@ -444,7 +472,7 @@ there is no negotiation.
 |---------|-------|---------|
 | `hello(clientVersion)` | `welcome(DaemonInfo)` | The first request on every connection. `DaemonInfo` holds the daemon's maw version, process ID, and interface version. |
 | `openSession(MachineID?)` | `sessionOpened(SessionInfo)` plus `descriptor` | Starts the machine if needed and has its guest agent dial a connection (see "Opening a session"); `nil` is the default distribution's machine. The client owns the descriptor and runs the guest protocol over it with `GuestAgentClient`. `SessionInfo` names the machine. |
-| `status` | `status(DaemonStatus)` | The daemon's version, process ID, and uptime, whether it may run virtual machines, and each machine with its state, uptime, CPUs, memory, and session count. |
+| `status` | `status(DaemonStatus)` | The daemon's version, process ID, and uptime, whether it may run virtual machines, and each machine with its state, uptime, CPUs, memory, and session count. From interface version 11, also `RosettaStatus`: Rosetta's availability, asked for each reply, whether Intel binary translation is part of macOS, and the distributions that started without Rosetta's share at their last start. |
 | `shutdown` | `shutdownComplete(ShutdownSummary)` | Stops every machine and ends its sessions. Returns once they have stopped. |
 | `install(InstallRequest)` | `installed(InstallSummary)` | Installs a distribution. The reply comes when the installation has finished; meanwhile the daemon sends `installProgress` events. `InstallRequest` holds the catalog name, an optional name to install under, the user, the password as a `Secret`, and the Mac's locale. |
 | `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. |

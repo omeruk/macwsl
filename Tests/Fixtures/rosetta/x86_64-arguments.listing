@@ -1,0 +1,162 @@
+# x86_64-arguments: a static x86_64 Linux ELF executable that writes
+#
+#   argv0=<argv[0]>
+#   argc=<argc>
+#   argv1=<argv[1], or nothing>
+#   env=<the value of MAW_FIXTURE, or nothing>
+#
+# to standard output, and then exits with status 0, or, when argv[1] is "wait", blocks in
+# pause(2) until a signal ends it. It shows what an x86_64 program receives through Rosetta: its
+# argv[0] (the P flag), an argument, the environment, and a signal (prompts/10-rosetta.md, "Tests";
+# pull request 48, note 2). Written by hand from this listing; no compiler, assembler, or
+# download produced it.
+#
+# Each byte line is "<offset in hex>: <bytes in hex, each followed by a space>; <meaning>". The
+# file is the byte lines' bytes in order:
+#
+#   sed -n 's/^[0-9a-f]\{4\}: \(\([0-9a-f][0-9a-f] \)*\).*/\1/p' x86_64-arguments.listing \
+#       | xxd -r -p > x86_64-arguments
+#
+# One PT_LOAD segment maps the whole file, read and execute, at 0x400000; the code starts at
+# 0x400078. At entry, rsp points to argc, then argv[0..argc-1], a null pointer, and the
+# environment pointers, ended by a null pointer. Relative jumps and calls count from the end of
+# their own instruction. rbx keeps rsp at entry, r12 argc, r13 argv[1] or 0, r14 the environment
+# pointer being read; the system calls and the routines leave them alone.
+
+# ELF header (Elf64_Ehdr)
+0000: 7f 45 4c 46 ; e_ident[EI_MAG0..3]: "\x7fELF"
+0004: 02 ; e_ident[EI_CLASS]: ELFCLASS64
+0005: 01 ; e_ident[EI_DATA]: ELFDATA2LSB, little-endian
+0006: 01 ; e_ident[EI_VERSION]: EV_CURRENT
+0007: 00 ; e_ident[EI_OSABI]: ELFOSABI_SYSV
+0008: 00 00 00 00 00 00 00 00 ; e_ident[EI_ABIVERSION] and padding
+0010: 02 00 ; e_type: ET_EXEC
+0012: 3e 00 ; e_machine: EM_X86_64 (62)
+0014: 01 00 00 00 ; e_version: EV_CURRENT
+0018: 78 00 40 00 00 00 00 00 ; e_entry: 0x400078
+0020: 40 00 00 00 00 00 00 00 ; e_phoff: 64
+0028: 00 00 00 00 00 00 00 00 ; e_shoff: 0, no section headers
+0030: 00 00 00 00 ; e_flags: 0
+0034: 40 00 ; e_ehsize: 64
+0036: 38 00 ; e_phentsize: 56
+0038: 01 00 ; e_phnum: 1
+003a: 40 00 ; e_shentsize: 64
+003c: 00 00 ; e_shnum: 0
+003e: 00 00 ; e_shstrndx: 0
+
+# Program header (Elf64_Phdr)
+0040: 01 00 00 00 ; p_type: PT_LOAD
+0044: 05 00 00 00 ; p_flags: PF_R | PF_X
+0048: 00 00 00 00 00 00 00 00 ; p_offset: 0
+0050: 00 00 40 00 00 00 00 00 ; p_vaddr: 0x400000
+0058: 00 00 40 00 00 00 00 00 ; p_paddr: 0x400000
+0060: c8 01 00 00 00 00 00 00 ; p_filesz: 456, the whole file
+0068: c8 01 00 00 00 00 00 00 ; p_memsz: 456
+0070: 00 10 00 00 00 00 00 00 ; p_align: 0x1000
+
+# _start, at 0x400078: "argv0=" and argv[0]
+0078: 48 89 e3 ; mov rbx, rsp
+007b: 4c 8b 23 ; mov r12, [rbx]                 ; argc
+007e: 48 8d 35 1e 01 00 00 ; lea rsi, [rip + 0x11e] ; 0x85 + 0x11e = 0x1a3, "argv0="
+0085: ba 06 00 00 00 ; mov edx, 6
+008a: e8 bc 00 00 00 ; call print_str           ; 0x8f + 0xbc = 0x14b
+008f: 48 8b 73 08 ; mov rsi, [rbx + 8]          ; argv[0]
+0093: e8 c0 00 00 00 ; call print_cstr          ; 0x98 + 0xc0 = 0x158
+# "\nargc=" and argc
+0098: 48 8d 35 0a 01 00 00 ; lea rsi, [rip + 0x10a] ; 0x9f + 0x10a = 0x1a9, "\nargc="
+009f: ba 06 00 00 00 ; mov edx, 6
+00a4: e8 a2 00 00 00 ; call print_str           ; 0xa9 + 0xa2 = 0x14b
+00a9: 4c 89 e0 ; mov rax, r12
+00ac: e8 b9 00 00 00 ; call print_num           ; 0xb1 + 0xb9 = 0x16a
+# "\nargv1=" and argv[1], if argc is 2 or more
+00b1: 48 8d 35 f7 00 00 00 ; lea rsi, [rip + 0xf7] ; 0xb8 + 0xf7 = 0x1af, "\nargv1="
+00b8: ba 07 00 00 00 ; mov edx, 7
+00bd: e8 89 00 00 00 ; call print_str           ; 0xc2 + 0x89 = 0x14b
+00c2: 45 31 ed ; xor r13d, r13d                 ; no argv[1]
+00c5: 49 83 fc 02 ; cmp r12, 2
+00c9: 72 0c ; jb skip                           ; 0xcb + 0x0c = 0xd7
+00cb: 4c 8b 6b 10 ; mov r13, [rbx + 16]         ; argv[1]
+00cf: 4c 89 ee ; mov rsi, r13
+00d2: e8 81 00 00 00 ; call print_cstr          ; 0xd7 + 0x81 = 0x158
+# skip: "\nenv=" and the value of the first MAW_FIXTURE= in the environment
+00d7: 48 8d 35 d8 00 00 00 ; lea rsi, [rip + 0xd8] ; 0xde + 0xd8 = 0x1b6, "\nenv="
+00de: ba 05 00 00 00 ; mov edx, 5
+00e3: e8 63 00 00 00 ; call print_str           ; 0xe8 + 0x63 = 0x14b
+00e8: 4e 8d 74 e3 10 ; lea r14, [rbx + r12*8 + 16] ; the first environment pointer
+# environment: compare each entry's first 12 bytes with "MAW_FIXTURE="
+00ed: 49 8b 36 ; mov rsi, [r14]
+00f0: 48 85 f6 ; test rsi, rsi
+00f3: 74 1d ; jz done                           ; 0xf5 + 0x1d = 0x112
+00f5: 48 8d 3d bf 00 00 00 ; lea rdi, [rip + 0xbf] ; 0xfc + 0xbf = 0x1bb, "MAW_FIXTURE="
+00fc: b9 0c 00 00 00 ; mov ecx, 12
+0101: f3 a6 ; repe cmpsb                        ; stops at the first difference, a NUL at the latest
+0103: 75 07 ; jne next                          ; 0x105 + 0x07 = 0x10c
+0105: e8 4e 00 00 00 ; call print_cstr          ; 0x10a + 0x4e = 0x158; rsi is past "MAW_FIXTURE="
+010a: eb 06 ; jmp done                          ; 0x10c + 0x06 = 0x112
+# next
+010c: 49 83 c6 08 ; add r14, 8
+0110: eb db ; jmp environment                   ; 0x112 - 0x25 = 0xed
+# done: "\n", then wait or exit
+0112: 48 8d 35 ae 00 00 00 ; lea rsi, [rip + 0xae] ; 0x119 + 0xae = 0x1c7, "\n"
+0119: ba 01 00 00 00 ; mov edx, 1
+011e: e8 28 00 00 00 ; call print_str           ; 0x123 + 0x28 = 0x14b
+0123: 4d 85 ed ; test r13, r13
+0126: 74 1a ; jz exit                           ; 0x128 + 0x1a = 0x142
+0128: 41 81 7d 00 77 61 69 74 ; cmp dword [r13 + 0], 0x74696177 ; "wait"
+0130: 75 10 ; jne exit                          ; 0x132 + 0x10 = 0x142
+0132: 41 80 7d 04 00 ; cmp byte [r13 + 4], 0    ; and nothing after it
+0137: 75 09 ; jne exit                          ; 0x139 + 0x09 = 0x142
+# pause, until a signal ends the program
+0139: b8 22 00 00 00 ; mov eax, 34              ; pause
+013e: 0f 05 ; syscall
+0140: eb f7 ; jmp pause                         ; 0x142 - 0x09 = 0x139
+# exit: status 0
+0142: b8 3c 00 00 00 ; mov eax, 60              ; exit
+0147: 31 ff ; xor edi, edi
+0149: 0f 05 ; syscall
+
+# print_str, at 0x14b: write(1, rsi, rdx)
+014b: b8 01 00 00 00 ; mov eax, 1               ; write
+0150: bf 01 00 00 00 ; mov edi, 1               ; standard output
+0155: 0f 05 ; syscall
+0157: c3 ; ret
+
+# print_cstr, at 0x158: write the NUL-terminated string at rsi
+0158: 48 89 f2 ; mov rdx, rsi
+# length
+015b: 80 3a 00 ; cmp byte [rdx], 0
+015e: 74 05 ; je end                            ; 0x160 + 0x05 = 0x165
+0160: 48 ff c2 ; inc rdx
+0163: eb f6 ; jmp length                        ; 0x165 - 0x0a = 0x15b
+# end
+0165: 48 29 f2 ; sub rdx, rsi                   ; the length
+0168: eb e1 ; jmp print_str                     ; 0x16a - 0x1f = 0x14b
+
+# print_num, at 0x16a: write rax in decimal, its digits built backwards in 32 bytes of stack
+016a: 48 83 ec 20 ; sub rsp, 32
+016e: 48 8d 74 24 20 ; lea rsi, [rsp + 32]      ; the buffer's end
+0173: b9 0a 00 00 00 ; mov ecx, 10
+# digit
+0178: 31 d2 ; xor edx, edx
+017a: 48 f7 f1 ; div rcx                        ; rax = rax / 10, rdx = rax % 10
+017d: 80 c2 30 ; add dl, 0x30                   ; to '0'..'9'
+0180: 48 ff ce ; dec rsi
+0183: 88 16 ; mov [rsi], dl
+0185: 48 85 c0 ; test rax, rax
+0188: 75 ee ; jnz digit                         ; 0x18a - 0x12 = 0x178
+018a: 48 8d 54 24 20 ; lea rdx, [rsp + 32]
+018f: 48 29 f2 ; sub rdx, rsi                   ; the number of digits
+0192: b8 01 00 00 00 ; mov eax, 1               ; write
+0197: bf 01 00 00 00 ; mov edi, 1               ; standard output
+019c: 0f 05 ; syscall
+019e: 48 83 c4 20 ; add rsp, 32
+01a2: c3 ; ret
+
+# Strings
+01a3: 61 72 67 76 30 3d ; "argv0="
+01a9: 0a 61 72 67 63 3d ; "\nargc="
+01af: 0a 61 72 67 76 31 3d ; "\nargv1="
+01b6: 0a 65 6e 76 3d ; "\nenv="
+01bb: 4d 41 57 5f 46 49 58 54 55 52 45 3d ; "MAW_FIXTURE="
+01c7: 0a ; "\n"
+# End of file: 0x1c8, 456 bytes.

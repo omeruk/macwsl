@@ -43,6 +43,8 @@
         /// `nil` in unit tests that have none.
         private let logDirectory: URL?
         private let clock: C
+        /// Rosetta's state for each status reply (docs/decisions/0028-rosetta.md, decision 7).
+        private let rosettaStatus: @Sendable () -> RosettaStatus?
         private let started: C.Instant
         private let info: DaemonInfo
         private let canRunVirtualMachines: Bool
@@ -60,8 +62,10 @@
             installer: Installer? = nil, exporter: Exporter? = nil, importer: Importer? = nil,
             sampler: FigureSampler<C>? = nil,
             operations: DistributionOperations = DistributionOperations(),
-            logDirectory: URL? = nil, log: DaemonLog = DaemonLog()
+            logDirectory: URL? = nil, log: DaemonLog = DaemonLog(),
+            rosettaStatus: @escaping @Sendable () -> RosettaStatus? = { nil }
         ) {
+            self.rosettaStatus = rosettaStatus
             self.clock = clock
             self.operations = operations
             self.logDirectory = logDirectory
@@ -549,7 +553,7 @@
                 daemon: info,
                 uptimeMilliseconds: UInt64(max(0, started.duration(to: clock.now).milliseconds)),
                 canRunVirtualMachines: canRunVirtualMachines,
-                machines: await registry.status())
+                machines: await registry.status(), rosetta: rosettaStatus())
         }
 
         private func send(
