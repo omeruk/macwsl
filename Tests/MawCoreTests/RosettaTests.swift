@@ -267,6 +267,7 @@ import Testing
             "x86_64-fixture": "8f57b37c6138ce9c02c4af399dde97b09a3ceb990a1ce1e32ccea3327d11041c",
             "x86_64-variant": "37ec96e645be5daaf54257dd002e900e74950442824bfb5e26fff33824a5e0d2",
             "arm64-counterpart": "ca387c39460e1b545bbeb06591b00cea8dc7e90f3e7b6bceb52952396bb835ad",
+            "x86_64-arguments": "7a191dee384d36500108d2a2b883d2222206e89fbc4f1ac364112b559f88a90e",
         ]
 
         static func bytes(_ name: String) throws -> [UInt8] {
@@ -284,7 +285,7 @@ import Testing
         }
 
         @Test func matchesRosettasEntryOnlyWhenX86() throws {
-            for name in ["x86_64-fixture", "x86_64-variant"] {
+            for name in ["x86_64-fixture", "x86_64-variant", "x86_64-arguments"] {
                 let header = try Self.bytes(name)
                 #expect(BinfmtEntry.rosetta.matches(header: header))
                 for entry in BinfmtEntry.entries {
