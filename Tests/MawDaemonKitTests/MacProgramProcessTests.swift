@@ -57,8 +57,9 @@ func awaitExit(
 /// however long the test is delayed. `/bin/sleep 30` ended first when CI delayed a test by more
 /// than 30 seconds (CI 47417454542). `endsAStoppedProgramWithSIGKILLAfterTheGrace` and the tests
 /// of `MacProgramGuardTests` still start `/bin/sleep 30`: no `await` comes between its start and
-/// the signal that should end it, which a thread of their own or the test itself sends. Each test ends its program in a `defer` as well, through `send`, which does
-/// nothing once `finish` has reaped the program.
+/// the signal that should end it, which a thread of their own or the test itself sends. Each test
+/// ends its program in a `defer` as well, through `send`, which does nothing once `finish` has
+/// reaped the program.
 @Suite struct MacProgramProcessTests {
     struct Pipes {
         var input: (read: Int32, write: Int32)
@@ -218,18 +219,24 @@ func awaitExit(
     @Test(arguments: [Signal.term, .int, .hup])
     func resetsTheDaemonsIgnoredAndBlockedSignals(_ signal: Signal) async throws {
         // The daemon ignores SIGTERM, SIGINT, and SIGHUP; a Mac program must not inherit that.
-        let previous = Darwin.signal(signal.localNumber, SIG_IGN)
-        var blocked = sigset_t()
-        sigemptyset(&blocked)
-        sigaddset(&blocked, signal.localNumber)
-        var oldMask = sigset_t()
-        pthread_sigmask(SIG_BLOCK, &blocked, &oldMask)
-        defer {
-            pthread_sigmask(SIG_SETMASK, &oldMask, nil)
-            Darwin.signal(signal.localNumber, previous)
-        }
+        // The disposition and this thread's mask hold for the start only, with no `await` in
+        // between: a task can resume on another thread, which would then get the old mask while
+        // this one kept the signal blocked.
         let pipes = Pipes()
-        let process = try MacProgramProcess.start(launch("/bin/cat", [], pipes: pipes))
+        let process: MacProgramProcess
+        do {
+            let previous = Darwin.signal(signal.localNumber, SIG_IGN)
+            var blocked = sigset_t()
+            sigemptyset(&blocked)
+            sigaddset(&blocked, signal.localNumber)
+            var oldMask = sigset_t()
+            pthread_sigmask(SIG_BLOCK, &blocked, &oldMask)
+            defer {
+                pthread_sigmask(SIG_SETMASK, &oldMask, nil)
+                Darwin.signal(signal.localNumber, previous)
+            }
+            process = try MacProgramProcess.start(launch("/bin/cat", [], pipes: pipes))
+        }
         pipes.closeChildEnds()
         defer { pipes.closeAll() }
         defer { process.send(.kill) }

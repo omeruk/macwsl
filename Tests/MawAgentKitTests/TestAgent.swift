@@ -209,8 +209,9 @@ let lastingSleep = ["sleep", "3600"]
 /// however late it arrives. Past `limit`, SIGKILL follows on the same connection, behind the
 /// test's signal, and if it is SIGKILL that ended the process, the test fails with that reason.
 /// Past twice the limit, as when the agent itself hangs, the wait gives up and returns nil, so
-/// that no test waits for good; twice the default limit is within the suites' two minutes. An
-/// error from the wait is recorded as such, and nil returned.
+/// that no test waits for good, and hangs up on the session, so that the agent ends the process;
+/// twice the default limit is within the suites' two minutes. An error from the wait is recorded
+/// as such, and nil returned.
 func exitStatus(
     of process: GuestProcess, afterSending signal: Signal,
     killingAfter limit: Duration = .seconds(40),
@@ -225,6 +226,7 @@ func exitStatus(
     }
     defer { watchdog.cancel() }
     let settled = OnceFlag()
+    let timers = TaskHolder()
     let outcome: Result<MawProtocol.ExitStatus, any Error>? = await withCheckedContinuation {
         continuation in
         Task.detached {
@@ -234,12 +236,14 @@ func exitStatus(
             }
             if settled.set() { continuation.resume(returning: result) }
         }
-        Task.detached {
-            try? await Task.sleep(for: limit * 2)
-            if settled.set() { continuation.resume(returning: nil) }
-        }
+        timers.hold(
+            Task.detached {
+                try? await Task.sleep(for: limit * 2)
+                if settled.set() { continuation.resume(returning: nil) }
+            })
     }
     watchdog.cancel()
+    timers.cancelAll()
     let status: MawProtocol.ExitStatus
     switch outcome {
     case .success(let exit): status = exit
@@ -251,6 +255,7 @@ func exitStatus(
         Issue.record(
             "the process did not end within \(limit * 2) of the test's signal",
             sourceLocation: sourceLocation)
+        process.hangUp()
         return nil
     }
     if fired.value > 0, signal != .kill,
@@ -276,6 +281,15 @@ func killProcesses(matching pattern: String) {
     let deadline = ContinuousClock.now + .seconds(5)
     while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
     if process.isRunning { process.terminate() }
+}
+
+/// Tasks to cancel once a wait has settled.
+final class TaskHolder: @unchecked Sendable {
+    private let lock = ConditionLock()
+    private var tasks: [Task<Void, Never>] = []
+
+    func hold(_ task: Task<Void, Never>) { lock.withLock { tasks.append(task) } }
+    func cancelAll() { lock.withLock { tasks }.forEach { $0.cancel() } }
 }
 
 /// True for the first caller of `set` only.
