@@ -124,7 +124,9 @@ import Testing
                 ],
                 terminal: Self.terminal),
             output: output.handler)
-        defer { process.send(.kill) }
+        // After the hang-up no signal reaches the shell through the session: if the agent did not
+        // end it, the test does, found by its marker.
+        defer { killProcesses(matching: marker) }
         #expect(await output.waitForOutput(containing: "ready"))
         process.hangUp()
         await #expect(throws: MawError.guestAgentFailed(reason: "exec: the host hung up")) {

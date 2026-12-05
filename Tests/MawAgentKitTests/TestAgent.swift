@@ -209,10 +209,11 @@ let lastingSleep = ["sleep", "3600"]
 /// however late it arrives. Past `limit`, SIGKILL follows on the same connection, behind the
 /// test's signal, and if it is SIGKILL that ended the process, the test fails with that reason.
 /// Past twice the limit, as when the agent itself hangs, the wait gives up and returns nil, so
-/// that no test waits for good.
+/// that no test waits for good; twice the default limit is within the suites' two minutes. An
+/// error from the wait is recorded as such, and nil returned.
 func exitStatus(
     of process: GuestProcess, afterSending signal: Signal,
-    killingAfter limit: Duration = .seconds(60),
+    killingAfter limit: Duration = .seconds(40),
     sourceLocation: SourceLocation = #_sourceLocation
 ) async -> MawProtocol.ExitStatus? {
     process.send(signal)
@@ -223,13 +224,36 @@ func exitStatus(
         process.send(.kill)
     }
     defer { watchdog.cancel() }
-    let status = await exitStatus(of: process, within: limit * 2)
+    let settled = OnceFlag()
+    let outcome: Result<MawProtocol.ExitStatus, any Error>? = await withCheckedContinuation {
+        continuation in
+        Task.detached {
+            let result: Result<MawProtocol.ExitStatus, any Error>
+            do { result = .success(try await process.waitForExit()) } catch {
+                result = .failure(error)
+            }
+            if settled.set() { continuation.resume(returning: result) }
+        }
+        Task.detached {
+            try? await Task.sleep(for: limit * 2)
+            if settled.set() { continuation.resume(returning: nil) }
+        }
+    }
     watchdog.cancel()
-    if status == nil {
+    let status: MawProtocol.ExitStatus
+    switch outcome {
+    case .success(let exit): status = exit
+    case .failure(let error):
+        Issue.record(
+            error, "the wait for the process's exit failed", sourceLocation: sourceLocation)
+        return nil
+    case nil:
         Issue.record(
             "the process did not end within \(limit * 2) of the test's signal",
             sourceLocation: sourceLocation)
-    } else if fired.value > 0, signal != .kill,
+        return nil
+    }
+    if fired.value > 0, signal != .kill,
         status == .signaled(signal: Signal.kill.linuxNumber)
     {
         Issue.record(

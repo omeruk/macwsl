@@ -52,10 +52,12 @@ func awaitExit(
 /// The Mac programs these tests start are only those that phase 09's Part 1 named
 /// (docs/decisions/0025-mac-commands.md, "The security model", item 10).
 ///
-/// A program that a test signals is `/bin/cat`, reading an input that the test holds: it ends
-/// only by the test's signal or at the end of that input, never by itself, however long the test
-/// is delayed. `/bin/sleep 30` ended first when CI delayed a test by more than 30 seconds
-/// (CI 47417454542). Each test ends its program in a `defer` as well, through `send`, which does
+/// A program that a test signals or checks after an `await` is `/bin/cat`, reading an input that
+/// the test holds: it ends only by the test's signal or at the end of that input, never by itself,
+/// however long the test is delayed. `/bin/sleep 30` ended first when CI delayed a test by more
+/// than 30 seconds (CI 47417454542). `endsAStoppedProgramWithSIGKILLAfterTheGrace` and the tests
+/// of `MacProgramGuardTests` still start `/bin/sleep 30`: no `await` comes between its start and
+/// the signal that should end it, which a thread of their own or the test itself sends. Each test ends its program in a `defer` as well, through `send`, which does
 /// nothing once `finish` has reaped the program.
 @Suite struct MacProgramProcessTests {
     struct Pipes {
@@ -355,10 +357,17 @@ func awaitExit(
         #expect(await awaitExit(of: process) == .exited(code: 0))
         #expect(process.groupMembers() == [member])
         await process.finish(grace: .seconds(2))
-        let status = await reap(member, within: .seconds(10))
-        memberReaped = status != nil
-        #expect(status != nil, "the member still ran after finish")
-        if let status { #expect(status & 0x7f == SIGHUP, "wait status \(status)") }
+        switch await reap(member, within: .seconds(10)) {
+        case .ended(let status):
+            memberReaped = true
+            #expect(status & 0x7f == SIGHUP, "wait status \(status)")
+        case .running:
+            Issue.record("the member still ran after finish")
+        case .notAChild:
+            // Reaped elsewhere: its number may name another process now, so nothing signals it.
+            memberReaped = true
+            Issue.record("the member was no longer the test's child to reap")
+        }
         #expect(kill(process.pid, 0) != 0)
     }
 
@@ -462,17 +471,22 @@ func awaitExit(
         #expect(MacProgramExit.signaled(nil, macNumber: 29).linuxStatus == 157)
     }
 
-    /// Reaps `pid`, a child that the test started itself, and returns its wait status; nil if it
-    /// has not ended within `limit`. It reads the status once more past the deadline, so that a
-    /// test that resumes late still sees an end that came meanwhile.
-    func reap(_ pid: pid_t, within limit: Duration) async -> Int32? {
+    enum Reaping {
+        case ended(status: Int32)
+        case running, notAChild
+    }
+
+    /// Reaps `pid`, a child that the test started itself, waiting at most `limit` for it to end.
+    /// It reads the status once more past the deadline, so that a test that resumes late still
+    /// sees an end that came meanwhile.
+    func reap(_ pid: pid_t, within limit: Duration) async -> Reaping {
         let deadline = ContinuousClock.now + limit
         while true {
             var status: Int32 = 0
             let result = waitpid(pid, &status, WNOHANG)
-            if result == pid { return status }
-            if result < 0, errno != EINTR { return nil }
-            if ContinuousClock.now >= deadline { return nil }
+            if result == pid { return .ended(status: status) }
+            if result < 0, errno != EINTR { return .notAChild }
+            if ContinuousClock.now >= deadline { return .running }
             try? await Task.sleep(for: .milliseconds(10))
         }
     }
