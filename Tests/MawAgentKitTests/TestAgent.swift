@@ -289,7 +289,9 @@ final class TaskHolder: @unchecked Sendable {
     private var tasks: [Task<Void, Never>] = []
 
     func hold(_ task: Task<Void, Never>) { lock.withLock { tasks.append(task) } }
-    func cancelAll() { lock.withLock { tasks }.forEach { $0.cancel() } }
+    func cancelAll() {
+        for task in lock.withLock({ tasks }) { task.cancel() }
+    }
 }
 
 /// True for the first caller of `set` only.

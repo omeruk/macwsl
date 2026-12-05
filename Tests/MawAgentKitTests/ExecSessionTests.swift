@@ -67,9 +67,10 @@ import Testing
             ExecRequest(argv: lastingSleep), output: Output().handler)
         defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(100))
-        let status = await exitStatus(of: process, afterSending: .int)
+        // A failed wait has been recorded with its cause.
+        guard let status = await exitStatus(of: process, afterSending: .int) else { return }
         #expect(status == .signaled(signal: Signal.int.linuxNumber))
-        #expect(status?.shellStatus == 130)
+        #expect(status.shellStatus == 130)
     }
 
     // MARK: Control messages ahead of unread input
@@ -194,9 +195,9 @@ import Testing
             output: output.handler)
         defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(100))
-        #expect(
-            await exitStatus(of: process, afterSending: .term)
-                == .signaled(signal: Signal.term.linuxNumber))
+        // A failed wait has been recorded with its cause.
+        guard let status = await exitStatus(of: process, afterSending: .term) else { return }
+        #expect(status == .signaled(signal: Signal.term.linuxNumber))
     }
 
     // MARK: Control requests

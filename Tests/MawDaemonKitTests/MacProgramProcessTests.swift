@@ -357,8 +357,12 @@ func awaitExit(
         var memberReaped = false
         defer {
             if !memberReaped {
+                // SIGKILL ends the test's own child; the wait for it is bounded all the same.
                 kill(member, SIGKILL)
-                waitpid(member, nil, 0)
+                let deadline = ContinuousClock.now + .seconds(10)
+                while waitpid(member, nil, WNOHANG) == 0, ContinuousClock.now < deadline {
+                    usleep(10_000)
+                }
             }
         }
         #expect(await awaitExit(of: process) == .exited(code: 0))
