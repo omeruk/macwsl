@@ -236,7 +236,8 @@ belong to pull request B and are recorded in decision record 0026.
    x86_64 Mach-O files and 64-bit fat headers (`0xcafebabf`) are not recognized; `mac` runs
    them by their Mac path.
 
-   **For phase 10.** Rosetta's entry for x86_64 ELF executables is registered in the same
+   **For phase 10.** Phase 10 did so, with the flags `P` and `F` and not Apple's `C`
+   ([0028](0028-rosetta.md)). Rosetta's entry for x86_64 ELF executables is registered in the same
    place: an entry of its own in the list that `maw-agent binfmt-entries` writes
    (`BinfmtEntry` in `MawCore`), in a file of its own under `/run/binfmt.d`, written at the
    same point of `Guest/initramfs/init`, with its own name and flags (Apple's uses `C`, `P`,
