@@ -1,4 +1,5 @@
 import CMawSystem
+import Foundation
 import MawAgentKit
 import MawCore
 import MawProtocol
@@ -196,6 +197,100 @@ func exitStatus(of process: GuestProcess, within timeout: Duration) async
             try? await Task.sleep(for: timeout)
             if settled.set() { continuation.resume(returning: nil) }
         }
+    }
+}
+
+/// A duration that no delay within a run reaches: an hour, twice the 30-minute limit of CI's job
+/// (.github/workflows/ci.yml). With `sleep 30` and `sleep 100`, a test that the load on CI delayed
+/// for longer could see its process end by itself, before the test's signal or check.
+let lastingSleep = ["sleep", "3600"]
+
+/// Sends `signal` and waits for the process's exit. A status of the test's own signal is taken
+/// however late it arrives. Past `limit`, SIGKILL follows on the same connection, behind the
+/// test's signal, and if it is SIGKILL that ended the process, the test fails with that reason.
+/// Past twice the limit, as when the agent itself hangs, the wait gives up and returns nil, so
+/// that no test waits for good, and hangs up on the session, so that the agent ends the process;
+/// twice the default limit is within the suites' two minutes. An error from the wait is recorded
+/// as such, and nil returned.
+func exitStatus(
+    of process: GuestProcess, afterSending signal: Signal,
+    killingAfter limit: Duration = .seconds(40),
+    sourceLocation: SourceLocation = #_sourceLocation
+) async -> MawProtocol.ExitStatus? {
+    process.send(signal)
+    let fired = Counter()
+    let watchdog = Task {
+        try await Task.sleep(for: limit)
+        fired.increment()
+        process.send(.kill)
+    }
+    defer { watchdog.cancel() }
+    let settled = OnceFlag()
+    let timers = TaskHolder()
+    let outcome: Result<MawProtocol.ExitStatus, any Error>? = await withCheckedContinuation {
+        continuation in
+        Task.detached {
+            let result: Result<MawProtocol.ExitStatus, any Error>
+            do { result = .success(try await process.waitForExit()) } catch {
+                result = .failure(error)
+            }
+            if settled.set() { continuation.resume(returning: result) }
+        }
+        timers.hold(
+            Task.detached {
+                try? await Task.sleep(for: limit * 2)
+                if settled.set() { continuation.resume(returning: nil) }
+            })
+    }
+    watchdog.cancel()
+    timers.cancelAll()
+    let status: MawProtocol.ExitStatus
+    switch outcome {
+    case .success(let exit): status = exit
+    case .failure(let error):
+        Issue.record(
+            error, "the wait for the process's exit failed", sourceLocation: sourceLocation)
+        return nil
+    case nil:
+        Issue.record(
+            "the process did not end within \(limit * 2) of the test's signal",
+            sourceLocation: sourceLocation)
+        process.hangUp()
+        return nil
+    }
+    if fired.value > 0, signal != .kill,
+        status == .signaled(signal: Signal.kill.linuxNumber)
+    {
+        Issue.record(
+            "the process did not end within \(limit) of the test's signal; SIGKILL ended it",
+            sourceLocation: sourceLocation)
+    }
+    return status
+}
+
+/// Sends SIGKILL to the processes that `pattern` matches, for a test that started them in the
+/// background, where neither the test nor the agent holds them. It waits at most five seconds for
+/// `pkill`, and reaps nothing.
+func killProcesses(matching pattern: String) {
+    let process = Process()
+    process.executableURL = URL(filePath: "/usr/bin/pkill")
+    process.arguments = ["-KILL", "-f", pattern]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
+    if process.isRunning { process.terminate() }
+}
+
+/// Tasks to cancel once a wait has settled.
+final class TaskHolder: @unchecked Sendable {
+    private let lock = ConditionLock()
+    private var tasks: [Task<Void, Never>] = []
+
+    func hold(_ task: Task<Void, Never>) { lock.withLock { tasks.append(task) } }
+    func cancelAll() {
+        for task in lock.withLock({ tasks }) { task.cancel() }
     }
 }
 

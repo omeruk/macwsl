@@ -213,12 +213,14 @@ extension DialBackDialerTests {
             throw .noFreePort
         })
         let connection = try FrameConnection(try agent.connect())
+        // The agent ends the session's process when the host disconnects.
+        defer { connection.descriptor.close() }
         // On a thread of its own: each step waits for the agent.
         let (started, reply) = try await runOnDedicatedThread {
             () throws(ConnectionError) -> (ControlMessage, ControlMessage?) in
             let deadline = ContinuousClock.now + peerDeadline
             _ = try connection.exchangeVersions(until: deadline)
-            connection.enqueue(.control(.exec(ExecRequest(argv: ["sleep", "1000"]))))
+            connection.enqueue(.control(.exec(ExecRequest(argv: lastingSleep))))
             try connection.flush(until: deadline)
             let started = try connection.receiveControl(until: deadline, expecting: "started")
             guard case .started = started else { return (started, nil) }

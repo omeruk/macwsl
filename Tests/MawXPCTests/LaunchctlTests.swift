@@ -101,8 +101,13 @@ extension LaunchctlTests {
     /// runs one test at a time and never beside a load generator (scripts/test-groups.sh).
     @Suite struct Latency {
         @Test func killsAProgramThatDoesNotFinishInTime() async throws {
-            // A duration of its own, so that pgrep finds this sleep and no other.
-            let duration = "1000.\(Int.random(in: 100_000...999_999))"
+            // A duration of its own, so that pgrep finds this sleep and no other, and of an hour,
+            // twice the 30-minute limit of CI's job (.github/workflows/ci.yml), so that no delay
+            // within a run ends it before the timeout does.
+            let token = Int.random(in: 100_000...999_999)
+            let duration = "3600.\(token)"
+            // Launchctl.run reaps the program itself; a failure only leaves it to be signaled.
+            defer { Self.killPrograms(matching: "^/bin/sleep 3600\\.\(token)$") }
             let started = ContinuousClock.now
             await #expect(
                 throws: MawError.launchctlTimedOut(command: "sleep \(duration)", seconds: 1)
@@ -114,6 +119,20 @@ extension LaunchctlTests {
             let search = try await LaunchctlTests.run(
                 ["-f", "^/bin/sleep \(duration)$"], executable: "/usr/bin/pgrep")
             #expect(search.status == 1, "The program is still running: \(search.output)")
+        }
+
+        /// Sends SIGKILL to the programs that `pattern` matches, waiting at most five seconds for
+        /// `pkill`.
+        static func killPrograms(matching pattern: String) {
+            let process = Process()
+            process.executableURL = URL(filePath: "/usr/bin/pkill")
+            process.arguments = ["-KILL", "-f", pattern]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
+            if process.isRunning { process.terminate() }
         }
 
         @Test func reportsAJobThatLaunchdDoesNotRemoveInTime() async {

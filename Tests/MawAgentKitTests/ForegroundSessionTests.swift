@@ -19,20 +19,20 @@ import Testing
     @Test func reportsNoneInPipeMode() async throws {
         let agent = TestAgent()
         let process = try await agent.client.exec(
-            ExecRequest(argv: ["sleep", "100"]), output: Output().handler)
+            ExecRequest(argv: lastingSleep), output: Output().handler)
+        defer { process.send(.kill) }
         #expect(await process.foregroundProgram(within: .seconds(10)) == .none)
-        process.send(.kill)
-        _ = try await process.waitForExit()
+        _ = await exitStatus(of: process, afterSending: .kill)
     }
 
     /// A command's own program leads the foreground group; it is the session's program.
     @Test func reportsNoneWhileTheSessionsProgramIsInTheForeground() async throws {
         let agent = TestAgent()
         let process = try await agent.client.exec(
-            ExecRequest(argv: ["sleep", "100"], terminal: Self.terminal), output: Output().handler)
+            ExecRequest(argv: lastingSleep, terminal: Self.terminal), output: Output().handler)
+        defer { process.send(.kill) }
         #expect(await process.foregroundProgram(within: .seconds(10)) == .none)
-        process.send(.kill)
-        _ = try await process.waitForExit()
+        _ = await exitStatus(of: process, afterSending: .kill)
     }
 
     /// A shell with job control runs `cat` in a foreground group of its own. Without its
@@ -124,6 +124,9 @@ import Testing
                 ],
                 terminal: Self.terminal),
             output: output.handler)
+        // After the hang-up no signal reaches the shell through the session: if the agent did not
+        // end it, the test does, found by its marker.
+        defer { killProcesses(matching: marker) }
         #expect(await output.waitForOutput(containing: "ready"))
         process.hangUp()
         await #expect(throws: MawError.guestAgentFailed(reason: "exec: the host hung up")) {

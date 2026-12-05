@@ -64,10 +64,11 @@ import Testing
 
     @Test func forwardsASignalToTheProcessGroup() async throws {
         let process = try await agent.client.exec(
-            ExecRequest(argv: ["sleep", "100"]), output: Output().handler)
+            ExecRequest(argv: lastingSleep), output: Output().handler)
+        defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(100))
-        process.send(.int)
-        let status = try await process.waitForExit()
+        // A failed wait has been recorded with its cause.
+        guard let status = await exitStatus(of: process, afterSending: .int) else { return }
         #expect(status == .signaled(signal: Signal.int.linuxNumber))
         #expect(status.shellStatus == 130)
     }
@@ -77,12 +78,14 @@ import Testing
     /// A host that sends more input than the window allows is closed with a protocol error.
     @Test func closesAConnectionThatExceedsTheInputWindow() async throws {
         let connection = try FrameConnection(try agent.connect())
+        // The agent ends the session's process when the host disconnects.
+        defer { connection.descriptor.close() }
         // On a thread of its own: each step waits for the agent.
         let (version, started, reply) = try await runOnDedicatedThread {
             () throws -> (UInt32, ControlMessage, ControlMessage?) in
             let deadline = ContinuousClock.now + peerDeadline
             let version = try connection.exchangeVersions(until: deadline)
-            connection.enqueue(.control(.exec(ExecRequest(argv: ["sleep", "1000"]))))
+            connection.enqueue(.control(.exec(ExecRequest(argv: lastingSleep))))
             try connection.flush(until: deadline)
             let started = try connection.receiveControl(until: deadline, expecting: "started")
             guard case .started = started else { return (version, started, nil) }
@@ -188,11 +191,13 @@ import Testing
     @Test func signalsTheForegroundProcessGroupOfATerminal() async throws {
         let output = Output()
         let process = try await agent.client.exec(
-            ExecRequest(argv: ["sleep", "100"], terminal: TerminalSize(rows: 24, columns: 80)),
+            ExecRequest(argv: lastingSleep, terminal: TerminalSize(rows: 24, columns: 80)),
             output: output.handler)
+        defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(100))
-        process.send(.term)
-        #expect(try await process.waitForExit() == .signaled(signal: Signal.term.linuxNumber))
+        // A failed wait has been recorded with its cause.
+        guard let status = await exitStatus(of: process, afterSending: .term) else { return }
+        #expect(status == .signaled(signal: Signal.term.linuxNumber))
     }
 
     // MARK: Control requests
@@ -213,15 +218,15 @@ import Testing
     @Test func refusesConnectionsBeyondTheLimit() async throws {
         let agent = TestAgent(maximumConnections: 1)
         let process = try await agent.client.exec(
-            ExecRequest(argv: ["sleep", "100"]), output: Output().handler)
+            ExecRequest(argv: lastingSleep), output: Output().handler)
+        defer { process.send(.kill) }
         await #expect {
             try await agent.client.info()
         } throws: { error in
             guard case .guestAgentFailed(let reason) = error as? MawError else { return false }
             return reason.contains("connections")
         }
-        process.send(.kill)
-        _ = try await process.waitForExit()
+        _ = await exitStatus(of: process, afterSending: .kill)
     }
 
     @Test func passesTheSelfTest() async {
@@ -238,9 +243,14 @@ extension ExecSessionTests {
 
         @Test func endsTheSessionWhenAProcessExitsWithoutClosingItsOutput() async throws {
             // The background sleep keeps the pipes open; the session ends after its grace period.
+            // The sleep outlives the session, so the test ends it, found by a duration of its own.
+            let token = UInt32.random(in: 100_000...999_999)
+            let duration = "30.\(token)"
+            defer { killProcesses(matching: "^sleep 30\\.\(token)$") }
             let started = ContinuousClock.now
             let process = try await agent.client.exec(
-                ExecRequest(argv: ["/bin/sh", "-c", "sleep 30 & exit 4"]), output: Output().handler)
+                ExecRequest(argv: ["/bin/sh", "-c", "sleep \(duration) & exit 4"]),
+                output: Output().handler)
             #expect(try await process.waitForExit() == .exited(code: 4))
             #expect(ContinuousClock.now - started < .seconds(10))
         }
@@ -251,7 +261,8 @@ extension ExecSessionTests {
         @Test(.timeLimit(.minutes(2)), arguments: [nil, TerminalSize(rows: 24, columns: 80)])
         func deliversASignalAheadOfUnreadInput(terminal: TerminalSize?) async throws {
             let process = try await agent.client.exec(
-                ExecRequest(argv: ["sleep", "1000"], terminal: terminal), output: Output().handler)
+                ExecRequest(argv: lastingSleep, terminal: terminal), output: Output().handler)
+            defer { process.send(.kill) }
             let flood = InputFlood(process)
             let queued = await flood.waitUntilBlocked()
             #expect(queued >= AgentProtocol.inputWindow)
@@ -283,6 +294,7 @@ extension ExecSessionTests {
                     argv: ["/bin/sh", "-c", "trap 'touch \"$0\"; exit 130' INT; yes", marker],
                     terminal: terminal),
                 output: output.handler)
+            defer { process.send(.kill) }
             #expect(await output.waitUntilBlocked())
             // Long enough for every buffer on the way to fill.
             try await Task.sleep(for: .milliseconds(300))
@@ -312,6 +324,7 @@ extension ExecSessionTests {
                     ],
                     terminal: TerminalSize(rows: 24, columns: 80)),
                 output: output.handler)
+            defer { process.send(.kill) }
             #expect(await output.waitForOutput(containing: "ready"))
             let flood = InputFlood(process)
             #expect(await flood.waitUntilBlocked() >= AgentProtocol.inputWindow)

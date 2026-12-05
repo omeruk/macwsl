@@ -621,21 +621,6 @@ from `main`.
 
 ## No phase yet
 
-- **Four signal tests of `MacProgramProcessTests` depend on `/bin/sleep 30` outliving the load
-  on CI.**
-  - **Seen:** `keepsItsTerminalAfterTheCallerClosedIt`, `reportsAStopWithoutTakingItForTheEnd`,
-    `runsAProgramInAPseudoTerminalAsItsControllingTerminal`, and
-    `resetsTheDaemonsIgnoredAndBlockedSignals` start `/bin/sleep 30` and expect it to end by
-    their signal. If a test is delayed by more than 30 seconds, the program ends by itself with
-    status 0 and the test fails. On CI the four took 19.840 to 20.065 s each on `main`, and 22.957
-    to 23.226 s each with `FetchGuestScriptTests` in the same group, the times that Swift
-    Testing reports from each test's start. Before that suite awaited git, CI 47417454542 failed
-    the four this way.
-  - **Evidence:** CI 47406180621 at `6a9e3f0` and CI 47421070566 at `033746f` of the
-    `fix/fetch-guest-run-selection` pull request, "Build, test, lint".
-  - **Phase:** None; a `fix/` branch after that pull request, which makes the tests independent
-    of how long CI delays them.
-
 - **`scripts/fetch-guest.sh` replaces the guest files one by one, not as a set.**
   - **Seen:** Found by reading the code in the review of the `fix/fetch-guest-run-selection`
     pull request; not reproduced. The script renames each of the five files into place, so
@@ -655,6 +640,20 @@ from `main`.
     `.enabled(if:)` trait.
   - **Phase:** None; a stand-in that does not need `jq` would also leave the script's filter
     untested.
+- **`MacClientBuiltInTests.seesAnOutputWhoseReaderHasGone` fails when another test forks.**
+  - **Seen:** The test closes a pipe's read end and expects `MacClient.outputIsBroken` to see
+    the reader gone at once. A `fork` on another thread of the test process copies the read end
+    first, and the child holds the copy until it closes it or calls `exec`, so the check can
+    find a reader. It failed once in a local run of `scripts/test-groups.sh all` on the
+    `fix/signal-tests-delay` branch, and passed in 15 further runs of `MawAgentKitTests`. A
+    scratch test on `main` repeated the check for 10 seconds: with agent sessions starting
+    `/usr/bin/true` on other threads it failed 893 and 886 times in about 3 million checks per
+    run, and without them none in 3.3 million. The mac client forks no programs while it
+    checks, so the behavior it tests is not affected.
+  - **Evidence:** `Tests/MawAgentKitTests/MacClientBuiltInTests.swift:236`; the behavior predates
+    that branch.
+  - **Phase:** None; the test can wait, with a time limit, until every copy of the read end has
+    closed.
 
 - **macOS answers `SEEK_DATA` and `SEEK_HOLE` wrongly on APFS-compressed files.**
   - **Seen:** Below the end of a compressed file, macOS answers both with `ENXIO`, on the Mac
