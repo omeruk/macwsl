@@ -29,6 +29,14 @@ func awaitExit(
         return ended.withLock { $0 }
     }
     if let exit = await waitForEnded(until: .now + limit) { return exit }
+    // The program may have exited while the waiting thread was not yet scheduled: a check that
+    // neither blocks nor reaps tells, and the thread's answer is then a matter of time.
+    var info = siginfo_t()
+    if waitid(P_PID, id_t(process.child), &info, WEXITED | WNOHANG | WNOWAIT) == 0,
+        info.si_pid != 0, let exit = await waitForEnded(until: .now + .seconds(60))
+    {
+        return exit
+    }
     Issue.record("the program did not end within \(limit)", sourceLocation: sourceLocation)
     process.send(.kill)
     return await waitForEnded(until: .now + .seconds(10)) ?? .exited(code: 255)
@@ -253,12 +261,15 @@ func awaitExit(
             }
         }
 
+        /// Waits for `condition` for at most ten seconds, and reads it once more past the
+        /// deadline, so that a test that resumes late still sees what happened meanwhile.
         func wait(for condition: @Sendable () -> Bool) async -> Bool {
-            for _ in 0..<200 {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < deadline {
                 if condition() { return true }
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            return false
+            return condition()
         }
     }
 
@@ -323,9 +334,10 @@ func awaitExit(
         pipes.closeChildEnds()
         defer { pipes.closeAll() }
         defer { process.send(.kill) }
-        // A background child in the program's process group, as a shell's would be. The test
-        // started it, so the test reaps it; until then, a failure ends it as well.
-        let member = try spawnIntoGroup(process.pid, ["/bin/sleep", "30"])
+        // A background child in the program's process group, as a shell's would be. It sleeps
+        // for an hour, so that no delay before `finish` ends it by itself. The test started it,
+        // so the test reaps it; until then, a failure ends it as well.
+        let member = try spawnIntoGroup(process.pid, ["/bin/sleep", "3600"])
         var memberReaped = false
         defer {
             if !memberReaped {

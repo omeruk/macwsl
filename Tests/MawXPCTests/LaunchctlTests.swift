@@ -104,9 +104,10 @@ extension LaunchctlTests {
             // A duration of its own, so that pgrep finds this sleep and no other, and of an hour,
             // twice the 30-minute limit of CI's job (.github/workflows/ci.yml), so that no delay
             // within a run ends it before the timeout does.
-            let duration = "3600.\(Int.random(in: 100_000...999_999))"
+            let token = Int.random(in: 100_000...999_999)
+            let duration = "3600.\(token)"
             // Launchctl.run reaps the program itself; a failure only leaves it to be signaled.
-            defer { Self.kill(matching: "^/bin/sleep \(duration)$") }
+            defer { Self.killPrograms(matching: "^/bin/sleep 3600\\.\(token)$") }
             let started = ContinuousClock.now
             await #expect(
                 throws: MawError.launchctlTimedOut(command: "sleep \(duration)", seconds: 1)
@@ -122,7 +123,7 @@ extension LaunchctlTests {
 
         /// Sends SIGKILL to the programs that `pattern` matches, waiting at most five seconds for
         /// `pkill`.
-        static func kill(matching pattern: String) {
+        static func killPrograms(matching pattern: String) {
             let process = Process()
             process.executableURL = URL(filePath: "/usr/bin/pkill")
             process.arguments = ["-KILL", "-f", pattern]

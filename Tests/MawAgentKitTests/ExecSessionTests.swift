@@ -244,8 +244,9 @@ extension ExecSessionTests {
         @Test func endsTheSessionWhenAProcessExitsWithoutClosingItsOutput() async throws {
             // The background sleep keeps the pipes open; the session ends after its grace period.
             // The sleep outlives the session, so the test ends it, found by a duration of its own.
-            let duration = "30.\(UInt32.random(in: 100_000...999_999))"
-            defer { killProcesses(matching: "^sleep \(duration)$") }
+            let token = UInt32.random(in: 100_000...999_999)
+            let duration = "30.\(token)"
+            defer { killProcesses(matching: "^sleep 30\\.\(token)$") }
             let started = ContinuousClock.now
             let process = try await agent.client.exec(
                 ExecRequest(argv: ["/bin/sh", "-c", "sleep \(duration) & exit 4"]),

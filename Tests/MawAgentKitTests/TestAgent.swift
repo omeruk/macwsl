@@ -205,19 +205,29 @@ func exitStatus(of process: GuestProcess, within timeout: Duration) async
 /// for longer could see its process end by itself, before the test's signal or check.
 let lastingSleep = ["sleep", "3600"]
 
-/// Waits for the process's exit, for at most `limit` before SIGKILL follows, sent after whatever
-/// the test sent and on the same connection. The status is therefore that of the first signal to
-/// reach the process, however long the test was delayed: a test that expects another signal
-/// fails, and none waits for good.
-func exitStatus(of process: GuestProcess, killingAfter limit: Duration = .seconds(30))
-    async throws -> MawProtocol.ExitStatus
-{
+/// Waits for the process's exit, for at most `limit` after the test's own signal; then SIGKILL
+/// follows on the same connection, so that no test waits for good, and the test fails with the
+/// reason. The limit counts from the call, after the test has signaled the process: a delay
+/// before the signal does not count against it.
+func exitStatus(
+    of process: GuestProcess, killingAfter limit: Duration = .seconds(60),
+    sourceLocation: SourceLocation = #_sourceLocation
+) async throws -> MawProtocol.ExitStatus {
+    let fired = OnceFlag()
     let watchdog = Task {
         try await Task.sleep(for: limit)
+        _ = fired.set()
         process.send(.kill)
     }
     defer { watchdog.cancel() }
-    return try await process.waitForExit()
+    let status = try await process.waitForExit()
+    watchdog.cancel()
+    if !fired.set() {
+        Issue.record(
+            "the process did not end within \(limit) of the test's signal; SIGKILL ended it",
+            sourceLocation: sourceLocation)
+    }
+    return status
 }
 
 /// Sends SIGKILL to the processes that `pattern` matches, for a test that started them in the
