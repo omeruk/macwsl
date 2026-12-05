@@ -108,8 +108,16 @@ public struct MawPaths: Sendable, Equatable {
     public static func consoleLogFile(forMachineNamed machine: String, in logDirectory: URL)
         -> URL
     {
-        logDirectory.appending(path: "\(machine).log", directoryHint: .notDirectory)
+        logDirectory.appending(path: consoleLogFileName(forMachineNamed: machine), directoryHint: .notDirectory)
     }
+
+    /// `<machine>.log`, the name of a machine's console log in the log directory.
+    public static func consoleLogFileName(forMachineNamed machine: String) -> String {
+        "\(machine).log"
+    }
+
+    /// `Library/Logs/maw`, the log directory's path relative to the home directory.
+    public static let logsDirectoryPath = "Library/Logs/maw"
 
     /// `<log directory>/install/<name>.log`, the console of the machine that provisions the
     /// distribution `name`.
@@ -143,7 +151,7 @@ public struct MawPaths: Sendable, Equatable {
 
     /// `~/Library/Logs/maw`, holding daemon and per-VM console logs.
     public var logsDirectory: URL {
-        homeDirectory.appending(path: "Library/Logs/maw", directoryHint: .isDirectory)
+        homeDirectory.appending(path: Self.logsDirectoryPath, directoryHint: .isDirectory)
     }
 
     /// `~/Library/Logs/maw/mawd.log`, where launchd sends the daemon's output.
