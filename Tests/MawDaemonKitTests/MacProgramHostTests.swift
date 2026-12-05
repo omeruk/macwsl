@@ -113,6 +113,54 @@ enum MacProgramHostTests {
                 log: DaemonLog())
         }
 
+        /// A program that no delay within a run can end by itself: `/bin/sleep` for an hour, twice
+        /// the 30-minute limit of CI's job (.github/workflows/ci.yml). With `sleep 30`, a test
+        /// that CI delayed by more than 30 seconds saw the program end by itself. The fraction is
+        /// the test's own, so that `pattern` finds this program and no other.
+        struct LastingProgram {
+            let arguments: [String]
+            let pattern: String
+
+            init() {
+                let token = UInt32.random(in: 100_000...999_999)
+                arguments = ["/bin/sleep", "3600.\(token)"]
+                pattern = "^/bin/sleep 3600\\.\(token)$"
+            }
+
+            /// Whether the program runs, by `pgrep`; nil if `pgrep` did not answer in time.
+            func isRunning() -> Bool? {
+                switch MacProgramHostTests.Load.run("/usr/bin/pgrep", ["-f", pattern]) {
+                case 0: true
+                case 1: false
+                default: nil
+                }
+            }
+
+            /// Ends the program with SIGKILL, on every path of the test that started it. The host
+            /// started it and reaps it; this only signals it.
+            func end() {
+                _ = MacProgramHostTests.Load.run("/usr/bin/pkill", ["-KILL", "-f", pattern])
+            }
+        }
+
+        /// Runs a tool to its exit, for at most five seconds, and returns its status, or nil if it
+        /// did not end in time.
+        static func run(_ tool: String, _ arguments: [String]) -> Int32? {
+            let process = Process()
+            process.executableURL = URL(filePath: tool)
+            process.arguments = arguments
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
+            guard !process.isRunning else {
+                process.terminate()
+                return nil
+            }
+            return process.terminationStatus
+        }
+
         static func start(_ arguments: [String], id: UInt32 = 1) -> MacStart {
             MacStart(
                 id: id, caller: .defaultUser, user: 1000, program: .named(arguments[0]),
@@ -194,7 +242,9 @@ enum MacProgramHostTests {
             let host = Self.host(agent)
             await host.start()
             defer { Task { await host.stop() } }
-            try agent.send(.macStart(Self.start(["/bin/sleep", "30"])))
+            let program = LastingProgram()
+            defer { program.end() }
+            try agent.send(.macStart(Self.start(program.arguments)))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
@@ -233,7 +283,9 @@ enum MacProgramHostTests {
             let host = Self.host(agent, enabled: enabled)
             await host.start()
             defer { Task { await host.stop() } }
-            try agent.send(.macStart(Self.start(["/bin/sleep", "30"])))
+            let program = LastingProgram()
+            defer { program.end() }
+            try agent.send(.macStart(Self.start(program.arguments)))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
@@ -298,8 +350,9 @@ enum MacProgramHostTests {
             let host = Self.host(agent, programGuard: programGuard)
             await host.start()
             defer { Task { await host.stop() } }
-            let token = "31.\(UInt32.random(in: 1000...9999))"
-            try agent.send(.macStart(Self.start(["/bin/sleep", token])))
+            let program = LastingProgram()
+            defer { program.end() }
+            try agent.send(.macStart(Self.start(program.arguments)))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
@@ -312,13 +365,7 @@ enum MacProgramHostTests {
             #expect(reason.contains("guard"))
             #expect(await host.programCount == 0)
             try await Task.sleep(for: .milliseconds(500))
-            let pgrep = Process()
-            pgrep.executableURL = URL(filePath: "/usr/bin/pgrep")
-            pgrep.arguments = ["-f", "sleep \(token)"]
-            pgrep.standardOutput = FileHandle.nullDevice
-            try pgrep.run()
-            pgrep.waitUntilExit()
-            #expect(pgrep.terminationStatus == 1, "the program still runs")
+            #expect(program.isRunning() == false, "the program still runs")
         }
 
         /// A channel that the agent refuses at once is reopened ever more slowly, not every
@@ -355,7 +402,9 @@ enum MacProgramHostTests {
             let host = Self.host(agent)
             await host.start()
             defer { Task { await host.stop() } }
-            try agent.send(.macStart(Self.start(["/bin/sleep", "30"])))
+            let program = LastingProgram()
+            defer { program.end() }
+            try agent.send(.macStart(Self.start(program.arguments)))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
@@ -376,8 +425,9 @@ enum MacProgramHostTests {
             let host = Self.host(agent)
             await host.start()
             defer { Task { await host.stop() } }
-            let token = "30.\(UInt32.random(in: 100_000...999_999))"
-            try agent.send(.macStart(Self.start(["/bin/sleep", token])))
+            let program = LastingProgram()
+            defer { program.end() }
+            try agent.send(.macStart(Self.start(program.arguments)))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
