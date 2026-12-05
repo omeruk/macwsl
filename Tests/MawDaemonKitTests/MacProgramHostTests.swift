@@ -365,7 +365,9 @@ enum MacProgramHostTests {
             #expect(reason.contains("guard"))
             #expect(await host.programCount == 0)
             try await Task.sleep(for: .milliseconds(500))
-            #expect(program.isRunning() == false, "the program still runs")
+            let running = program.isRunning()
+            #expect(running != nil, "pgrep did not answer")
+            #expect(running != true, "the program still runs")
         }
 
         /// A channel that the agent refuses at once is reopened ever more slowly, not every

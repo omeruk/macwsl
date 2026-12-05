@@ -22,8 +22,7 @@ import Testing
             ExecRequest(argv: lastingSleep), output: Output().handler)
         defer { process.send(.kill) }
         #expect(await process.foregroundProgram(within: .seconds(10)) == .none)
-        process.send(.kill)
-        _ = try await exitStatus(of: process)
+        _ = await exitStatus(of: process, afterSending: .kill)
     }
 
     /// A command's own program leads the foreground group; it is the session's program.
@@ -33,8 +32,7 @@ import Testing
             ExecRequest(argv: lastingSleep, terminal: Self.terminal), output: Output().handler)
         defer { process.send(.kill) }
         #expect(await process.foregroundProgram(within: .seconds(10)) == .none)
-        process.send(.kill)
-        _ = try await exitStatus(of: process)
+        _ = await exitStatus(of: process, afterSending: .kill)
     }
 
     /// A shell with job control runs `cat` in a foreground group of its own. Without its

@@ -205,24 +205,33 @@ func exitStatus(of process: GuestProcess, within timeout: Duration) async
 /// for longer could see its process end by itself, before the test's signal or check.
 let lastingSleep = ["sleep", "3600"]
 
-/// Waits for the process's exit, for at most `limit` after the test's own signal; then SIGKILL
-/// follows on the same connection, so that no test waits for good, and the test fails with the
-/// reason. The limit counts from the call, after the test has signaled the process: a delay
-/// before the signal does not count against it.
+/// Sends `signal` and waits for the process's exit. A status of the test's own signal is taken
+/// however late it arrives. Past `limit`, SIGKILL follows on the same connection, behind the
+/// test's signal, and if it is SIGKILL that ended the process, the test fails with that reason.
+/// Past twice the limit, as when the agent itself hangs, the wait gives up and returns nil, so
+/// that no test waits for good.
 func exitStatus(
-    of process: GuestProcess, killingAfter limit: Duration = .seconds(60),
+    of process: GuestProcess, afterSending signal: Signal,
+    killingAfter limit: Duration = .seconds(60),
     sourceLocation: SourceLocation = #_sourceLocation
-) async throws -> MawProtocol.ExitStatus {
-    let fired = OnceFlag()
+) async -> MawProtocol.ExitStatus? {
+    process.send(signal)
+    let fired = Counter()
     let watchdog = Task {
         try await Task.sleep(for: limit)
-        _ = fired.set()
+        fired.increment()
         process.send(.kill)
     }
     defer { watchdog.cancel() }
-    let status = try await process.waitForExit()
+    let status = await exitStatus(of: process, within: limit * 2)
     watchdog.cancel()
-    if !fired.set() {
+    if status == nil {
+        Issue.record(
+            "the process did not end within \(limit * 2) of the test's signal",
+            sourceLocation: sourceLocation)
+    } else if fired.value > 0, signal != .kill,
+        status == .signaled(signal: Signal.kill.linuxNumber)
+    {
         Issue.record(
             "the process did not end within \(limit) of the test's signal; SIGKILL ended it",
             sourceLocation: sourceLocation)

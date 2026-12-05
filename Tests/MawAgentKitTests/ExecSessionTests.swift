@@ -67,10 +67,9 @@ import Testing
             ExecRequest(argv: lastingSleep), output: Output().handler)
         defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(100))
-        process.send(.int)
-        let status = try await exitStatus(of: process)
+        let status = await exitStatus(of: process, afterSending: .int)
         #expect(status == .signaled(signal: Signal.int.linuxNumber))
-        #expect(status.shellStatus == 130)
+        #expect(status?.shellStatus == 130)
     }
 
     // MARK: Control messages ahead of unread input
@@ -195,8 +194,9 @@ import Testing
             output: output.handler)
         defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(100))
-        process.send(.term)
-        #expect(try await exitStatus(of: process) == .signaled(signal: Signal.term.linuxNumber))
+        #expect(
+            await exitStatus(of: process, afterSending: .term)
+                == .signaled(signal: Signal.term.linuxNumber))
     }
 
     // MARK: Control requests
@@ -225,8 +225,7 @@ import Testing
             guard case .guestAgentFailed(let reason) = error as? MawError else { return false }
             return reason.contains("connections")
         }
-        process.send(.kill)
-        _ = try await exitStatus(of: process)
+        _ = await exitStatus(of: process, afterSending: .kill)
     }
 
     @Test func passesTheSelfTest() async {

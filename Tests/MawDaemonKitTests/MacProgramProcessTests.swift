@@ -17,9 +17,14 @@ func awaitExit(
     sourceLocation: SourceLocation = #_sourceLocation
 ) async -> MacProgramExit {
     let ended = OSAllocatedUnfairLock<MacProgramExit?>(initialState: nil)
-    _ = startDetachedThread {
+    let started = startDetachedThread {
         let exit = process.waitForExit()
         ended.withLock { $0 = exit }
+    }
+    guard started else {
+        Issue.record("no thread could wait for the program", sourceLocation: sourceLocation)
+        process.send(.kill)
+        return .exited(code: 255)
     }
     func waitForEnded(until deadline: ContinuousClock.Instant) async -> MacProgramExit? {
         while ContinuousClock.now < deadline {
@@ -31,9 +36,11 @@ func awaitExit(
     if let exit = await waitForEnded(until: .now + limit) { return exit }
     // The program may have exited while the waiting thread was not yet scheduled: a check that
     // neither blocks nor reaps tells, and the thread's answer is then a matter of time.
+    // macOS reports a stop here as well, which is not an exit.
     var info = siginfo_t()
     if waitid(P_PID, id_t(process.child), &info, WEXITED | WNOHANG | WNOWAIT) == 0,
-        info.si_pid != 0, let exit = await waitForEnded(until: .now + .seconds(60))
+        info.si_pid != 0, [CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(info.si_code),
+        let exit = await waitForEnded(until: .now + .seconds(60))
     {
         return exit
     }
@@ -348,10 +355,10 @@ func awaitExit(
         #expect(await awaitExit(of: process) == .exited(code: 0))
         #expect(process.groupMembers() == [member])
         await process.finish(grace: .seconds(2))
-        var status: Int32 = 0
-        #expect(waitpid(member, &status, 0) == member)
-        memberReaped = true
-        #expect(status & 0x7f == SIGHUP, "wait status \(status)")
+        let status = await reap(member, within: .seconds(10))
+        memberReaped = status != nil
+        #expect(status != nil, "the member still ran after finish")
+        if let status { #expect(status & 0x7f == SIGHUP, "wait status \(status)") }
         #expect(kill(process.pid, 0) != 0)
     }
 
@@ -453,6 +460,21 @@ func awaitExit(
         // SIGUSR1 is 30 on macOS and 10 on Linux.
         #expect(MacProgramExit.signaled(.usr1, macNumber: SIGUSR1).linuxStatus == 138)
         #expect(MacProgramExit.signaled(nil, macNumber: 29).linuxStatus == 157)
+    }
+
+    /// Reaps `pid`, a child that the test started itself, and returns its wait status; nil if it
+    /// has not ended within `limit`. It reads the status once more past the deadline, so that a
+    /// test that resumes late still sees an end that came meanwhile.
+    func reap(_ pid: pid_t, within limit: Duration) async -> Int32? {
+        let deadline = ContinuousClock.now + limit
+        while true {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid { return status }
+            if result < 0, errno != EINTR { return nil }
+            if ContinuousClock.now >= deadline { return nil }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     /// Starts a program in `group` with `posix_spawn`, as a shell puts a background job in its
