@@ -234,7 +234,7 @@ enum MountPoint {
     }
 
     /// Opens the directory `name` in `parent`, after creating it if it does not exist.
-    private static func component(
+    static func component(
         _ name: String, path: String, in parent: Int32
     ) -> Result<OwnedDescriptor, Refusal> {
         var status = stat()

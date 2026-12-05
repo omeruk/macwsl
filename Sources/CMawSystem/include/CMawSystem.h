@@ -256,6 +256,10 @@ int maw_openat(int directory, const char *path, int flags, int *fd);
 /// symbolic link in its path is followed. Linux only; ENOSYS elsewhere.
 int maw_mount_virtiofs(const char *tag, int directory, const char *options);
 
+/// As maw_mount_virtiofs, read-only as well (MS_RDONLY), for Rosetta's share
+/// (docs/decisions/0028-rosetta.md).
+int maw_mount_virtiofs_read_only(const char *tag, int directory, const char *options);
+
 /// Creates the dummy link `name` (at most 15 bytes) unless it exists, sets it up, and adds the
 /// IPv4 address `address` (4 bytes, network order) with prefix length 32 and global scope to
 /// it, through rtnetlink. A link or an address that is there already counts as added. Returns
