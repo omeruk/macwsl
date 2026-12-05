@@ -640,6 +640,20 @@ from `main`.
     `.enabled(if:)` trait.
   - **Phase:** None; a stand-in that does not need `jq` would also leave the script's filter
     untested.
+- **`MacClientBuiltInTests.seesAnOutputWhoseReaderHasGone` fails when another test forks.**
+  - **Seen:** The test closes a pipe's read end and expects `MacClient.outputIsBroken` to see
+    the reader gone at once. A `fork` on another thread of the test process copies the read end
+    first, and the child holds the copy until it closes it or calls `exec`, so the check can
+    find a reader. It failed once in a local run of `scripts/test-groups.sh all` on the
+    `fix/signal-tests-delay` branch, and passed in 15 further runs of `MawAgentKitTests`. A
+    scratch test on `main` repeated the check for 10 seconds: with agent sessions starting
+    `/usr/bin/true` on other threads it failed 893 and 886 times in about 3 million checks per
+    run, and without them none in 3.3 million. The mac client forks no programs while it
+    checks, so the behavior it tests is not affected.
+  - **Evidence:** `Tests/MawAgentKitTests/MacClientBuiltInTests.swift:236`; the behavior predates
+    that branch.
+  - **Phase:** None; the test can wait, with a time limit, until every copy of the read end has
+    closed.
 
 - **macOS answers `SEEK_DATA` and `SEEK_HOLE` wrongly on APFS-compressed files.**
   - **Seen:** Below the end of a compressed file, macOS answers both with `ENXIO`, on the Mac
