@@ -50,11 +50,11 @@ public struct BinfmtEntry: Equatable, Sendable {
     /// x86_64 ELF executables and shared objects, as Apple's registration of Rosetta matches
     /// them ("Running Intel binaries in Linux VMs"): a 64-bit little-endian ELF header with
     /// `e_type` 2 or 3 and `e_machine` `EM_X86_64` (62).
-    public static let x86_64Magic: [UInt8] = [
+    public static let x86ELFMagic: [UInt8] = [
         0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x02, 0x00, 0x3e, 0x00,
     ]
-    public static let x86_64Mask: [UInt8] = [
+    public static let x86ELFMask: [UInt8] = [
         0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xfe, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0xff, 0xfe, 0xff, 0xff, 0xff,
     ]
@@ -62,13 +62,13 @@ public struct BinfmtEntry: Equatable, Sendable {
     /// Rosetta, for x86_64 ELF files, with `P` and `F` and not Apple's `C`
     /// (docs/decisions/0028-rosetta.md, decision 4).
     public static let rosetta = BinfmtEntry(
-        name: "maw-rosetta", magic: x86_64Magic, mask: x86_64Mask,
+        name: "maw-rosetta", magic: x86ELFMagic, mask: x86ELFMask,
         interpreter: Rosetta.interpreter, flags: "PF")
 
     /// The entry that stands in for Rosetta's when it is missing: the same name, magic, and
     /// mask, with the agent's binary as `rosetta-missing` (decision 5).
     public static let rosettaMissing = BinfmtEntry(
-        name: "maw-rosetta", magic: x86_64Magic, mask: x86_64Mask,
+        name: "maw-rosetta", magic: x86ELFMagic, mask: x86ELFMask,
         interpreter: Rosetta.missingInterpreter, flags: "PF")
 
     /// What `maw-rosetta.conf` holds, from the kernel command line and whether Rosetta's

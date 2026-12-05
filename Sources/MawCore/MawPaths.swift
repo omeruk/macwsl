@@ -108,7 +108,8 @@ public struct MawPaths: Sendable, Equatable {
     public static func consoleLogFile(forMachineNamed machine: String, in logDirectory: URL)
         -> URL
     {
-        logDirectory.appending(path: consoleLogFileName(forMachineNamed: machine), directoryHint: .notDirectory)
+        logDirectory.appending(
+            path: consoleLogFileName(forMachineNamed: machine), directoryHint: .notDirectory)
     }
 
     /// `<machine>.log`, the name of a machine's console log in the log directory.

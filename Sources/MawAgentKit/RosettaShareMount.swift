@@ -49,14 +49,17 @@ public enum RosettaShareMount {
         let error = maw_openat(AT_FDCWD, root, O_RDONLY | O_DIRECTORY | O_CLOEXEC, &rootDescriptor)
         guard error == 0 else {
             let reason = "\(MacShareMount.printable(root)) cannot be opened"
-            return (false, ["\(prefix) is not mounted: \(reason) (\(MacShareMount.describe(error)))"])
+            return (
+                false, ["\(prefix) is not mounted: \(reason) (\(MacShareMount.describe(error)))"]
+            )
         }
         let rootDirectory = OwnedDescriptor(rootDescriptor)
         defer { rootDirectory.close() }
         var parent = rootDirectory.rawValue
         var opened: [OwnedDescriptor] = []
-        defer { opened.forEach { $0.close() } }
-        for (name, path) in [("run", "/run"), ("maw", "/run/maw"), ("rosetta", Rosetta.mountPoint)] {
+        defer { for directory in opened { directory.close() } }
+        for (name, path) in [("run", "/run"), ("maw", "/run/maw"), ("rosetta", Rosetta.mountPoint)]
+        {
             switch MountPoint.component(name, path: path, in: parent) {
             case .success(let directory):
                 opened.append(directory)

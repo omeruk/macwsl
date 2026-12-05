@@ -160,33 +160,73 @@
             canRunVirtualMachines: Bool, samplesWithInfo: Bool = false,
             macHome: URL?, forwardedPorts: ForwardedPortRegistry? = nil,
             forwardingChanged: @escaping @Sendable () -> Void = {},
-            dnsResolver: (any SystemDNSResolving)? = nil, interop: InteropFactory? = nil
+            dnsResolver: (any SystemDNSResolving)? = nil, interop: InteropFactory? = nil,
+            rosetta: (any RosettaPlatform)? = nil,
+            rosettaFailures: RosettaFailures = RosettaFailures()
         ) -> MachineFactory {
             { (machine: MachineID) throws(MawError) -> any MachineHandle in
                 guard canRunVirtualMachines else {
                     throw .virtualizationEntitlementMissing
                 }
                 let guest = try GuestFiles(directory: kernelDirectory)
-                var configuration = VMConfiguration(
+                let configuration = VMConfiguration(
                     kernelURL: guest.kernelURL,
                     initramfsURL: guest.initramfsURL,
                     consoleLogURL: MawPaths.consoleLogFile(
                         forMachineNamed: machine.name, in: logDirectory))
-                if case .distribution(let name) = machine {
-                    guard let metadata = try store.metadata(for: name), metadata.name == name else {
-                        throw .distributionNotInstalled(name)
-                    }
-                    configuration = distributionConfiguration(
-                        configuration, disk: store.paths.diskImage(for: name), metadata: metadata,
-                        macHome: macHome)
+                let make: @Sendable (VMConfiguration) throws(MawError) -> any MachineHandle = {
+                    configuration throws(MawError) in
+                    try VirtualMachineHandle(
+                        machine: machine, configuration: configuration, log: log,
+                        samplesWithInfo: samplesWithInfo, forwardedPorts: forwardedPorts,
+                        forwardingChanged: forwardingChanged,
+                        dnsResolver: machine == .initramfs ? nil : dnsResolver,
+                        interop: Self.interop(for: machine, factory: interop, store: store))
                 }
-                return try VirtualMachineHandle(
-                    machine: machine, configuration: configuration, log: log,
-                    samplesWithInfo: samplesWithInfo, forwardedPorts: forwardedPorts,
-                    forwardingChanged: forwardingChanged,
-                    dnsResolver: machine == .initramfs ? nil : dnsResolver,
-                    interop: Self.interop(for: machine, factory: interop, store: store))
+                guard case .distribution(let name) = machine else {
+                    return try make(configuration)
+                }
+                guard let metadata = try store.metadata(for: name), metadata.name == name else {
+                    throw .distributionNotInstalled(name)
+                }
+                let disk = store.paths.diskImage(for: name)
+                // Rosetta (docs/decisions/0028-rosetta.md): asked at each start; without a
+                // platform (mawd serve --without-rosetta), no Rosetta argument at all.
+                switch rosettaArguments(rosetta) {
+                case nil:
+                    return try make(
+                        distributionConfiguration(
+                            configuration, disk: disk, metadata: metadata, macHome: macHome))
+                case .missing(let reason):
+                    rosettaFailures.clear(name)
+                    return try make(
+                        distributionConfiguration(
+                            configuration, disk: disk, metadata: metadata, macHome: macHome,
+                            rosetta: .missing(reason)))
+                case .shareAttached:
+                    let withShare = distributionConfiguration(
+                        configuration, disk: disk, metadata: metadata, macHome: macHome,
+                        rosetta: .shareAttached)
+                    let withoutShare = distributionConfiguration(
+                        configuration, disk: disk, metadata: metadata, macHome: macHome,
+                        rosetta: .missing(.shareFailed))
+                    return try RosettaFallbackHandle(
+                        machine: machine, name: name,
+                        withShare: { () throws(MawError) in try make(withShare) },
+                        withoutShare: { () throws(MawError) in try make(withoutShare) },
+                        failures: rosettaFailures, log: log)
+                }
             }
+        }
+
+        /// What a distribution's machine is told about Rosetta, from the platform's answer now;
+        /// `nil` without a platform.
+        static func rosettaArguments(_ platform: (any RosettaPlatform)?) -> Rosetta.Arguments? {
+            guard let platform else { return nil }
+            let reason = Rosetta.MissingReason.notAvailable(
+                platform.availability(), translationIsPartOfMacOS: platform.translationIsPartOfMacOS
+            )
+            return reason.map { .missing($0) } ?? .shareAttached
         }
 
         /// A distribution's machine: its disk as the root file system, NAT networking with its
@@ -195,7 +235,7 @@
         /// its path on the kernel command line (`maw.home`) for `mawpath`.
         static func distributionConfiguration(
             _ base: VMConfiguration, disk: URL, metadata: DistroMetadata, macHome: URL?,
-            now: Date = Date()
+            rosetta: Rosetta.Arguments? = nil, now: Date = Date()
         ) -> VMConfiguration {
             var configuration = base
             let resources = VMConfiguration.distributionResources()
@@ -212,6 +252,13 @@
                 if let home = MacShare.homeCommandLineArgument(displayPath(macHome)) {
                     arguments += " \(home)"
                 }
+            }
+            if let rosetta {
+                // docs/decisions/0028-rosetta.md, decision 3.
+                if rosetta == .shareAttached {
+                    configuration.rosettaShareTag = Rosetta.tag
+                }
+                arguments += " " + rosetta.commandLine(distribution: metadata.name)
             }
             configuration.commandLine = VMConfiguration.commandLine(appending: arguments)
             return configuration

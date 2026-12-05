@@ -9,6 +9,7 @@ enum Reports {
     ///
     /// ```
     /// mawd 0.1.0, process 4242, running for 2m 05s
+    /// Rosetta: installed.
     ///
     ///   NAME        STATE      UPTIME    CPUS  MEMORY  SESSIONS
     ///   initramfs   Running    2m 01s    4     2G      2
@@ -22,6 +23,10 @@ enum Reports {
             lines.append(
                 "warning: mawd is not signed with the virtualization entitlement, so it cannot "
                     + "start virtual machines. Run scripts/sign-dev.sh, then mawd install.")
+        }
+        // docs/decisions/0028-rosetta.md, decision 7.
+        if let rosetta = status.rosetta {
+            lines.append(rosetta.line)
         }
         lines.append("")
         if status.machines.isEmpty {

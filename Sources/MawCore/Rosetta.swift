@@ -79,7 +79,8 @@ public enum Rosetta {
         public var distribution: String?
 
         public init(_ commandLine: String) {
-            for word in commandLine.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
+            for word in commandLine.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
+            {
                 if let value = Self.value(of: Rosetta.kernelArgument, in: word) {
                     shareTag = value
                 } else if let value = Self.value(of: Rosetta.missingKernelArgument, in: word) {
