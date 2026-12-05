@@ -8,8 +8,40 @@ import os
 
 @testable import MawDaemonKit
 
+/// Waits for the program's exit on a thread of its own, never on a thread of the cooperative
+/// pool, for at most `limit`. An exit that arrived while the test was delayed is read before the
+/// deadline is, so a test that resumes late still sees the exit that its signal caused. Past the
+/// deadline, SIGKILL ends the program through `send`, and the test fails.
+func awaitExit(
+    of process: MacProgramProcess, within limit: Duration = .seconds(10),
+    sourceLocation: SourceLocation = #_sourceLocation
+) async -> MacProgramExit {
+    let ended = OSAllocatedUnfairLock<MacProgramExit?>(initialState: nil)
+    _ = startDetachedThread {
+        let exit = process.waitForExit()
+        ended.withLock { $0 = exit }
+    }
+    func waitForEnded(until deadline: ContinuousClock.Instant) async -> MacProgramExit? {
+        while ContinuousClock.now < deadline {
+            if let exit = ended.withLock({ $0 }) { return exit }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return ended.withLock { $0 }
+    }
+    if let exit = await waitForEnded(until: .now + limit) { return exit }
+    Issue.record("the program did not end within \(limit)", sourceLocation: sourceLocation)
+    process.send(.kill)
+    return await waitForEnded(until: .now + .seconds(10)) ?? .exited(code: 255)
+}
+
 /// The Mac programs these tests start are only those that phase 09's Part 1 named
 /// (docs/decisions/0025-mac-commands.md, "The security model", item 10).
+///
+/// A program that a test signals is `/bin/cat`, reading an input that the test holds: it ends
+/// only by the test's signal or at the end of that input, never by itself, however long the test
+/// is delayed. `/bin/sleep 30` ended first when CI delayed a test by more than 30 seconds
+/// (CI 47417454542). Each test ends its program in a `defer` as well, through `send`, which does
+/// nothing once `finish` has reaped the program.
 @Suite struct MacProgramProcessTests {
     struct Pipes {
         var input: (read: Int32, write: Int32)
@@ -180,12 +212,13 @@ import os
             Darwin.signal(signal.localNumber, previous)
         }
         let pipes = Pipes()
-        let process = try MacProgramProcess.start(launch("/bin/sleep", ["30"], pipes: pipes))
+        let process = try MacProgramProcess.start(launch("/bin/cat", [], pipes: pipes))
         pipes.closeChildEnds()
         defer { pipes.closeAll() }
+        defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(100))
         process.send(signal)
-        #expect(process.waitForExit() == .signaled(signal, macNumber: signal.localNumber))
+        #expect(await awaitExit(of: process) == .signaled(signal, macNumber: signal.localNumber))
         await process.finish(grace: .milliseconds(100))
     }
 
@@ -194,13 +227,14 @@ import os
         let process = try MacProgramProcess.start(launch("/bin/sleep", ["30"], pipes: pipes))
         pipes.closeChildEnds()
         defer { pipes.closeAll() }
+        defer { process.send(.kill) }
         // A stopped process keeps SIGHUP pending, so only the SIGKILL ends it.
         #expect(kill(process.pid, SIGSTOP) == 0)
         let start = ContinuousClock.now
         await process.finish(grace: .milliseconds(500))
         #expect(ContinuousClock.now - start >= .milliseconds(450))
         // SIGKILL resumes it; macOS then reports the SIGHUP that was pending, or SIGKILL.
-        let exit = process.waitForExit()
+        let exit = await awaitExit(of: process)
         #expect(
             exit == .signaled(.kill, macNumber: SIGKILL)
                 || exit == .signaled(.hup, macNumber: SIGHUP))
@@ -232,9 +266,10 @@ import os
     /// program's end with "signal TSTP", and the daemon then ended the program.
     @Test func reportsAStopWithoutTakingItForTheEnd() async throws {
         let pipes = Pipes()
-        let process = try MacProgramProcess.start(launch("/bin/sleep", ["30"], pipes: pipes))
+        let process = try MacProgramProcess.start(launch("/bin/cat", [], pipes: pipes))
         pipes.closeChildEnds()
         defer { pipes.closeAll() }
+        defer { process.send(.kill) }
         let stops = Stops(process)
         process.send(.tstp)
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
@@ -257,13 +292,14 @@ import os
         try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
         let process = try MacProgramProcess.start(
             MacProgramLaunch(
-                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                program: "/bin/cat", arguments: ["/bin/cat"],
                 environment: MacEnvironment.build(
                     daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
                 workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
                 standardError: secondary, terminal: true))
         close(secondary)
         process.setTerminalPrimary(primary)
+        defer { process.send(.kill) }
         #expect(process.child != process.pid)
         #expect(tcgetpgrp(primary) == process.pid)
         let stops = Stops(process)
@@ -286,13 +322,23 @@ import os
         let process = try MacProgramProcess.start(launch("/bin/sleep", ["0.3"], pipes: pipes))
         pipes.closeChildEnds()
         defer { pipes.closeAll() }
-        // A background child in the program's process group, as a shell's would be.
+        defer { process.send(.kill) }
+        // A background child in the program's process group, as a shell's would be. The test
+        // started it, so the test reaps it; until then, a failure ends it as well.
         let member = try spawnIntoGroup(process.pid, ["/bin/sleep", "30"])
-        #expect(process.waitForExit() == .exited(code: 0))
+        var memberReaped = false
+        defer {
+            if !memberReaped {
+                kill(member, SIGKILL)
+                waitpid(member, nil, 0)
+            }
+        }
+        #expect(await awaitExit(of: process) == .exited(code: 0))
         #expect(process.groupMembers() == [member])
         await process.finish(grace: .seconds(2))
         var status: Int32 = 0
         #expect(waitpid(member, &status, 0) == member)
+        memberReaped = true
         #expect(status & 0x7f == SIGHUP, "wait status \(status)")
         #expect(kill(process.pid, 0) != 0)
     }
@@ -304,19 +350,21 @@ import os
         defer { close(primary) }
         let process = try MacProgramProcess.start(
             MacProgramLaunch(
-                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                program: "/bin/cat", arguments: ["/bin/cat"],
                 environment: MacEnvironment.build(
                     daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
                 workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
                 standardError: secondary, terminal: true))
         close(secondary)
         process.setTerminalPrimary(primary)
+        defer { process.send(.kill) }
         try await Task.sleep(for: .milliseconds(200))
         // Ctrl-C is a byte that the terminal turns into SIGINT for its foreground group.
         var interrupt: UInt8 = 0x03
         #expect(write(primary, &interrupt, 1) == 1)
-        #expect(process.waitForExit() == .signaled(.int, macNumber: SIGINT))
-        #expect(process.waitForExit().linuxStatus == 130)
+        let exit = await awaitExit(of: process)
+        #expect(exit == .signaled(.int, macNumber: SIGINT))
+        #expect(exit.linuxStatus == 130)
         await process.finish(grace: .milliseconds(100))
     }
 
@@ -331,13 +379,14 @@ import os
         try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
         let process = try MacProgramProcess.start(
             MacProgramLaunch(
-                program: "/bin/sleep", arguments: ["/bin/sleep", "30"],
+                program: "/bin/cat", arguments: ["/bin/cat"],
                 environment: MacEnvironment.build(
                     daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
                 workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
                 standardError: secondary, terminal: true))
         close(secondary)
         process.setTerminalPrimary(primary)
+        defer { process.send(.kill) }
         let check = dup(primary)
         defer { close(check) }
         try await Task.sleep(for: .milliseconds(200))
@@ -352,7 +401,7 @@ import os
         var columns: UInt16 = 0
         #expect(maw_get_window_size(check, &rows, &columns) == 0 && rows == 33 && columns == 77)
         process.send(.term)
-        #expect(process.waitForExit() == .signaled(.term, macNumber: SIGTERM))
+        #expect(await awaitExit(of: process) == .signaled(.term, macNumber: SIGTERM))
         await process.finish(grace: .milliseconds(100))
     }
 
@@ -433,15 +482,17 @@ import os
 
     @Test func endsTheRecordedProgramsWhenItsInputEnds() async throws {
         let process = try sleeper()
+        defer { process.send(.kill) }
         let link = MacProgramGuardLink(launch: Self.inProcessGuard)
         #expect(link.add(process))
         link.close()
-        #expect(process.waitForExit() == .signaled(.hup, macNumber: SIGHUP))
+        #expect(await awaitExit(of: process) == .signaled(.hup, macNumber: SIGHUP))
         await process.finish(grace: .milliseconds(100))
     }
 
     @Test func neverSignalsAProcessWhoseStartTimeDiffers() async throws {
         let process = try sleeper()
+        defer { process.send(.kill) }
         var ends: [Int32] = [-1, -1]
         #expect(maw_pipe(&ends) == 0)
         let line = "add \(process.pid) 1 2\n"
@@ -455,6 +506,7 @@ import os
 
     @Test func forgetsAProgramThatWasRemoved() async throws {
         let process = try sleeper()
+        defer { process.send(.kill) }
         var ends: [Int32] = [-1, -1]
         #expect(maw_pipe(&ends) == 0)
         let lines =
