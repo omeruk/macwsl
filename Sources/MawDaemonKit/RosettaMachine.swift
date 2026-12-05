@@ -83,8 +83,12 @@
             state = OSAllocatedUnfairLock(initialState: initial)
         }
 
+        /// The error of a start that failed with the share and without it: the error itself when
+        /// both are the same, as when a distribution's disk fails its check, so that its
+        /// message and suggested fix stay as they are; both otherwise.
         static func bothFailed(_ first: MawError, _ second: MawError) -> MawError {
-            .vmStartFailed(
+            guard first.description != second.description else { return first }
+            return .vmStartFailed(
                 reason: "with Rosetta's share: \(first.description); without it: "
                     + second.description)
         }

@@ -122,6 +122,22 @@ import Testing
         #expect(failures.all.isEmpty)
     }
 
+    /// The same failure with the share and without it, as of a disk that fails its check, is
+    /// that error itself, with its message and suggested fix.
+    @Test func reportsTheSameErrorOnceAndRecordsNothing() async throws {
+        let failures = RosettaFailures()
+        let error = MawError.vmStartFailed(reason: "the disk")
+        let handle = try RosettaFallbackHandle(
+            machine: Self.machine, name: Self.name,
+            withShare: { FakeMachine(machine: Self.machine, startError: error) },
+            withoutShare: { FakeMachine(machine: Self.machine, startError: error) },
+            failures: failures, log: LogLines().log)
+        await #expect(throws: error) {
+            try await handle.start()
+        }
+        #expect(failures.all.isEmpty)
+    }
+
     @Test func startsWithoutTheShareWhenItCannotBeConfigured() async throws {
         let failures = RosettaFailures()
         let without = FakeMachine(machine: Self.machine)
