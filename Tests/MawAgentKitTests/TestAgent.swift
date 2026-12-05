@@ -1,4 +1,5 @@
 import CMawSystem
+import Foundation
 import MawAgentKit
 import MawCore
 import MawProtocol
@@ -197,6 +198,41 @@ func exitStatus(of process: GuestProcess, within timeout: Duration) async
             if settled.set() { continuation.resume(returning: nil) }
         }
     }
+}
+
+/// A duration that no delay within a run reaches: an hour, twice the 30-minute limit of CI's job
+/// (.github/workflows/ci.yml). With `sleep 30` and `sleep 100`, a test that the load on CI delayed
+/// for longer could see its process end by itself, before the test's signal or check.
+let lastingSleep = ["sleep", "3600"]
+
+/// Waits for the process's exit, for at most `limit` before SIGKILL follows, sent after whatever
+/// the test sent and on the same connection. The status is therefore that of the first signal to
+/// reach the process, however long the test was delayed: a test that expects another signal
+/// fails, and none waits for good.
+func exitStatus(of process: GuestProcess, killingAfter limit: Duration = .seconds(30))
+    async throws -> MawProtocol.ExitStatus
+{
+    let watchdog = Task {
+        try await Task.sleep(for: limit)
+        process.send(.kill)
+    }
+    defer { watchdog.cancel() }
+    return try await process.waitForExit()
+}
+
+/// Sends SIGKILL to the processes that `pattern` matches, for a test that started them in the
+/// background, where neither the test nor the agent holds them. It waits at most five seconds for
+/// `pkill`, and reaps nothing.
+func killProcesses(matching pattern: String) {
+    let process = Process()
+    process.executableURL = URL(filePath: "/usr/bin/pkill")
+    process.arguments = ["-KILL", "-f", pattern]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
+    if process.isRunning { process.terminate() }
 }
 
 /// True for the first caller of `set` only.
