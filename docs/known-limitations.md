@@ -424,8 +424,27 @@ from `main`.
     in each run. The console logs show the share unmounted at once in every shutdown, and 15
     runs each cannot show whether the share is a cause. The measurement prints how many
     shutdowns ended with the stop request.
+  - **The owner's official run of phase 10** (2026-12-06, commit `c53810b`): 3 of 5 shutdowns
+    with Rosetta's share and 2 of 5 with `mawd serve --without-rosetta` ended with the stop
+    request, at about 6.0 to 6.6 s, against about 0.4 to 0.5 s for the others. Decision record
+    0028, "The owner's official run".
   - **Phase:** 12b. Measure where these shutdowns spend the time, for example in each boot's
     journal.
+- **Some warm runs of a program soon after a boot take 0.4 to 1.2 s.**
+  - **Seen:** In `RosettaMeasurements.measuresTheFixture`, which runs each program 20 times per
+    boot as soon as `systemd-binfmt` is active, one warm run in some boots took 0.4 to 1.2 s,
+    against medians of about 2.5 ms for `x86_64-fixture` and 0.3 ms for `arm64-counterpart`.
+    It happened with the native program too, so it is not the translation's. The cause is not
+    established: the runs are timed with `date +%s%N`, the wall clock, which
+    `systemd-timesyncd` may step after the boot has set it from `maw.clock` in whole seconds,
+    and they run while systemd may still be starting services.
+  - **Evidence:** The owner's official run of phase 10 (2026-12-06, commit `c53810b`):
+    `x86_64-fixture` 684.310, 589.452, and 1,215.219 ms in 3 of 5 boots, and
+    `arm64-counterpart` 1,153.934 ms in 1 of 5. The development run at `72ea3e5` the same day:
+    `arm64-counterpart` 424.442 ms in 1 of 5 boots, and no such run of `x86_64-fixture`.
+    Decision record 0028, "The owner's official run".
+  - **Phase:** 12b. Time each run with a monotonic clock, and record the guest's clock steps
+    and the units that systemd starts during the runs, to tell a clock step from a stall.
 - **Two dial-back errors suggest `maw --shutdown`.**
   - **Seen:** `sessionDialBackFailed` and `sessionDialBackMissing` suggest restarting every
     virtual machine with `maw --shutdown`, where `maw --terminate <name>` would restart only
