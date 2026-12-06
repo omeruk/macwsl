@@ -9,8 +9,10 @@
 #
 #   caffeinate -dims scripts/measure-rosetta.sh
 #
-# The script prints the load averages (sysctl -n vm.loadavg) at the start; the integration
-# script's last lines carry the time at the end.
+# The script prints one line at the start, with the time, the commit, the guest files, and the
+# load averages (sysctl -n vm.loadavg), followed by a warning if the one-minute average is not
+# under 2; and one line at the end, also when the run fails or is interrupted, with the time,
+# the run's exit status, and the load averages then. Both lines start with "measure-rosetta.sh:".
 #
 # The measurements are the RosettaMeasurements suite in Tests/mawdTests. This script runs them
 # through scripts/integration-test.sh, so they use the same arrangement as the integration
@@ -65,4 +67,15 @@ if ! awk -v load="$one_minute" 'BEGIN { exit !(load < 2) }'; then
     echo "measure-rosetta.sh: the one-minute load average is $one_minute, not under 2; this run" \
         "does not meet the rule for the official measurements." >&2
 fi
-MAW_MEASURE=1 exec scripts/integration-test.sh --filter "$filter"
+# The end line, after scripts/integration-test.sh has finished, including its cleanup: on an
+# interrupt the shell runs the trap only once the script it waits for has exited.
+finish() {
+    echo "measure-rosetta.sh: ended $(date -u +%Y-%m-%dT%H:%M:%SZ), status $1," \
+        "load average $(sysctl -n vm.loadavg)"
+}
+trap 'finish 130; exit 130' INT
+trap 'finish 143; exit 143' TERM
+status=0
+MAW_MEASURE=1 scripts/integration-test.sh --filter "$filter" || status=$?
+finish "$status"
+exit "$status"
