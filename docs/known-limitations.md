@@ -415,6 +415,15 @@ from `main`.
     in the full integration run of part 5, and 2,564 ms, in the owner's third check, about 10 s
     after that machine's boot; and one shutdown of 2,683 ms in part 4c. Pull request #22,
     "Notes for reviewers".
+  - **Also seen in phase 10:** In `measuresShutdown`, which terminates a machine about 150 to
+    200 ms after its agent answers, while systemd is still starting services such as
+    `dbus.service`, some shutdowns took about 6.6 s: the guest did not power off within 5,000 ms
+    of the agent's acknowledgement, and the daemon ended it with the stop request, still
+    cleanly. In three development runs on 2026-12-06 this happened to 6 of 15 machines with
+    Rosetta's share and 3 of 15 with `mawd serve --without-rosetta`, more often with the share
+    in each run. The console logs show the share unmounted at once in every shutdown, and 15
+    runs each cannot show whether the share is a cause. The measurement prints how many
+    shutdowns ended with the stop request.
   - **Phase:** 12b. Measure where these shutdowns spend the time, for example in each boot's
     journal.
 - **Two dial-back errors suggest `maw --shutdown`.**

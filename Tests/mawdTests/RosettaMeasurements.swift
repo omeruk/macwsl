@@ -35,6 +35,9 @@ struct RosettaMeasurements {
     @Test func measuresColdStartToAPrompt() async throws {
         defer { try? maw.reinstallDaemon() }
         var times: [Bool: [Double]] = [true: [], false: []]
+        // Shutdowns that ended with Virtualization.framework's stop request instead of the
+        // agent's, as some soon after a boot do (docs/known-limitations.md, phase 12b).
+        var stopRequests: [Bool: Int] = [true: 0, false: 0]
         for _ in 1...Self.runs {
             for rosetta in [true, false] {
                 if rosetta {
@@ -148,6 +151,9 @@ struct RosettaMeasurements {
     @Test func measuresShutdown() async throws {
         defer { try? maw.reinstallDaemon() }
         var times: [Bool: [Double]] = [true: [], false: []]
+        // Shutdowns that ended with Virtualization.framework's stop request instead of the
+        // agent's, as some soon after a boot do (docs/known-limitations.md, phase 12b).
+        var stopRequests: [Bool: Int] = [true: 0, false: 0]
         for _ in 1...Self.runs {
             for rosetta in [true, false] {
                 if rosetta {
@@ -166,6 +172,9 @@ struct RosettaMeasurements {
                         line.split(separator: " ").drop { $0 != "after" }.dropFirst().first ?? "")
                 {
                     times[rosetta]?.append(milliseconds)
+                    if line.contains("via a stop request") {
+                        stopRequests[rosetta, default: 0] += 1
+                    }
                 } else {
                     Issue.record("no clean shutdown: \(line ?? "no line")")
                 }
@@ -173,6 +182,13 @@ struct RosettaMeasurements {
         }
         Self.report("clean shutdown, with Rosetta", times[true] ?? [])
         Self.report("clean shutdown, with mawd serve --without-rosetta", times[false] ?? [])
+        for (rosetta, label) in [
+            (true, "with Rosetta"), (false, "with mawd serve --without-rosetta"),
+        ] {
+            print(
+                "measurement: clean shutdown, \(label): \(stopRequests[rosetta] ?? 0) of"
+                    + " \(times[rosetta]?.count ?? 0) ended with the stop request, not the agent")
+        }
     }
 }
 
