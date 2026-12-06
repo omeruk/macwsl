@@ -279,11 +279,16 @@ struct Serve: AsyncParsableCommand {
             exporter: exporter, importer: importer, sampler: sampler, operations: operations,
             logDirectory: settings.logDirectoryURL,
             log: log,
-            rosettaStatus: {
-                RosettaStatus(
-                    availability: rosettaPlatform.availability(),
-                    translationIsPartOfMacOS: rosettaPlatform.translationIsPartOfMacOS,
-                    shareFailures: rosettaFailures.all)
+            rosettaStatus: { [withoutRosetta] in
+                // Without Rosetta (--without-rosetta) no machine is told about it, so the status
+                // says nothing about it either; a distribution removed since its start is left
+                // out.
+                withoutRosetta
+                    ? nil
+                    : RosettaStatus(
+                        availability: rosettaPlatform.availability(),
+                        translationIsPartOfMacOS: rosettaPlatform.translationIsPartOfMacOS,
+                        shareFailures: rosettaFailures.all.filter { store.isInstalled($0) })
             })
 
         let signals = SignalMonitor([SIGTERM, SIGINT, SIGHUP])
