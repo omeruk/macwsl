@@ -250,16 +250,16 @@ public final class MacProgramProcess: @unchecked Sendable {
     }
 
     /// The process groups that signals reach: the program's own, and in terminal mode the
-    /// terminal's foreground group when it differs.
+    /// terminal's foreground group when it differs. None once the program has been reaped.
     private func groups() -> [pid_t] {
-        let primary = lock.withLock { reaped ? -1 : terminalPrimary }
-        guard !lock.withLock({ reaped }) else { return [] }
-        var result = [pid]
-        if primary >= 0 {
-            let foreground = tcgetpgrp(primary)
-            if foreground > 0, foreground != pid { result.append(foreground) }
+        // One acquisition: `finish` closes the primary side under the lock when it reaps, so
+        // the descriptor is the process's own copy for as long as `tcgetpgrp` reads it.
+        let foreground = lock.withLock { () -> pid_t? in
+            guard !reaped else { return nil }
+            return terminalPrimary >= 0 ? tcgetpgrp(terminalPrimary) : 0
         }
-        return result
+        guard let foreground else { return [] }
+        return foreground > 0 && foreground != pid ? [pid, foreground] : [pid]
     }
 
     /// Ends the program and what remains of its process group: SIGHUP, then SIGKILL after
