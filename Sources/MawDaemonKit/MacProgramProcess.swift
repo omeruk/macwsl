@@ -263,11 +263,11 @@ public final class MacProgramProcess: @unchecked Sendable {
     }
 
     /// Ends the program and what remains of its process group: SIGHUP, then SIGKILL after
-    /// `grace` to each group that still has a member; then reaps the program. Returns once it
-    /// has been reaped. Safe to call more than once; later calls wait for the first.
+    /// `grace`, each to the groups that still have a member; then reaps the program. Returns
+    /// once it has been reaped. Safe to call more than once; later calls wait for the first.
     public func finish(grace: Duration = .seconds(2)) async {
         if lock.withLock({ reaped }) { return }
-        var targets = groups()
+        var targets = Self.groupsWithMembers(groups())
         if hasExited, groupMembers()?.isEmpty == true {
             targets = []
         }
@@ -302,10 +302,11 @@ public final class MacProgramProcess: @unchecked Sendable {
     }
 
     /// The groups among `groups` that still have a member that has not exited: those that
-    /// SIGKILL is sent to after the grace. An empty group's ID is free, as the program's is in
-    /// terminal mode once its group is empty, since the monitor has reaped the program; after
-    /// the ID's reuse, a signal to it could reach an unrelated group. A group whose members
-    /// cannot be listed is kept, so that SIGKILL still reaches what may remain of it.
+    /// `finish` sends SIGHUP and, after the grace, SIGKILL to. An empty group's ID is free, as
+    /// the program's is in terminal mode once its group is empty, since the monitor has reaped
+    /// the program; after the ID's reuse, a signal to it could reach an unrelated group. A group
+    /// whose members cannot be listed is kept, so that the signals still reach what may remain
+    /// of it.
     static func groupsWithMembers(_ groups: [pid_t]) -> [pid_t] {
         groups.filter { members(ofGroup: $0)?.isEmpty != true }
     }
