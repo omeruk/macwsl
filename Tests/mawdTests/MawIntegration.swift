@@ -492,7 +492,6 @@ struct MawIntegration: Sendable {
         return try #require(pid_t(match.1))
     }
 
-    /// The lines of the console log of `name`, or none if it has not booted in this run.
     /// The tags of each `maw-initramfs: virtiofs tags:` line, as a set, since a distribution's
     /// machine lists the share of the home directory and Rosetta's in the kernel's order
     /// (docs/decisions/0028-rosetta.md).
@@ -503,6 +502,7 @@ struct MawIntegration: Sendable {
         }
     }
 
+    /// The lines of the console log of `name`, or none if it has not booted in this run.
     func consoleLogLines(of name: String) -> [String] {
         let log = try? String(
             contentsOf: logDirectory.appending(path: "\(name).log"), encoding: .utf8)

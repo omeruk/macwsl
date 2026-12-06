@@ -206,14 +206,18 @@ struct RosettaIntegrationTests {
                   for pid in $(ss -ltnpH | grep -o "pid=[0-9]*" | cut -d= -f2); do
                     echo "listener $pid: $(grep "^Uid:" /proc/$pid/status)"
                   done
-                  for pid in $(pgrep -f variant-suid); do
+                  for pid in $(pgrep -x variant-suid); do
                     echo "process $pid: $(grep "^Uid:" /proc/$pid/status)"
                   done
-                  pkill -KILL -f variant-suid; wait
+                  pkill -KILL -x variant-suid; wait
                 '
                 """, root: true)
+            print("rosetta: debug server: \(debug.output.debugDescription)")
+            // The program by its name, not its command line, which the root-owned shell,
+            // timeout, and runuser around it also contain.
             let uids = debug.lines.filter { $0.hasPrefix("listener ") || $0.hasPrefix("process ") }
-            #expect(!uids.isEmpty, "\(debug.output)\(debug.standardError)")
+            #expect(
+                uids.contains { $0.hasPrefix("process ") }, "\(debug.output)\(debug.standardError)")
             for line in uids {
                 let fields = line.split(separator: "\t").map(String.init)
                 // "Uid:" real, effective, saved, file system.
