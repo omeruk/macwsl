@@ -8,7 +8,7 @@ import Testing
         root:x:0:0:root:/root:/bin/bash
         daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
         ayse:x:1000:1000:Ayse:/home/ayse:/bin/bash
-        omer:x:1001:1001::/home/omer:/bin/bash
+        deniz:x:1001:1001::/home/deniz:/bin/bash
         Bad:x:1002:1002::/home/Bad:/bin/bash
         +nisuser::::::
         broken:x:1003
@@ -24,8 +24,8 @@ import Testing
 
     @Test func takesTheUserThatTheOptionNames() throws {
         #expect(
-            try Self.choose(option: "omer", mawConf: "[user]\ndefault = ayse\n")
-                == DefaultUserChoice(user: "omer", source: .option))
+            try Self.choose(option: "deniz", mawConf: "[user]\ndefault = ayse\n")
+                == DefaultUserChoice(user: "deniz", source: .option))
     }
 
     @Test func refusesAnOptionThatFailsTheRules() {
@@ -49,13 +49,13 @@ import Testing
     @Test func takesTheDefaultOfMawConf() throws {
         #expect(
             try Self.choose(
-                mawConf: "[user]\ndefault = ayse\n", wslConf: "[user]\ndefault = omer\n")
+                mawConf: "[user]\ndefault = ayse\n", wslConf: "[user]\ndefault = deniz\n")
                 == DefaultUserChoice(user: "ayse", source: .mawConf))
     }
 
     @Test func fallsBackToWslConfWhenMawConfNamesNoUsableUser() throws {
-        let wsl = "[boot]\nsystemd=true\n[user]\ndefault=omer\n"
-        let expected = DefaultUserChoice(user: "omer", source: .wslConf)
+        let wsl = "[boot]\nsystemd=true\n[user]\ndefault=deniz\n"
+        let expected = DefaultUserChoice(user: "deniz", source: .wslConf)
         #expect(try Self.choose(mawConf: nil, wslConf: wsl) == expected)
         #expect(try Self.choose(mawConf: "[boot]\ncommand = true\n", wslConf: wsl) == expected)
         // A name that fails the rules, and one that is not in /etc/passwd.
@@ -91,7 +91,7 @@ import Testing
     @Test func readsTheUsersOfPasswd() {
         #expect(
             DefaultUserChoice.users(inPasswd: Self.passwd) == [
-                "root", "daemon", "ayse", "omer", "Bad",
+                "root", "daemon", "ayse", "deniz", "Bad",
             ])
         #expect(DefaultUserChoice.users(inPasswd: "") == [])
     }

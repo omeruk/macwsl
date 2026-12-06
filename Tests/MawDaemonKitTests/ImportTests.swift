@@ -54,7 +54,7 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
     static let passwd = """
         root:x:0:0:root:/root:/bin/bash
         ayse:x:1000:1000::/home/ayse:/bin/bash
-        omer:x:1001:1001::/home/omer:/bin/bash
+        deniz:x:1001:1001::/home/deniz:/bin/bash
 
         """
 
@@ -301,12 +301,12 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
     @Test func writesTheChoiceFromWslConfIntoMawConf() async throws {
         let machine = FakeImportingMachine(
             inspection: FakeImportingMachine.inspection(wslConf: true),
-            files: ["/etc/wsl.conf": "[boot]\nsystemd=true\n[user]\ndefault=omer\n"])
+            files: ["/etc/wsl.conf": "[boot]\nsystemd=true\n[user]\ndefault=deniz\n"])
         let tests = try ImporterTests(machine: machine)
         let summary = try await tests.run(try tests.request())
-        #expect(summary.defaultUser == "omer")
+        #expect(summary.defaultUser == "deniz")
         #expect(summary.defaultUserSource == .wslConf)
-        #expect(machine.configuration?.mawConf == "[user]\ndefault = omer\n")
+        #expect(machine.configuration?.mawConf == "[user]\ndefault = deniz\n")
         #expect(machine.configuration?.defaultUser.lingers == true)
     }
 
@@ -320,8 +320,8 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
     }
 
     @Test func takesTheUserOfTheOption() async throws {
-        let summary = try await run(try request(user: "omer"))
-        #expect(summary.defaultUser == "omer")
+        let summary = try await run(try request(user: "deniz"))
+        #expect(summary.defaultUser == "deniz")
         #expect(summary.defaultUserSource == .option)
     }
 

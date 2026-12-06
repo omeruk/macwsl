@@ -328,7 +328,7 @@ extension DistributionInfo {
             name: "ubuntu-24.04", state: .running, isDefault: true, memory: "412M", cpu: "0.4%",
             disk: "3.1G/64G", uptime: "2h 14m", kernel: "6.18.57-maw",
             details: [
-                .init("default", "yes", role: .positive), .init("user", "omer"),
+                .init("default", "yes", role: .positive), .init("user", "deniz"),
                 .init("ip", "192.168.64.3", role: .number),
                 .init(
                     "disk image", "~/Library/Application Support/maw/distros/ubuntu-24.04/disk.img"),

@@ -4,14 +4,15 @@ import Testing
 
 @Suite struct OSC7LocationTests {
     @Test func parsesFileURLs() {
-        let location = OSC7Location(parsing: "file://mbp.local/Users/omer/projects")
+        let location = OSC7Location(parsing: "file://mbp.local/Users/deniz/projects")
         #expect(location?.host == "mbp.local")
-        #expect(location?.path == "/Users/omer/projects")
+        #expect(location?.path == "/Users/deniz/projects")
     }
 
     @Test func decodesPercentEscapes() {
         #expect(
-            OSC7Location(parsing: "file:///Users/omer/My%20Files")?.path == "/Users/omer/My Files")
+            OSC7Location(parsing: "file:///Users/deniz/My%20Files")?.path == "/Users/deniz/My Files"
+        )
         #expect(OSC7Location(parsing: "file:///tmp/%C3%A7al%C4%B1%C5%9Fma")?.path == "/tmp/çalışma")
     }
 
@@ -92,10 +93,10 @@ import Testing
     }
 
     @Test func abbreviatesTheHomeDirectory() {
-        #expect(abbreviatingHome("/Users/omer", home: "/Users/omer") == "~")
-        #expect(abbreviatingHome("/Users/omer/projects", home: "/Users/omer") == "~/projects")
-        #expect(abbreviatingHome("/Users/omerx", home: "/Users/omer") == "/Users/omerx")
-        #expect(abbreviatingHome("/tmp", home: "/Users/omer") == "/tmp")
+        #expect(abbreviatingHome("/Users/deniz", home: "/Users/deniz") == "~")
+        #expect(abbreviatingHome("/Users/deniz/projects", home: "/Users/deniz") == "~/projects")
+        #expect(abbreviatingHome("/Users/denizx", home: "/Users/deniz") == "/Users/denizx")
+        #expect(abbreviatingHome("/tmp", home: "/Users/deniz") == "/tmp")
     }
 }
 

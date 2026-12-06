@@ -5,7 +5,7 @@ import Testing
     static let reserved = DistroCatalog.builtIn.recommendedEntry.reservedNames
 
     @Test(arguments: [
-        "ayse", "omer", "a", "dev-user", "build_bot", "x1", "machine$",
+        "ayse", "deniz", "a", "dev-user", "build_bot", "x1", "machine$",
         String(repeating: "a", count: 32),
     ])
     func acceptsNamesThatUbuntuAccepts(_ name: String) throws {
@@ -17,7 +17,7 @@ import Testing
         ("Ayse", "it must start with a lowercase letter"),
         ("1user", "it must start with a lowercase letter"),
         ("_user", "it must start with a lowercase letter"),
-        ("omerFaruk", "it must not contain uppercase letters"),
+        ("denizKaya", "it must not contain uppercase letters"),
         ("ayşe", "the character '\\u{015F}' is not allowed"),
         ("a b", "the character ' ' is not allowed"),
         ("a$b", "the character '$' is not allowed"),
