@@ -247,11 +247,15 @@ in docs/security.md, "Rosetta").
   provisioning machines never get either.
 - **A start that fails with the share.** `RosettaFallbackHandle`
   (`Sources/MawDaemonKit/RosettaMachine.swift`) starts the machine once more without the share,
-  with `maw.rosetta-missing=share-failed`, when it cannot be configured or started with it. Only
-  if that start succeeds does `RosettaFailures` record the distribution, until its next start;
-  if it fails too, the start fails with both errors. Each step has a line in the log.
+  with `maw.rosetta-missing=share-failed`, when Virtualization.framework cannot configure or
+  start it with the share (`invalidVMConfiguration` or `vmStartFailed`). Any other error, such
+  as a failed check of the disk or an agent that does not answer in time, fails the start at
+  once, unchanged. Only if the second start succeeds does `RosettaFailures` record the
+  distribution, until its next start; if it fails too, the start fails with both errors, or
+  with the one error if both are the same. Each step has a line in the log.
 - **Status.** Each `status` reply carries `RosettaStatus`: `availability`, asked for that reply;
-  whether Intel binary translation is part of macOS; and the distributions in `RosettaFailures`.
+  whether Intel binary translation is part of macOS; and the distributions in `RosettaFailures`
+  that are still installed. A daemon started with `--without-rosetta` sends none.
 
 ### Terminating one distribution
 

@@ -136,12 +136,15 @@ distribution only. The x86_64 programs were the hand-written fixtures of
    (`~/Library/Logs/maw/<name>.log`, the name `MawPaths.consoleLogFileName` gives); and that the
    distribution uses Rosetta from its next start (`maw --terminate <name>`). It exits with status
    126. Without either argument, no Rosetta file is written.
-6. **A start that fails with the share.** If a distribution's machine cannot be configured or
-   started with the share, the daemon starts it once more without the share, with
-   `maw.rosetta-missing=share-failed`. Only if that start succeeds is the failure attributed to
-   Rosetta: `maw --status` names the distribution until its next start with the share. If the
-   second start fails too, the start fails as any other, with both errors, and no Rosetta failure
-   is recorded.
+6. **A start that fails with the share.** If Virtualization.framework cannot configure or start
+   a distribution's machine with the share, the daemon starts it once more without the share,
+   with `maw.rosetta-missing=share-failed`. Only those two errors can come from the share; any
+   other, such as a failed check of the disk or an agent that does not answer in time, fails the
+   start at once, unchanged, so that a disk is not checked twice and a slow boot is not taken
+   for Rosetta's fault. Only if the second start succeeds is the failure attributed to Rosetta:
+   `maw --status` names the distribution until its next start with the share. If the second
+   start fails too, the start fails as any other, with both errors, or with the one error if
+   both are the same, and no Rosetta failure is recorded.
 7. **What the CLI says.** `maw --status` shows one Rosetta line from the daemon's status reply:
    installed; installed but not given to a distribution at its last start; not installed (with
    the install command on macOS 14 to 26 only); or not supported. No message offers to install

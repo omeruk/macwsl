@@ -122,8 +122,8 @@ import Testing
         #expect(failures.all.isEmpty)
     }
 
-    /// The same failure with the share and without it, as of a disk that fails its check, is
-    /// that error itself, with its message and suggested fix.
+    /// The same failure with the share and without it, as when Virtualization.framework refuses
+    /// the machine for another reason, is that error itself, with its message and suggested fix.
     @Test func reportsTheSameErrorOnceAndRecordsNothing() async throws {
         let failures = RosettaFailures()
         let error = MawError.vmStartFailed(reason: "the disk")
@@ -136,6 +136,73 @@ import Testing
             try await handle.start()
         }
         #expect(failures.all.isEmpty)
+    }
+
+    /// An error that the share cannot cause, such as a failed check of the disk or an agent that
+    /// does not answer in time, fails the start at once, unchanged: the disk is not checked
+    /// twice, and nothing is attributed to Rosetta.
+    @Test(arguments: [
+        MawError.rootFileSystemCheckFailed(
+            distribution: RosettaMachineTests.name, e2fsckStatus: 4, diskImage: "/d/disk.img",
+            consoleLog: "/l/Ubuntu.log"),
+        MawError.guestAgentUnavailable(reason: "no answer in time"),
+        MawError.diskImageInUse(path: "/d/disk.img"),
+    ])
+    func failsAtOnceForAnErrorTheShareCannotCause(error: MawError) async throws {
+        let failures = RosettaFailures()
+        failures.record(Self.name)
+        let lines = LogLines()
+        let withShare = FakeMachine(machine: Self.machine, startError: error)
+        let without = FakeMachine(machine: Self.machine)
+        let handle = try RosettaFallbackHandle(
+            machine: Self.machine, name: Self.name, withShare: { withShare },
+            withoutShare: { without }, failures: failures, log: lines.log)
+        await #expect(throws: error) {
+            try await handle.start()
+        }
+        #expect(withShare.startCalls == 1)
+        #expect(without.startCalls == 0)
+        #expect(failures.all.isEmpty)
+        #expect(lines.count(containing: "Rosetta") == 0)
+    }
+
+    @Test func failsAtOnceWhenTheMachineCannotBeBuiltForAnotherReason() {
+        let failures = RosettaFailures()
+        failures.record(Self.name)
+        let error = MawError.distributionNotInstalled(Self.name)
+        #expect(throws: error) {
+            _ = try RosettaFallbackHandle(
+                machine: Self.machine, name: Self.name,
+                withShare: { () throws(MawError) in throw error },
+                withoutShare: { () throws(MawError) in
+                    Issue.record("built without the share")
+                    return FakeMachine(machine: Self.machine)
+                },
+                failures: failures, log: LogLines().log)
+        }
+        #expect(failures.all.isEmpty)
+    }
+
+    /// The machine that failed to start with the share is not kept while the machine without
+    /// it runs.
+    @Test func releasesTheMachineThatFailed() async throws {
+        final class Reference: @unchecked Sendable {
+            weak var machine: FakeMachine?
+        }
+        let failed = Reference()
+        let handle = try RosettaFallbackHandle(
+            machine: Self.machine, name: Self.name,
+            withShare: { () throws(MawError) in
+                let machine = FakeMachine(
+                    machine: Self.machine, startError: .vmStartFailed(reason: "the Rosetta device"))
+                failed.machine = machine
+                return machine
+            },
+            withoutShare: { FakeMachine(machine: Self.machine) }, failures: RosettaFailures(),
+            log: LogLines().log)
+        #expect(failed.machine != nil)
+        try await handle.start()
+        #expect(failed.machine == nil)
     }
 
     @Test func startsWithoutTheShareWhenItCannotBeConfigured() async throws {

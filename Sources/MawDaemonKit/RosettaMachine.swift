@@ -27,11 +27,14 @@
         }
     }
 
-    /// A distribution's machine with Rosetta's share that, if it cannot be configured or started
-    /// with the share, is started once more without it (docs/decisions/0028-rosetta.md, decision
-    /// 6). The failure is attributed to Rosetta, and recorded in `RosettaFailures`, only if the
-    /// start without the share succeeds; if that start fails too, `start()` fails with both
-    /// errors and nothing is recorded. Every other member is the started machine's.
+    /// A distribution's machine with Rosetta's share that, if Virtualization.framework cannot
+    /// configure or start it with the share, is started once more without it
+    /// (docs/decisions/0028-rosetta.md, decision 6). Only those two errors
+    /// (`mayBeTheShares(_:)`) can come from the share; any other, such as a failed check of the
+    /// disk or an agent that does not answer in time, fails the start at once, unchanged. The
+    /// failure is attributed to Rosetta, and recorded in `RosettaFailures`, only if the start
+    /// without the share succeeds; if that start fails too, `start()` fails with both errors and
+    /// nothing is recorded. Every other member is the started machine's.
     final class RosettaFallbackHandle: MachineHandle, Sendable {
         typealias Build = @Sendable () throws(MawError) -> any MachineHandle
 
@@ -44,7 +47,8 @@
         private let log: DaemonLog
 
         private struct State: @unchecked Sendable {
-            /// The machine with the share, or the error that configuring it gave.
+            /// The machine with the share, or the error that configuring or starting it gave; a
+            /// machine that failed to start is not kept.
             var withShare: Result<any MachineHandle, MawError>
             /// The machine without the share, once it was built.
             var fallback: (any MachineHandle)?
@@ -54,8 +58,8 @@
         private let state: OSAllocatedUnfairLock<State>
 
         /// Builds the machine with the share, and the machine without it at once if that fails,
-        /// so that `cpuCount` and `memoryBytes` are known; throws both errors if neither can be
-        /// built.
+        /// so that `cpuCount` and `memoryBytes` are known; throws an error that cannot come from
+        /// the share unchanged, and both errors if neither machine can be built.
         init(
             machine: MachineID, name: DistroName, withShare: Build, withoutShare: @escaping Build,
             failures: RosettaFailures, log: DaemonLog
@@ -70,6 +74,10 @@
                 let handle = try withShare()
                 initial = State(withShare: .success(handle), fallback: nil, active: handle)
             } catch {
+                guard Self.mayBeTheShares(error) else {
+                    failures.clear(name)
+                    throw error
+                }
                 let fallback: any MachineHandle
                 do throws(MawError) {
                     fallback = try withoutShare()
@@ -83,9 +91,21 @@
             state = OSAllocatedUnfairLock(initialState: initial)
         }
 
+        /// Whether `error` can come from Rosetta's share: Virtualization.framework refused the
+        /// configuration or the start. Every other error of a start, such as a failed check of the
+        /// disk, an agent that does not answer in time, or a disk that another machine holds,
+        /// would fail without the share as well.
+        static func mayBeTheShares(_ error: MawError) -> Bool {
+            switch error {
+            case .invalidVMConfiguration, .vmStartFailed: true
+            default: false
+            }
+        }
+
         /// The error of a start that failed with the share and without it: the error itself when
-        /// both are the same, as when a distribution's disk fails its check, so that its
-        /// message and suggested fix stay as they are; both otherwise.
+        /// both are the same, as when Virtualization.framework refuses the machine for a reason
+        /// other than the share, so that its message and suggested fix stay as they are; both
+        /// otherwise.
         static func bothFailed(_ first: MawError, _ second: MawError) -> MawError {
             guard first.description != second.description else { return first }
             return .vmStartFailed(
@@ -107,6 +127,12 @@
                     failures.clear(name)
                     return
                 } catch {
+                    // The machine that failed is not kept, whatever follows.
+                    state.withLock { $0.withShare = .failure(error) }
+                    guard Self.mayBeTheShares(error) else {
+                        failures.clear(name)
+                        throw error
+                    }
                     first = error
                     log.notice(
                         "\(machine): could not start with Rosetta's share (\(error.description));"
