@@ -263,8 +263,8 @@ public final class MacProgramProcess: @unchecked Sendable {
     }
 
     /// Ends the program and what remains of its process group: SIGHUP, then SIGKILL after
-    /// `grace` to whatever still runs; then reaps the program. Returns once it has been
-    /// reaped. Safe to call more than once; later calls wait for the first.
+    /// `grace` to each group that still has a member; then reaps the program. Returns once it
+    /// has been reaped. Safe to call more than once; later calls wait for the first.
     public func finish(grace: Duration = .seconds(2)) async {
         if lock.withLock({ reaped }) { return }
         var targets = groups()
@@ -278,7 +278,7 @@ public final class MacProgramProcess: @unchecked Sendable {
                 if hasExited, groupMembers().isEmpty { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            for group in targets { _ = killpg(group, SIGKILL) }
+            for group in Self.groupsWithMembers(targets) { _ = killpg(group, SIGKILL) }
         }
         _ = await runOnDedicatedThread { () -> MacProgramExit in self.waitForExit() }
         lock.withLock {
@@ -297,17 +297,31 @@ public final class MacProgramProcess: @unchecked Sendable {
 
     /// The processes other than the program itself in its process group that have not exited.
     func groupMembers() -> [pid_t] {
-        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pid]
+        (Self.members(ofGroup: pid) ?? []).filter { $0 != pid }
+    }
+
+    /// The groups among `groups` that still have a member that has not exited: those that
+    /// SIGKILL is sent to after the grace. An empty group's ID is free, as the program's is in
+    /// terminal mode once its group is empty, since the monitor has reaped the program; after
+    /// the ID's reuse, a signal to it could reach an unrelated group. A group whose members
+    /// cannot be listed is kept, so that SIGKILL still reaches what may remain of it.
+    static func groupsWithMembers(_ groups: [pid_t]) -> [pid_t] {
+        groups.filter { members(ofGroup: $0)?.isEmpty != true }
+    }
+
+    /// The processes in process group `group` that have not exited, or `nil` if `sysctl` fails.
+    static func members(ofGroup group: pid_t) -> [pid_t]? {
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group]
         var size = 0
-        guard sysctl(&name, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        guard sysctl(&name, 4, nil, &size, nil, 0) == 0 else { return nil }
+        guard size > 0 else { return [] }
         var processes = [kinfo_proc](
             repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride + 4)
         size = processes.count * MemoryLayout<kinfo_proc>.stride
-        guard sysctl(&name, 4, &processes, &size, nil, 0) == 0 else { return [] }
+        guard sysctl(&name, 4, &processes, &size, nil, 0) == 0 else { return nil }
         let count = size / MemoryLayout<kinfo_proc>.stride
         return processes.prefix(count).compactMap { process in
-            let member = process.kp_proc.p_pid
-            return member != pid && process.kp_proc.p_stat != SZOMB ? member : nil
+            process.kp_proc.p_stat != SZOMB ? process.kp_proc.p_pid : nil
         }
     }
 }

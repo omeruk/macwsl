@@ -382,6 +382,59 @@ func awaitExit(
         #expect(kill(process.pid, 0) != 0)
     }
 
+    /// After the grace, `finish` sends SIGKILL only to the groups that `groupsWithMembers`
+    /// returns. In terminal mode the monitor reaps the program, so once the program has exited
+    /// its group is empty and its ID free, and the group is left out; a group that still has a
+    /// member, as the terminal's foreground group may, is kept. The SIGKILL itself to an empty
+    /// group cannot be observed: `killpg` fails with ESRCH unless another process has taken the
+    /// ID and leads a group, which a test cannot arrange.
+    @Test func sendsTheLastSIGKILLOnlyToGroupsThatStillHaveAMember() async throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/cat", arguments: ["/bin/cat"],
+                environment: MacEnvironment.build(
+                    daemon: Self.daemonEnvironment, variables: [:], terminalType: "xterm"),
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        close(secondary)
+        process.setTerminalPrimary(primary)
+        close(primary)
+        defer { process.send(.kill) }
+        // A process in a group of its own, which the test started, so the test reaps it.
+        let other = try spawnIntoGroup(0, ["/bin/sleep", "3600"])
+        var otherReaped = false
+        defer {
+            if !otherReaped {
+                // SIGKILL ends the test's own child; the wait for it is bounded all the same.
+                kill(other, SIGKILL)
+                let deadline = ContinuousClock.now + .seconds(10)
+                while waitpid(other, nil, WNOHANG) == 0, ContinuousClock.now < deadline {
+                    usleep(10_000)
+                }
+            }
+        }
+        #expect(MacProgramProcess.groupsWithMembers([process.pid, other]) == [process.pid, other])
+        process.send(.term)
+        #expect(await awaitExit(of: process) == .signaled(.term, macNumber: SIGTERM))
+        // The monitor has ended, so it has reaped the program, which nothing else had joined.
+        #expect(MacProgramProcess.members(ofGroup: process.pid) == [])
+        #expect(MacProgramProcess.groupsWithMembers([process.pid, other]) == [other])
+        await process.finish(grace: .milliseconds(100))
+        #expect(kill(process.child, 0) != 0)
+        // The other group still ran through `finish`, which never signaled it.
+        var info = siginfo_t()
+        #expect(waitid(P_PID, id_t(other), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+        #expect(info.si_pid == 0, "the other group's process ended during finish")
+        kill(other, SIGKILL)
+        switch await reap(other, within: .seconds(10)) {
+        case .running: Issue.record("the other group's process still ran after SIGKILL")
+        case .ended, .notAChild: otherReaped = true
+        }
+    }
+
     @Test func runsAProgramInAPseudoTerminalAsItsControllingTerminal() async throws {
         var primary: Int32 = -1
         var secondary: Int32 = -1
