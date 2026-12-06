@@ -19,6 +19,14 @@ import MawProtocol
 //   maw-agent mount-mac-share <root> <tag>
 //                         mount the Mac's home directory at <root>/mnt/mac, from /init before
 //                         switch_root; exit 0 if it is mounted
+//   maw-agent mount-rosetta-share <root> <tag>
+//                         mount Rosetta's share at <root>/run/maw/rosetta, read-only, from /init
+//                         before binfmt-entries (RosettaShareMount)
+//   maw-agent binfmt-entries <directory> [<root>]
+//                         write maw's binfmt_misc entries, and with <root> Rosetta's or its
+//                         stand-in, from /init (BinfmtEntry)
+//   rosetta-missing       the same binary in place of an x86_64 program when Rosetta is
+//                         missing: names the cause and exits 126
 //   maw-agent network-dns write the drop-ins that keep the network's DNS servers out of
 //                         systemd-resolved, from the boot's unit before systemd-networkd
 //                         (NetworkDNS)
@@ -122,18 +130,50 @@ case .mac(let mode):
         exit(126)
     #endif
 
-case .binfmtEntries(let directory):
-    // From the initramfs, before systemd-binfmt reads the directory (decision record 0025).
+case .binfmtEntries(let directory, let root):
+    // From the initramfs, before systemd-binfmt reads the directory (decision records 0025 and
+    // 0028). Rosetta's share, if any, is mounted already.
     mkdir(directory, 0o755)
-    let path = "\(directory)/\(BinfmtEntry.fileName)"
-    let descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o644)
-    guard descriptor >= 0 else {
-        writeLine("maw-agent: cannot write \(path): \(String(cString: strerror(errno)))")
-        exit(1)
+    func write(_ contents: String, to name: String) -> Bool {
+        let path = "\(directory)/\(name)"
+        let descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o644)
+        guard descriptor >= 0 else {
+            writeLine("maw-agent: cannot write \(path): \(String(cString: strerror(errno)))")
+            return false
+        }
+        writeAll(contents, to: descriptor)
+        close(descriptor)
+        return true
     }
-    writeAll(BinfmtEntry.fileContents, to: descriptor)
-    close(descriptor)
-    exit(0)
+    var written = write(BinfmtEntry.fileContents, to: BinfmtEntry.fileName)
+    if let root {
+        let commandLine = readText("/proc/cmdline") ?? ""
+        let mounted = access("\(root)\(Rosetta.interpreter)", F_OK) == 0
+        if let entry = BinfmtEntry.rosettaEntry(
+            commandLine: commandLine, interpreterMounted: mounted)
+        {
+            written =
+                write(BinfmtEntry.rosettaFileContents(entry), to: BinfmtEntry.rosettaFileName)
+                && written
+        }
+    }
+    exit(written ? 0 : 1)
+
+case .mountRosettaShare(let root, let tag):
+    let result = RosettaShareMount.mount(root: root, tag: tag)
+    for line in result.lines {
+        writeLine(line)
+    }
+    exit(result.mounted ? 0 : 1)
+
+case .rosettaMissing:
+    // In place of an x86_64 program, when Rosetta is missing (decision record 0028, decision 5).
+    let commandLine = Rosetta.CommandLine(
+        readText("/proc/cmdline") ?? "")
+    writeAll(
+        Rosetta.stubMessage(commandLine.stubReason, distribution: commandLine.distribution) + "\n",
+        to: STDERR_FILENO)
+    exit(126)
 
 case .loginShell(let operands):
     exit(LoginShellHelper.run(operands))
@@ -228,7 +268,7 @@ case .networkDNS:
 case .usage(let status):
     writeLine(
         "usage: maw-agent [self-test | mount-mac-share <root> <tag> | network-dns"
-            + " | binfmt-entries <directory>"
+            + " | mount-rosetta-share <root> <tag> | binfmt-entries <directory> [<root>]"
             + " | login-shell <directory> fall-back|exact <shell> | --version]")
     exit(status)
 }

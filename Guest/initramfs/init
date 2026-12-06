@@ -16,6 +16,8 @@
 #    maw-check-root, mounts it, provides the guest agent to it as a runtime systemd unit,
 #    orders systemd-timesyncd after systemd-resolved with a runtime drop-in, points
 #    systemd-resolved at the agent's DNS server and keeps the network's own DNS servers out,
+#    mounts Rosetta's share at /run/maw/rosetta with maw.rosetta=<tag> and writes the
+#    binfmt_misc entries,
 #    mounts the Mac's home directory at /mnt/mac with maw.share=<tag>, and switches to its
 #    systemd. A failed
 #    check powers the machine off; a failed mount of the share does not.
@@ -95,8 +97,18 @@ boot_distribution() {
     # of Mach-O files; `mac` still works.
     ln -s maw-agent /sysroot/run/maw/mac-exec ||
         echo "maw-initramfs: could not link the interpreter for Mac programs" >&2
-    /sbin/maw-agent binfmt-entries /sysroot/run/binfmt.d ||
-        echo "maw-initramfs: could not write the binfmt_misc entries for Mac programs" >&2
+    # Rosetta (docs/decisions/0028-rosetta.md): with maw.rosetta=<tag>, the agent mounts the
+    # share read-only at /run/maw/rosetta before binfmt-entries, which then writes Rosetta's
+    # entry if its interpreter is there, and the entry that stands in for it, with the agent as
+    # rosetta-missing, if the command line says that Rosetta is missing or the mount failed.
+    ln -s maw-agent /sysroot/run/maw/rosetta-missing ||
+        echo "maw-initramfs: could not link the interpreter for a missing Rosetta" >&2
+    rosetta=$(argument maw.rosetta)
+    if [ -n "$rosetta" ]; then
+        /sbin/maw-agent mount-rosetta-share /sysroot "$rosetta" || true
+    fi
+    /sbin/maw-agent binfmt-entries /sysroot/run/binfmt.d /sysroot ||
+        echo "maw-initramfs: could not write the binfmt_misc entries" >&2
     cat > /sysroot/run/systemd/system/maw-agent.service << 'UNIT'
 [Unit]
 Description=maw guest agent

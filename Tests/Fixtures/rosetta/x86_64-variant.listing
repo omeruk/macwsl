@@ -1,0 +1,121 @@
+# x86_64-variant: a static x86_64 Linux ELF executable that writes
+# "euid=<n> at_secure=<n>\n" to standard output and exits with status 0, for the checks of the
+# C flag (prompts/10-rosetta.md, "Tests", "The fixture"). <n> are decimal: the effective user ID
+# from geteuid(2), and the value of AT_SECURE (auxiliary vector type 23) found on its own stack
+# at entry, or 9 if the auxiliary vector has no AT_SECURE.
+# Written by hand from this listing; no compiler, assembler, or download produced it.
+#
+# Each byte line is "<offset in hex>: <bytes in hex, each followed by a space>; <meaning>". The
+# file is the byte lines' bytes in order:
+#
+#   sed -n 's/^[0-9a-f]\{4\}: \(\([0-9a-f][0-9a-f] \)*\).*/\1/p' x86_64-variant.listing \
+#       | xxd -r -p > x86_64-variant
+#
+# One PT_LOAD segment maps the whole file, read and execute, at 0x400000; the code starts at
+# 0x400078. At entry, rsp points to argc, then argv[0..argc-1], a null pointer, the environment
+# pointers, a null pointer, and the auxiliary vector's (type, value) pairs, ended by type 0.
+# Relative jumps and calls count from the end of their own instruction.
+
+# ELF header (Elf64_Ehdr)
+0000: 7f 45 4c 46 ; e_ident[EI_MAG0..3]: "\x7fELF"
+0004: 02 ; e_ident[EI_CLASS]: ELFCLASS64
+0005: 01 ; e_ident[EI_DATA]: ELFDATA2LSB, little-endian
+0006: 01 ; e_ident[EI_VERSION]: EV_CURRENT
+0007: 00 ; e_ident[EI_OSABI]: ELFOSABI_SYSV
+0008: 00 00 00 00 00 00 00 00 ; e_ident[EI_ABIVERSION] and padding
+0010: 02 00 ; e_type: ET_EXEC
+0012: 3e 00 ; e_machine: EM_X86_64 (62)
+0014: 01 00 00 00 ; e_version: EV_CURRENT
+0018: 78 00 40 00 00 00 00 00 ; e_entry: 0x400078
+0020: 40 00 00 00 00 00 00 00 ; e_phoff: 64
+0028: 00 00 00 00 00 00 00 00 ; e_shoff: 0, no section headers
+0030: 00 00 00 00 ; e_flags: 0
+0034: 40 00 ; e_ehsize: 64
+0036: 38 00 ; e_phentsize: 56
+0038: 01 00 ; e_phnum: 1
+003a: 40 00 ; e_shentsize: 64
+003c: 00 00 ; e_shnum: 0
+003e: 00 00 ; e_shstrndx: 0
+
+# Program header (Elf64_Phdr)
+0040: 01 00 00 00 ; p_type: PT_LOAD
+0044: 05 00 00 00 ; p_flags: PF_R | PF_X
+0048: 00 00 00 00 00 00 00 00 ; p_offset: 0
+0050: 00 00 40 00 00 00 00 00 ; p_vaddr: 0x400000
+0058: 00 00 40 00 00 00 00 00 ; p_paddr: 0x400000
+0060: 5a 01 00 00 00 00 00 00 ; p_filesz: 346, the whole file
+0068: 5a 01 00 00 00 00 00 00 ; p_memsz: 346
+0070: 00 10 00 00 00 00 00 00 ; p_align: 0x1000
+
+# _start, at 0x400078: find the auxiliary vector
+0078: 48 89 e3 ; mov rbx, rsp
+007b: 48 8b 03 ; mov rax, [rbx]                 ; argc
+007e: 48 8d 5c c3 10 ; lea rbx, [rbx + rax*8 + 16] ; past argc, argv, and its null pointer
+# env: skip the environment pointers and their null pointer
+0083: 48 8b 03 ; mov rax, [rbx]
+0086: 48 83 c3 08 ; add rbx, 8
+008a: 48 85 c0 ; test rax, rax
+008d: 75 f4 ; jnz env                           ; 0x8f - 0x0c = 0x83
+008f: 41 bc 09 00 00 00 ; mov r12d, 9           ; AT_SECURE absent
+# aux: look for type 23 (AT_SECURE) until type 0 (AT_NULL)
+0095: 48 8b 03 ; mov rax, [rbx]                 ; the pair's type
+0098: 48 85 c0 ; test rax, rax
+009b: 74 10 ; jz done                           ; 0x9d + 0x10 = 0xad
+009d: 48 83 f8 17 ; cmp rax, 23
+00a1: 75 04 ; jne next                          ; 0xa3 + 0x04 = 0xa7
+00a3: 4c 8b 63 08 ; mov r12, [rbx + 8]          ; the pair's value
+# next
+00a7: 48 83 c3 10 ; add rbx, 16
+00ab: eb e8 ; jmp aux                           ; 0xad - 0x18 = 0x95
+# done: print "euid=", geteuid(), " at_secure=", r12, "\n", and exit 0
+00ad: b8 6b 00 00 00 ; mov eax, 107             ; geteuid
+00b2: 0f 05 ; syscall
+00b4: 49 89 c5 ; mov r13, rax
+00b7: 48 8d 35 8b 00 00 00 ; lea rsi, [rip + 0x8b] ; 0xbe + 0x8b = 0x149, "euid="
+00be: ba 05 00 00 00 ; mov edx, 5
+00c3: e8 3b 00 00 00 ; call print_str           ; 0xc8 + 0x3b = 0x103
+00c8: 4c 89 e8 ; mov rax, r13
+00cb: e8 40 00 00 00 ; call print_num           ; 0xd0 + 0x40 = 0x110
+00d0: 48 8d 35 77 00 00 00 ; lea rsi, [rip + 0x77] ; 0xd7 + 0x77 = 0x14e, " at_secure="
+00d7: ba 0b 00 00 00 ; mov edx, 11
+00dc: e8 22 00 00 00 ; call print_str           ; 0xe1 + 0x22 = 0x103
+00e1: 4c 89 e0 ; mov rax, r12
+00e4: e8 27 00 00 00 ; call print_num           ; 0xe9 + 0x27 = 0x110
+00e9: 48 8d 35 69 00 00 00 ; lea rsi, [rip + 0x69] ; 0xf0 + 0x69 = 0x159, "\n"
+00f0: ba 01 00 00 00 ; mov edx, 1
+00f5: e8 09 00 00 00 ; call print_str           ; 0xfa + 0x09 = 0x103
+00fa: b8 3c 00 00 00 ; mov eax, 60              ; exit
+00ff: 31 ff ; xor edi, edi                      ; status 0
+0101: 0f 05 ; syscall
+
+# print_str, at 0x103: write(1, rsi, rdx)
+0103: b8 01 00 00 00 ; mov eax, 1               ; write
+0108: bf 01 00 00 00 ; mov edi, 1               ; standard output
+010d: 0f 05 ; syscall
+010f: c3 ; ret
+
+# print_num, at 0x110: write rax in decimal, its digits built backwards in 32 bytes of stack
+0110: 48 83 ec 20 ; sub rsp, 32
+0114: 48 8d 74 24 20 ; lea rsi, [rsp + 32]      ; the buffer's end
+0119: b9 0a 00 00 00 ; mov ecx, 10
+# digit
+011e: 31 d2 ; xor edx, edx
+0120: 48 f7 f1 ; div rcx                        ; rax = rax / 10, rdx = rax % 10
+0123: 80 c2 30 ; add dl, 0x30                   ; to '0'..'9'
+0126: 48 ff ce ; dec rsi
+0129: 88 16 ; mov [rsi], dl
+012b: 48 85 c0 ; test rax, rax
+012e: 75 ee ; jnz digit                         ; 0x130 - 0x12 = 0x11e
+0130: 48 8d 54 24 20 ; lea rdx, [rsp + 32]
+0135: 48 29 f2 ; sub rdx, rsi                   ; the number of digits
+0138: b8 01 00 00 00 ; mov eax, 1               ; write
+013d: bf 01 00 00 00 ; mov edi, 1               ; standard output
+0142: 0f 05 ; syscall
+0144: 48 83 c4 20 ; add rsp, 32
+0148: c3 ; ret
+
+# Strings
+0149: 65 75 69 64 3d ; "euid="
+014e: 20 61 74 5f 73 65 63 75 72 65 3d ; " at_secure="
+0159: 0a ; "\n"
+# End of file: 0x15a, 346 bytes.

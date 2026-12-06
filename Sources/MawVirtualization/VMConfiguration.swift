@@ -88,6 +88,9 @@
         public var directoryShares: [DirectoryShare]
         /// Where the guest's console output is written. See `VirtualMachine`.
         public var consoleLogURL: URL
+        /// The virtiofs tag of Rosetta's share (docs/decisions/0028-rosetta.md), or `nil` for no
+        /// share. Only a distribution's machine has one.
+        public var rosettaShareTag: String? = nil
 
         public init(
             kernelURL: URL,

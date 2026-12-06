@@ -26,6 +26,28 @@ import Testing
                 """)
     }
 
+    /// The Rosetta line, right after the daemon's (docs/decisions/0028-rosetta.md, decision 7).
+    @Test func showsRosettasLine() {
+        var status = DaemonStatus(
+            daemon: Self.daemon, uptimeMilliseconds: 125_000, canRunVirtualMachines: true,
+            machines: [],
+            rosetta: RosettaStatus(
+                availability: .installed, translationIsPartOfMacOS: true, shareFailures: []))
+        #expect(
+            Reports.status(status) == """
+                mawd 0.1.0, process 4242, running for 2m 05s
+                Rosetta: installed.
+
+                No virtual machine is running.
+
+                """)
+        status.rosetta = RosettaStatus(
+            availability: .notInstalled, translationIsPartOfMacOS: false, shareFailures: [])
+        #expect(Reports.status(status).contains("run softwareupdate --install-rosetta"))
+        status.rosetta = nil
+        #expect(!Reports.status(status).contains("Rosetta"))
+    }
+
     @Test func showsAStartingMachineWithoutUptime() {
         let status = DaemonStatus(
             daemon: Self.daemon, uptimeMilliseconds: 900, canRunVirtualMachines: true,

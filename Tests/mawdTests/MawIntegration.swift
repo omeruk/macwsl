@@ -492,6 +492,16 @@ struct MawIntegration: Sendable {
         return try #require(pid_t(match.1))
     }
 
+    /// The tags of each `maw-initramfs: virtiofs tags:` line, as a set, since a distribution's
+    /// machine lists the share of the home directory and Rosetta's in the kernel's order
+    /// (docs/decisions/0028-rosetta.md).
+    static func virtiofsTags(_ lines: [String]) -> [Set<String>] {
+        let prefix = "maw-initramfs: virtiofs tags: "
+        return lines.filter { $0.hasPrefix(prefix) }.map {
+            Set($0.dropFirst(prefix.count).split(separator: " ").map(String.init))
+        }
+    }
+
     /// The lines of the console log of `name`, or none if it has not booted in this run.
     func consoleLogLines(of name: String) -> [String] {
         let log = try? String(

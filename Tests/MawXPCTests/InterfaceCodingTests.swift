@@ -60,6 +60,12 @@ import XPC
                         uptimeMilliseconds: nil, cpuCount: 2, memoryBytes: 1 << 30,
                         sessionCount: 0),
                 ])),
+        .status(
+            DaemonStatus(
+                daemon: info, uptimeMilliseconds: 1, canRunVirtualMachines: true, machines: [],
+                rosetta: RosettaStatus(
+                    availability: .installed, translationIsPartOfMacOS: true,
+                    shareFailures: [try! DistroName("Debian")]))),
         .installed(
             InstallSummary(
                 name: try! DistroName("Ubuntu-24.04"), displayName: "Ubuntu 24.04 LTS",
@@ -170,10 +176,24 @@ import XPC
         #expect(try InterfaceCoding.decode(DaemonEvent.self, from: message, as: .client) == event)
     }
 
-    /// Version 10 adds `setInterop`, `interopSet`, each distribution's `interop`, and the
-    /// import's `interop` (docs/decisions/0025-mac-commands.md).
-    @Test func isInterfaceVersion10() {
-        #expect(DaemonInterface.version == 10)
+    /// Version 11 adds `DaemonStatus.rosetta` (docs/decisions/0028-rosetta.md); version 10
+    /// added `setInterop`, `interopSet`, each distribution's `interop`, and the import's
+    /// `interop` (docs/decisions/0025-mac-commands.md).
+    @Test func isInterfaceVersion11() {
+        #expect(DaemonInterface.version == 11)
+    }
+
+    /// A status without `rosetta`, as an older daemon's, decodes with `nil`.
+    @Test func decodesAStatusWithoutRosetta() throws {
+        let json = Data(
+            #"{"daemon":{"version":"0.1.0","processID":1,"interfaceVersion":10},"uptimeMilliseconds":1,"canRunVirtualMachines":true,"machines":[]}"#
+                .utf8)
+        let status = try JSONDecoder().decode(DaemonStatus.self, from: json)
+        #expect(status.rosetta == nil)
+        let rosetta = RosettaStatus(
+            availability: .notInstalled, translationIsPartOfMacOS: false, shareFailures: [])
+        let encoded = try JSONEncoder().encode(rosetta)
+        #expect(try JSONDecoder().decode(RosettaStatus.self, from: encoded) == rosetta)
     }
 
     @Test func carriesTheInteropSwitch() throws {

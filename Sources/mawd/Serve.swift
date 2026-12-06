@@ -57,6 +57,26 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("without-interop"), help: .hidden)
     var withoutInterop = false
 
+    /// For the measurements only: distribution machines get no Rosetta share and no Rosetta
+    /// argument, so no Rosetta entry of either kind, so that `scripts/measure-rosetta.sh` can
+    /// compare a cold start with and without Rosetta. `mawd install` neither accepts nor writes
+    /// it (docs/decisions/0028-rosetta.md, decision 9).
+    @Flag(name: .customLong("without-rosetta"), help: .hidden)
+    var withoutRosetta = false
+
+    /// For the integration tests only: distribution machines start as if Rosetta were not
+    /// installed, so that the entry that stands in for it can be tested on any Mac.
+    /// `mawd install` neither accepts nor writes it.
+    @Flag(name: .customLong("rosetta-not-installed"), help: .hidden)
+    var rosettaNotInstalled = false
+
+    /// For the integration tests only: the configuration of Rosetta's share fails, as if
+    /// Virtualization.framework had refused it, so that the start without the share
+    /// (docs/decisions/0028-rosetta.md, decision 6) can be tested on any Mac. `mawd install`
+    /// neither accepts nor writes it.
+    @Flag(name: .customLong("rosetta-share-fails"), help: .hidden)
+    var rosettaShareFails = false
+
     /// For the integration tests only: the clipboard requests use a pasteboard of this unique
     /// name instead of the general one. `mawd install` neither accepts nor writes it
     /// (docs/decisions/0026-clipboard-and-open.md, decision 8).
@@ -129,6 +149,11 @@ struct Serve: AsyncParsableCommand {
         if let sampleInterval, sampleInterval < 100 {
             throw ValidationError("--sample-interval-ms must be at least 100.")
         }
+        if [withoutRosetta, rosettaNotInstalled, rosettaShareFails].filter({ $0 }).count > 1 {
+            throw ValidationError(
+                "Use at most one of --without-rosetta, --rosetta-not-installed, and "
+                    + "--rosetta-share-fails.")
+        }
     }
 
     func run() async throws {
@@ -192,6 +217,11 @@ struct Serve: AsyncParsableCommand {
         removeStagingLeftovers(store: store, label: label, paths: paths, log: log)
         // The names that installations, exports, and removals hold, for every part below.
         let operations = DistributionOperations()
+        // Rosetta (docs/decisions/0028-rosetta.md): asked at each start and each status request.
+        let systemRosetta = SystemRosettaPlatform()
+        let rosettaPlatform: any RosettaPlatform =
+            rosettaNotInstalled ? NotInstalledRosettaPlatform(base: systemRosetta) : systemRosetta
+        let rosettaFailures = RosettaFailures()
         let registry = MachineRegistry(
             clock: clock, idleTimeout: settings.machineIdleDuration, log: log,
             factory: VirtualMachineHandle.factory(
@@ -202,7 +232,9 @@ struct Serve: AsyncParsableCommand {
                 forwardedPorts: withoutForwarding ? nil : ForwardedPortRegistry(),
                 forwardingChanged: { changesContinuation.yield() },
                 dnsResolver: withoutDNS ? nil : MacDNSResolver(),
-                interop: withoutInterop ? nil : Self.interop(services: services)),
+                interop: withoutInterop ? nil : Self.interop(services: services),
+                rosetta: withoutRosetta ? nil : rosettaPlatform, rosettaFailures: rosettaFailures,
+                rosettaShareFails: rosettaShareFails),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
         let sampler = FigureSampler(
@@ -259,7 +291,18 @@ struct Serve: AsyncParsableCommand {
             canRunVirtualMachines: canRunVirtualMachines, store: store, installer: installer,
             exporter: exporter, importer: importer, sampler: sampler, operations: operations,
             logDirectory: settings.logDirectoryURL,
-            log: log)
+            log: log,
+            rosettaStatus: { [withoutRosetta] in
+                // Without Rosetta (--without-rosetta) no machine is told about it, so the status
+                // says nothing about it either; a distribution removed since its start is left
+                // out.
+                withoutRosetta
+                    ? nil
+                    : RosettaStatus(
+                        availability: rosettaPlatform.availability(),
+                        translationIsPartOfMacOS: rosettaPlatform.translationIsPartOfMacOS,
+                        shareFailures: rosettaFailures.all.filter { store.isInstalled($0) })
+            })
 
         let signals = SignalMonitor([SIGTERM, SIGINT, SIGHUP])
         Task {

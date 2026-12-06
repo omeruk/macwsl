@@ -8,7 +8,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 10
+        public static let version: UInt32 = 11
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -350,15 +350,46 @@
         public var canRunVirtualMachines: Bool
         /// Machines that are starting, running, or stopping. Stopped machines are omitted.
         public var machines: [MachineStatus]
+        /// Rosetta's state, asked for this reply (docs/decisions/0028-rosetta.md, decision 7);
+        /// `nil` from a daemon that does not report it. Interface version 11.
+        public var rosetta: RosettaStatus?
 
         public init(
             daemon: DaemonInfo, uptimeMilliseconds: UInt64, canRunVirtualMachines: Bool,
-            machines: [MachineStatus]
+            machines: [MachineStatus], rosetta: RosettaStatus? = nil
         ) {
             self.daemon = daemon
             self.uptimeMilliseconds = uptimeMilliseconds
             self.canRunVirtualMachines = canRunVirtualMachines
             self.machines = machines
+            self.rosetta = rosetta
+        }
+    }
+
+    /// Rosetta for x86_64 Linux programs, as the daemon reports it in `DaemonStatus`.
+    public struct RosettaStatus: Codable, Equatable, Sendable {
+        /// What `VZLinuxRosettaDirectoryShare.availability` answered for this reply.
+        public var availability: Rosetta.Availability
+        /// Whether Intel binary translation is part of macOS (macOS 27 and later).
+        public var translationIsPartOfMacOS: Bool
+        /// The distributions whose machine started without the share at its last start,
+        /// because it could not start with it.
+        public var shareFailures: [DistroName]
+
+        public init(
+            availability: Rosetta.Availability, translationIsPartOfMacOS: Bool,
+            shareFailures: [DistroName]
+        ) {
+            self.availability = availability
+            self.translationIsPartOfMacOS = translationIsPartOfMacOS
+            self.shareFailures = shareFailures
+        }
+
+        /// The line of `maw --status`.
+        public var line: String {
+            Rosetta.statusLine(
+                availability: availability, translationIsPartOfMacOS: translationIsPartOfMacOS,
+                shareFailures: shareFailures.map(\.rawValue))
         }
     }
 

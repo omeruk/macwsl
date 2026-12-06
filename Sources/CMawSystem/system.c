@@ -1163,19 +1163,37 @@ int maw_openat(int directory, const char *path, int flags, int *fd) {
     return 0;
 }
 
-int maw_mount_virtiofs(const char *tag, int directory, const char *options) {
+static int mount_virtiofs(const char *tag, int directory, const char *options,
+                          unsigned long flags) {
 #if defined(__linux__)
     char target[64];
     int length = snprintf(target, sizeof target, "/proc/self/fd/%d", directory);
     if (length < 0 || (size_t)length >= sizeof target) {
         return EINVAL;
     }
-    return mount(tag, target, "virtiofs", MS_NOSUID | MS_NODEV, options) == 0 ? 0 : errno;
+    return mount(tag, target, "virtiofs", flags, options) == 0 ? 0 : errno;
 #else
     (void)tag;
     (void)directory;
     (void)options;
+    (void)flags;
     return ENOSYS;
+#endif
+}
+
+int maw_mount_virtiofs(const char *tag, int directory, const char *options) {
+#if defined(__linux__)
+    return mount_virtiofs(tag, directory, options, MS_NOSUID | MS_NODEV);
+#else
+    return mount_virtiofs(tag, directory, options, 0);
+#endif
+}
+
+int maw_mount_virtiofs_read_only(const char *tag, int directory, const char *options) {
+#if defined(__linux__)
+    return mount_virtiofs(tag, directory, options, MS_RDONLY | MS_NOSUID | MS_NODEV);
+#else
+    return mount_virtiofs(tag, directory, options, 0);
 #endif
 }
 

@@ -12,15 +12,15 @@ reviews it as a whole.
 - **The guest is the user's own Linux system.** Its root account is available to the Mac user
   through `maw -u root`, as `wsl -u root` gives it on Windows; the guest's `sudo` password
   protects the guest against processes inside the guest, not against the Mac user.
-- **A distribution is as trusted as a program the owner runs on the Mac.** Since phase 07 it
-  has the owner's home directory at `/mnt/mac`, with the owner's rights, as a WSL distribution
-  has `C:` at `/mnt/c` (see "The share of the home directory"). Beyond the home directory, the
-  guest must not reach: it has no other files of the Mac, and no network path into the Mac
-  other than NAT's. The only other connections it can open to the Mac are to the dial-back
-  listeners on vsock, which give it nothing without a nonce that the daemon issued. Since
-  phase 08, the guest's TCP servers on its wildcard and loopback addresses are reachable on
-  the Mac's `127.0.0.1` and `::1` (see "`localhost` forwarding"), and the guest's DNS queries
-  reach the Mac's resolver through the daemon (see "DNS through the Mac").
+- **A distribution is as trusted as a program the owner runs on the Mac.** Since phase 07 it has the
+  owner's home directory at `/mnt/mac`, with the owner's rights, as a WSL distribution has `C:` at
+  `/mnt/c` (see "The share of the home directory"). Beyond the home directory, the guest must not
+  reach: it has no other files of the Mac, except Apple's Rosetta files, read-only (see "Rosetta"),
+  and no network path into the Mac other than NAT's. The only other connections it can open to the
+  Mac are to the dial-back listeners on vsock, which give it nothing without a nonce that the daemon
+  issued. Since phase 08, the guest's TCP servers on its wildcard and loopback addresses are
+  reachable on the Mac's `127.0.0.1` and `::1` (see "`localhost` forwarding"), and the guest's DNS
+  queries reach the Mac's resolver through the daemon (see "DNS through the Mac").
 - **Since phase 09, a distribution runs programs on the Mac as the owner, at once.** Root and
   the default user of a running distribution can start any program that the owner can run,
   through `mac` or a Mach-O file under `/mnt/mac`, not only through files that they write under
@@ -739,7 +739,8 @@ Since phase 09, a process in a running distribution can start a program on the M
   file or a Java class file. Their flags are `P` and `F`, never `C`, so the interpreter, the
   agent's binary as `/run/maw/mac-exec`, runs as the caller, with no privilege. Guest root can
   remove them, which only disables the direct execution of Mach-O files on that machine; `mac`
-  keeps working. Phase 10 registers Rosetta's entry in the same way, under its own name.
+  keeps working. Rosetta's entry is registered in the same way, under its own name, also without
+  `C` (see "Rosetta").
 - **The agent's socket.** `/run/maw/interop.sock`, mode 0666, owned by root, so that every guest
   user gets a precise refusal. The agent admits at most 64 clients at once and gives each
   2 seconds for its request, so that no process can hold its places. After the request, a
@@ -848,6 +849,54 @@ started.
   `open: url`, `open: file`, `open: folder`), the guest user ID, the duration, and the outcome.
   Clipboard text, URLs, their schemes, and paths are never logged; a unit test and a check of
   the test daemon's log after the integration runs confirm it.
+
+### Rosetta
+
+Every distribution machine whose Mac has Rosetta gets Apple's Rosetta through
+`VZLinuxRosettaDirectoryShare`, and x86_64 Linux programs run through it
+([0028](decisions/0028-rosetta.md)).
+
+- **The share.** A second virtiofs device that Virtualization.framework serves, under the tag
+  `maw-rosetta`. It holds Apple's two files, `rosetta` and `rosettad`. The initramfs mounts it
+  at `/run/maw/rosetta`, read-only, with `nosuid`, `nodev`, `uid=0`, and `gid=0`, so that its
+  files show root as their owner whoever looks first; the guest can read it and cannot write it.
+  The provisioning machine of an installation, an export, or an import, and the initramfs machine
+  of `mawd debug-boot`, never get it.
+- **The entry, without `C`.** `maw-rosetta` in `/run/binfmt.d/maw-rosetta.conf`, with Apple's
+  magic and mask and the flags `P` and `F`. Apple's registration also sets `C`, with which the
+  kernel computes a program's credentials from the x86_64 file, its `setuid` and `setgid` bits
+  included, and opens the file for Rosetta (`O`). Part 1 of phase 10 showed what that would
+  allow: any guest user could run a `setuid`-root x86_64 program with
+  `ROSETTA_DEBUGSERVER_PORT` set, and Rosetta, running as root, listened on `0.0.0.0` and waited
+  for a debugger before the program ran; `ROSETTA_PRINT_IR` printed the code of `setuid` and
+  execute-only programs to their caller. maw therefore does not set `C`: an x86_64 program runs
+  with its caller's credentials, and Rosetta's variables act only on processes of the user who
+  sets them. The cost is that `setuid` and `setgid` x86_64 programs run without their privilege,
+  and that an x86_64 program its caller may execute but not read is not run
+  ([known limitations](known-limitations.md)). No entry of maw's sets `C`.
+- **A user's own debug server.** A user who runs their own x86_64 program with
+  `ROSETTA_DEBUGSERVER_PORT` set gets a listener on `0.0.0.0` with that user's rights, which
+  phase 08 forwards to the Mac's `localhost` as it forwards any listener of that user (see
+  "`localhost` forwarding").
+- **The entry when Rosetta is missing.** When the daemon reports on the kernel command line that
+  Rosetta is not installed or not supported, or that the share failed, or when the share could
+  not be mounted, the same name, magic, and mask name the agent's binary as
+  `/run/maw/rosetta-missing`, with `P` and `F`. It writes one line that names the cause and exits
+  with status 126; it reads nothing but `/proc/cmdline`.
+- **Who can change it.** Guest root can remove the entry or mask it with
+  `/etc/binfmt.d/maw-rosetta.conf`, which only changes how that machine runs x86_64 programs. A
+  distribution's own x86_64 entry whose file sorts after `maw-rosetta.conf`, such as
+  `qemu-x86_64.conf`, wins, because systemd-binfmt registers the files in the order of their
+  names and the kernel uses the matching entry registered last.
+- **What the guest learns.** Only what the daemon writes on the kernel command line:
+  `maw.rosetta=maw-rosetta` with the share, or `maw.rosetta-missing=<reason>` without it, and
+  `maw.distro=<name>`.
+- **Installing Rosetta.** maw never installs Rosetta, never calls `installRosetta`, never runs
+  `softwareupdate`, and never accepts Rosetta's license; on macOS 14 to 26 it names the command
+  that the owner may run. The guest cannot cause any of it.
+- **No cache.** Rosetta's translation cache is not used. With an abstract socket, any guest user
+  could take its name, and the runtime of a root process connected to whoever held it; with a
+  Unix socket, only root's programs could use it.
 
 ## Known gaps
 

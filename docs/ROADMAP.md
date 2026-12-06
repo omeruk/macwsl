@@ -16,7 +16,7 @@ pass on a real Apple Silicon Mac.
 | 07 | File sharing and paths         | `/mnt/mac` via virtiofs, cwd translation, `mawpath`                      | Done    |
 | 08 | Networking                     | Port forwarding and `localhost` access from macOS, DNS under VPNs (NAT and DHCP arrived in 05) | Done    |
 | 09 | Interop                        | Run macOS commands from Linux, clipboard, `open`                         | Done    |
-| 10 | Rosetta                        | Run x86_64 Linux binaries through Rosetta                                 | Planned |
+| 10 | Rosetta                        | Run x86_64 Linux binaries through Rosetta                                 | Done    |
 | 11a | Terminal app foundation      | maw app: title-bar tabs, split panes, command palette, themes, settings (local shell) | Done    |
 | 11b | Linux sessions in the app    | Distribution tabs and profiles, the distributions screen's list and actions, through the daemon | Done    |
 | 11c | Distributions screen figures | Live memory, CPU, disk, uptime, and kernel, the details box, and the memory chart | Done    |

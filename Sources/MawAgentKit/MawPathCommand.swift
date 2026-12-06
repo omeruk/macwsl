@@ -139,12 +139,21 @@ public enum AgentCommand: Equatable, Sendable {
     public static let pasteName = "pbpaste"
     public static let openName = "xdg-open"
     public static let browserName = "x-www-browser"
+    /// The name of the interpreter of the entry that stands in for Rosetta's
+    /// (docs/decisions/0028-rosetta.md, decision 5), linked under `/run/maw` by the initramfs.
+    public static let rosettaMissingName = "rosetta-missing"
     /// Every name that the agent links under `/usr/local/bin`, after `mawpath`.
     public static let linkedNames = [macName, copyName, pasteName, openName, browserName]
 
     case serve
     case selfTest
     case mountMacShare(root: String, tag: String)
+    /// `mount-rosetta-share <root> <tag>`: mounts Rosetta's share at `<root>/run/maw/rosetta`,
+    /// from the initramfs (`RosettaShareMount`).
+    case mountRosettaShare(root: String, tag: String)
+    /// The binary was started as `rosetta-missing`, in place of an x86_64 program, because
+    /// Rosetta is missing: it names the cause and exits with status 126.
+    case rosettaMissing
     /// `network-dns`: writes the drop-ins that turn off DHCP and router-advertised DNS for
     /// every `.network` file (`NetworkDNS`), from the boot's unit before systemd-networkd.
     case networkDNS
@@ -155,9 +164,11 @@ public enum AgentCommand: Equatable, Sendable {
     /// The binary was started as `mac` or as `mac-exec`, the `binfmt_misc` interpreter of
     /// Mach-O files (`MacClient`).
     case mac(MacClient.Mode)
-    /// `binfmt-entries <directory>`: writes maw's `binfmt_misc` entries there, from the
-    /// initramfs before systemd starts (`BinfmtEntry`).
-    case binfmtEntries(directory: String)
+    /// `binfmt-entries <directory> [<root>]`: writes maw's `binfmt_misc` entries there, from the
+    /// initramfs before systemd starts (`BinfmtEntry`). With `<root>`, also Rosetta's entry, or
+    /// the one that stands in for it, from the kernel command line and whether Rosetta's
+    /// interpreter is mounted under `<root>`.
+    case binfmtEntries(directory: String, root: String?)
     case version
     case usage(status: Int32)
 
@@ -182,6 +193,10 @@ public enum AgentCommand: Equatable, Sendable {
         }
         if name == Self.macInterpreterName {
             self = .mac(.binfmt)
+            return
+        }
+        if name == Self.rosettaMissingName {
+            self = .rosettaMissing
             return
         }
         switch name {
@@ -210,11 +225,20 @@ public enum AgentCommand: Equatable, Sendable {
             self =
                 operands.count == 2
                 ? .mountMacShare(root: operands.first!, tag: operands.last!) : .usage(status: 64)
+        case "mount-rosetta-share":
+            let operands = arguments.dropFirst()
+            self =
+                operands.count == 2
+                ? .mountRosettaShare(root: operands.first!, tag: operands.last!)
+                : .usage(status: 64)
         case "network-dns":
             self = arguments.count == 1 ? .networkDNS : .usage(status: 64)
         case "binfmt-entries":
-            self =
-                arguments.count == 2 ? .binfmtEntries(directory: arguments[1]) : .usage(status: 64)
+            switch arguments.count {
+            case 2: self = .binfmtEntries(directory: arguments[1], root: nil)
+            case 3: self = .binfmtEntries(directory: arguments[1], root: arguments[2])
+            default: self = .usage(status: 64)
+            }
         case LoginShellHelper.subcommand:
             self = .loginShell(Array(arguments.dropFirst()))
         default:

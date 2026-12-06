@@ -116,7 +116,22 @@ import Testing
         #expect(AgentCommand(argv: ["/sbin/maw-agent", "self-test"]) == .selfTest)
         #expect(
             AgentCommand(argv: ["/sbin/maw-agent", "binfmt-entries", "/sysroot/run/binfmt.d"])
-                == .binfmtEntries(directory: "/sysroot/run/binfmt.d"))
+                == .binfmtEntries(directory: "/sysroot/run/binfmt.d", root: nil))
+        #expect(
+            AgentCommand(
+                argv: ["/sbin/maw-agent", "binfmt-entries", "/sysroot/run/binfmt.d", "/sysroot"])
+                == .binfmtEntries(directory: "/sysroot/run/binfmt.d", root: "/sysroot"))
+        #expect(
+            AgentCommand(argv: [
+                "/sbin/maw-agent", "mount-rosetta-share", "/sysroot", "maw-rosetta",
+            ])
+                == .mountRosettaShare(root: "/sysroot", tag: "maw-rosetta"))
+        #expect(
+            AgentCommand(argv: ["/sbin/maw-agent", "mount-rosetta-share", "/sysroot"])
+                == .usage(status: 64))
+        // The interpreter of the entry that stands in for Rosetta's, by its link.
+        #expect(AgentCommand(argv: ["/run/maw/rosetta-missing"]) == .rosettaMissing)
+        #expect(AgentCommand(argv: ["/run/maw/rosetta-missing", "/tmp/x86"]) == .rosettaMissing)
         #expect(
             AgentCommand(argv: ["/sbin/maw-agent", "mount-mac-share", "/sysroot", "maw-mac"])
                 == .mountMacShare(root: "/sysroot", tag: "maw-mac"))

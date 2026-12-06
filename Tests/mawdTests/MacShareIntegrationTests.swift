@@ -71,7 +71,7 @@ struct MacShareIntegrationTests {
         #expect(line.contains("uid=\(ids[0])") && line.contains("gid=\(ids[1])"), "\(line)")
 
         let console = maw.consoleLogLines(of: maw.distribution)
-        #expect(console.contains("maw-initramfs: virtiofs tags: maw-mac"))
+        #expect(MawIntegration.virtiofsTags(console).contains { $0.contains("maw-mac") })
         #expect(
             console.contains(
                 "maw-initramfs: /mnt/mac: mounted the share maw-mac; files show as \(maw.user)'s"
@@ -98,11 +98,11 @@ struct MacShareIntegrationTests {
             for: try DistroName(maw.distribution), in: maw.logDirectory)
         let lines = try String(contentsOf: installation, encoding: .utf8)
             .split(whereSeparator: \.isNewline).map(String.init)
-        #expect(lines.contains("maw-initramfs: virtiofs tags: none"))
-        #expect(!lines.contains { $0.contains("maw-mac") })
+        #expect(MawIntegration.virtiofsTags(lines).contains(["none"]))
+        #expect(!lines.contains { $0.contains("maw-mac") || $0.contains("maw-rosetta") })
         #expect(
-            maw.consoleLogLines(of: maw.distribution).contains(
-                "maw-initramfs: virtiofs tags: maw-mac"))
+            MawIntegration.virtiofsTags(maw.consoleLogLines(of: maw.distribution))
+                .contains { $0.contains("maw-mac") })
     }
 
     /// A mount point that is a link is refused; the machine boots, sessions work, the console
