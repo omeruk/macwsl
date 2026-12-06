@@ -191,12 +191,69 @@ this branch's daemon against `main`'s guest files covers the first.
 6. **What the guest learns.** Only what the daemon writes on the kernel command line: whether
    the share is there, why not, and the distribution's name.
 
+## The owner's official run
+
+The owner ran `caffeinate -dims scripts/measure-rosetta.sh` on 2026-12-06 at 12:14:35Z, after a
+restart, under the conditions of [0020](0020-distribution-figures.md), "Official measurements",
+through the test daemon, on the Mac described above. The run was at commit `c53810b`, with the
+guest files of `2c4bfc5` (Guest run 47554964262); no later commit changes the guest files. The
+load average at the start was 1.58, 15.68, 15.26: the one-minute figure was under 2, and the 5-
+and 15-minute figures were still high from the restart. The load average at the end was not
+recorded, because the script printed it only at the start; it now prints a line at the end as
+well. Each measurement ran in 5 boots; a figure is the median of the 5, with the slowest in
+parentheses. All four measurements passed, and nothing was left behind.
+
+| Measurement | Target | Result |
+|---|---|---|
+| Cold start to a prompt, with the share and the entry, against `mawd serve --without-rosetta` | adds under 20 ms | 875.437 ms (905.340 ms) against 884.864 ms (897.766 ms), so -9.4 ms: met |
+| `x86_64-fixture`, first run after a boot | report | 3.796 ms (7.988 ms) |
+| `x86_64-fixture`, median of 20 warm runs per boot | report | 2.502 ms (2.671 ms) |
+| `x86_64-fixture`, slowest warm run per boot | report | 589.452 ms (1,215.219 ms) |
+| `arm64-counterpart`, first run after a boot | report | 0.402 ms (0.417 ms) |
+| `arm64-counterpart`, median of 20 warm runs per boot | report | 0.319 ms (0.364 ms) |
+| `arm64-counterpart`, slowest warm run per boot | report | 0.429 ms (1,153.934 ms) |
+| `availability`, 20 calls | report | 1.375 µs (29.000 µs) |
+| Clean shutdown, with the share | report | 6,040 ms (6,562 ms); 3 of 5 ended with the stop request |
+| Clean shutdown, `mawd serve --without-rosetta` | report | 472 ms (6,591 ms); 2 of 5 ended with the stop request |
+
+The difference between the two shutdown medians is not Rosetta's cost. The times fall into two
+groups, about 0.4 to 0.5 s, when the agent's shutdown completed, and about 6.0 to 6.6 s, when the
+guest did not power off within 5,000 ms of the agent's acknowledgement and the daemon ended it
+with Virtualization.framework's stop request; the median falls in whichever group holds three of
+the five. In the development runs the stop request ended 6 of 15 shutdowns with the share and 3
+of 15 without. `docs/known-limitations.md` records it under phase 12b ("Some shutdowns soon
+after a boot take about 2.6 s.").
+
+**The slowest warm runs.** In 3 of the 5 boots, one of the 20 warm runs of `x86_64-fixture` took
+684.310, 589.452, and 1,215.219 ms, and in 1 of the 5, one of `arm64-counterpart` took
+1,153.934 ms, while the medians of the warm runs were 2.502 and 0.319 ms. The development run of
+the same measurements, on 2026-12-06 at 10:44:46Z at `72ea3e5` with a one-minute load average
+of 3.37, showed the same kind of outlier once: `arm64-counterpart` 424.442 ms in 1 of 5 boots,
+with the slowest warm run of `x86_64-fixture` at most 5.893 ms. The outliers therefore occur
+with both programs, the native one included, and are not the translation's. What the
+measurement does (`Tests/mawdTests/RosettaMeasurements.swift`, `measuresTheFixture`) bounds the
+possible causes but does not establish one:
+
+- It times each run with `date +%s%N`, the wall clock, so a step of the guest's clock during a
+  run adds to that run. The guest's clock starts from `maw.clock`, the Mac's time in whole
+  seconds (`Guest/initramfs/init`), and `systemd-timesyncd` may step it once it reaches its time
+  server; decision record 0013, item 7, found that its first lookup usually takes about 5.5 s,
+  which would put most steps after these runs. No record of the steps exists for this run.
+- It starts the runs as soon as `systemd-binfmt` is active, shortly after the boot, while
+  systemd may still be starting other services, so a stall of the guest during that start
+  would also show here. The warm runs of `x86_64-fixture` come first, and so earlier in the
+  boot than those of `arm64-counterpart`.
+
+The run's logs were removed because nothing was left behind, so neither cause can be checked
+against it. `docs/known-limitations.md` records the outliers under phase 12b.
+
 ## Consequences
 
 - x86_64 Linux programs, static or dynamic, run in every distribution on a Mac with Rosetta; a
   dynamic one needs its x86_64 libraries in the distribution, which maw does not provide.
 - `setuid` and `setgid` x86_64 programs run without their privilege, and execute-only x86_64
-  programs probably do not run (see the integration test).
+  programs do not run: Rosetta cannot read them, and exits with status 133
+  (`RosettaIntegrationTests.runsSetuidProgramsWithTheCallersRights`).
 - An x86_64 program run as the first command of a stopped distribution can fail until
   systemd-binfmt has run, as a Mach-O file can.
 - There is no translation cache and no switch per distribution until phase 12.
