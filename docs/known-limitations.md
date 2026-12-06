@@ -595,6 +595,20 @@ from `main`.
     "Verification".
   - **Phase:** 12b. Repeating the test on a loaded machine with the shell's output and the
     session's state recorded at the deadline would show which of the two it is.
+- **`LocalShellSessionTests.reportsAForegroundProcess` failed once in CI to get a
+  pseudo-terminal.**
+  - **Seen:** In CI run 47682219351, at `a335e79` on `main`, job "Terminal app", step `swift test
+    -Xswiftc -warnings-as-errors --skip "/Latency/"`, the log shows:
+    `✘ Test reportsAForegroundProcess() recorded an issue at LocalShellSessionTests.swift:83:6:
+    Caught error: .startFailed(reason: "no pseudo-terminal is available: Device not
+    configured")`. The local shell's session did not start, because opening a pseudo-terminal
+    failed with `ENXIO`; the other 289 tests of the run passed. The cause is not known: the
+    runner may have run out of pseudo-terminals while other tests held theirs, or failed to
+    give one for another reason.
+  - **Evidence:** CI run 47682219351, job "Terminal app";
+    `App/MawTerminalKit/Tests/MawTerminalKitTests/LocalShellSessionTests.swift:83`.
+  - **Phase:** 12b. Recording how many pseudo-terminals the test process holds when a start
+    fails, and the runner's limit, would show whether the tests exhaust them.
 
 - **A session takes about 8 to 12 ms longer while 256 forwarded connections are held open, and
   most of that cost is not located.**
@@ -747,24 +761,6 @@ from `main`.
     `.enabled(if:)` trait.
   - **Phase:** None; a stand-in that does not need `jq` would also leave the script's filter
     untested.
-- **Two unit tests still wait on the real clock for a frame that comes at once.**
-  - **Seen:** `DNSRelayTests` waits by a number of short waits since the pull request that fixed
-    its failures in CI 47640798794 and 47652063393, but two real-clock limits remain. The
-    relay's own side of the version exchange gives up after `DNSRelay.channelOpenTimeout`, 5
-    seconds, which the tests cannot set: a delay of the test process of more than 5 seconds
-    inside that exchange, after the relay has sent its version and request and before it has
-    read the fake agent's version, makes the relay close the channel and open another, while
-    `FakeAgent` has already taken the closed one, so that `waitForChannel()` succeeds and the
-    next `answer()` finds the channel closed. `ChannelLinkTests.firstFrame(of:)` gives up when
-    a 5-second `Task.sleep` ends first, so a delay of more than 5 seconds after the link starts
-    can end the wait before a frame that had already arrived is handed on. Neither was seen
-    to fail.
-  - **Evidence:** A review of the pull request that changed `DNSRelayTests`;
-    `Sources/MawDaemonKit/DNSRelay.swift:92`;
-    `Tests/MawDaemonKitTests/ChannelLinkTests.swift:16`.
-  - **Phase:** None. A `channelOpenTimeout` in `DNSRelay.Environment`, which the tests set to
-    an hour, changes the relay and awaits the owner's decision; `firstFrame(of:)` can wait by a
-    number of short waits, as `DNSRelayTests` does.
 - **`MacClientBuiltInTests.seesAnOutputWhoseReaderHasGone` fails when another test forks.**
   - **Seen:** The test closes a pipe's read end and expects `MacClient.outputIsBroken` to see
     the reader gone at once. A `fork` on another thread of the test process copies the read end
