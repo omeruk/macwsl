@@ -10,16 +10,26 @@ import os
 /// The daemon's side of the DNS channel, with the test as the guest agent at the other end of
 /// a socket pair and a resolver that answers from a table.
 ///
-/// No wait of these tests depends on how long CI leaves the test process without running it.
-/// `eventually` and `FakeAgent.answer()` give up after a number of short waits, not at a
-/// deadline, so that a delay of the process uses up one wait, however long it is; and the
-/// relay's answer deadline and count line, which run on the real clock, are set beyond any
-/// delay within a run. Before, both waits ended 10 seconds after they began: when CI delayed
-/// the test past that, `waitForChannel` returned false although the channel was open
-/// (CI 47640798794 and 47652063393, first attempts).
+/// The tests' own waits do not depend on how long CI leaves the test process without running
+/// it. `eventually` and `FakeAgent.answer()` give up after a number of short waits, not at a
+/// deadline, so that a delay of the process uses up one wait, however long it is; the fake
+/// agent's version exchange and the relay's answer deadline and count line, on the real clock,
+/// are set to an hour, beyond any delay within a CI job. Before, both waits ended 10 seconds
+/// after they began: when CI delayed the test past that, `waitForChannel` returned false
+/// although the channel was open (CI 47640798794 and 47652063393, first attempts).
+///
+/// Three waits remain on the real clock: the suite's time limit; the relay's own limit of
+/// 5 seconds for its side of the version exchange (`DNSRelay.channelOpenTimeout`), which
+/// these tests cannot set, so that a delay of more than 5 seconds inside that exchange can
+/// make the relay close the channel that the fake agent has just taken
+/// (`docs/known-limitations.md`); and the limit of the fake agent's writes, which a socket
+/// pair's buffer takes at once.
 @Suite(.serialized, .timeLimit(.minutes(2))) struct DNSRelayTests {
     /// The limit of the fake agent's writes, which a socket pair's buffer always takes at once.
     static let patience = Duration.seconds(10)
+
+    /// The limit of the fake agent's version exchange: an hour, twice CI's job limit.
+    static let exchangeLimit = Duration.seconds(3_600)
 
     /// How many times `eventually` checks its condition, and `FakeAgent.answer()` waits for
     /// a frame, 5 ms apart: at least 10 seconds of the test's own running.
@@ -43,13 +53,14 @@ import os
             }
         }
 
-        /// Takes the relay's side of the version exchange without a deadline of its own: the
-        /// relay either sends its version and request at once or closes the connection, when
-        /// its own exchange fails, which ends these waits.
+        /// Takes the relay's side of the version exchange within `exchangeLimit`, beyond any
+        /// delay of the test: the relay either sends its version and request at once or
+        /// closes the connection when its own exchange fails, which ends these waits sooner.
         private func accept(_ descriptor: OwnedDescriptor) {
+            let deadline = ContinuousClock.now + DNSRelayTests.exchangeLimit
             guard let connection = try? FrameConnection(descriptor),
-                (try? connection.exchangeVersions(until: nil)) != nil,
-                (try? connection.receiveControl(until: nil, expecting: "")) == .dns
+                (try? connection.exchangeVersions(until: deadline)) != nil,
+                (try? connection.receiveControl(until: deadline, expecting: "")) == .dns
             else { return }
             lock.withLock {
                 channel = connection
@@ -123,7 +134,8 @@ import os
     ) throws -> DNSRelay {
         // The answer deadline and the count line run on the real clock: an hour, twice CI's
         // job limit, keeps a delay of the test from passing either. A test that needs the
-        // deadline passes its own.
+        // deadline passes its own, as must a test whose resolver never answers, since
+        // `stop()` does not end an answer that is still waiting.
         var environment = DNSRelay.Environment(
             openChannel: agent.openChannel, resolver: resolver, reopenDelay: .milliseconds(20),
             reportInterval: .seconds(3_600),
