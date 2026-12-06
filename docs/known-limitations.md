@@ -595,6 +595,20 @@ from `main`.
     "Verification".
   - **Phase:** 12b. Repeating the test on a loaded machine with the shell's output and the
     session's state recorded at the deadline would show which of the two it is.
+- **`LocalShellSessionTests.reportsAForegroundProcess` failed once in CI to get a
+  pseudo-terminal.**
+  - **Seen:** In CI run 47682219351, at `a335e79` on `main`, job "Terminal app", step `swift test
+    -Xswiftc -warnings-as-errors --skip "/Latency/"`, the log shows:
+    `✘ Test reportsAForegroundProcess() recorded an issue at LocalShellSessionTests.swift:83:6:
+    Caught error: .startFailed(reason: "no pseudo-terminal is available: Device not
+    configured")`. The local shell's session did not start, because opening a pseudo-terminal
+    failed with `ENXIO`; the other 289 tests of the run passed. The cause is not known: the
+    runner may have run out of pseudo-terminals while other tests held theirs, or failed to
+    give one for another reason.
+  - **Evidence:** CI run 47682219351, job "Terminal app";
+    `App/MawTerminalKit/Tests/MawTerminalKitTests/LocalShellSessionTests.swift:83`.
+  - **Phase:** 12b. Recording how many pseudo-terminals the test process holds when a start
+    fails, and the runner's limit, would show whether the tests exhaust them.
 
 - **A session takes about 8 to 12 ms longer while 256 forwarded connections are held open, and
   most of that cost is not located.**

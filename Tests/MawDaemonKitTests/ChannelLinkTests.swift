@@ -9,10 +9,18 @@ import Testing
 /// The daemon's side of a channel to the agent, with the test as the agent at the other end of
 /// a socket pair.
 @Suite(.timeLimit(.minutes(1))) struct ChannelLinkTests {
-    /// How long a test waits for a frame that should come at once.
+    /// The limit of the test's writes and of the version exchange, whose data the other side
+    /// has already written.
     static let patience = Duration.seconds(5)
 
-    /// The first frame that `link` hands on, or `nil` if none comes within `patience`.
+    /// How many sleeps of 5 ms `firstFrame(of:)` waits: at least 5 seconds of the test's own
+    /// running.
+    static let sleeps = 1_000
+
+    /// The first frame that `link` hands on, or `nil` if none comes within `sleeps` sleeps of
+    /// 5 ms. A number of sleeps, not one sleep of a fixed length on the real clock: a delay of
+    /// the test uses up one sleep, so a frame that arrived meanwhile is handed on before the
+    /// wait ends.
     static func firstFrame(of link: ChannelLink) async -> Frame? {
         await withTaskGroup(of: Frame?.self) { group in
             group.addTask {
@@ -20,7 +28,13 @@ import Testing
                 return nil
             }
             group.addTask {
-                try? await Task.sleep(for: patience)
+                for _ in 0..<sleeps {
+                    do {
+                        try await Task.sleep(for: .milliseconds(5))
+                    } catch {
+                        return nil
+                    }
+                }
                 return nil
             }
             let first = await group.next() ?? nil

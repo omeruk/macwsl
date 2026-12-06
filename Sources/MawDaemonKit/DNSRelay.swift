@@ -17,6 +17,9 @@
             public var openChannel: @Sendable () async throws(MawError) -> OwnedDescriptor
             public var resolver: any SystemDNSResolving
             public var reopenDelay: Duration
+            /// The limit of the relay's side of the version exchange on a new channel, after which
+            /// it closes the channel and opens another.
+            public var channelOpenTimeout: Duration
             public var maximumInFlight: Int
             /// Queries per second, on average, and in a burst.
             public var rate: Int
@@ -34,6 +37,7 @@
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
                 resolver: any SystemDNSResolving, reopenDelay: Duration = .seconds(1),
+                channelOpenTimeout: Duration = .seconds(5),
                 maximumInFlight: Int = AgentProtocol.maximumDNSQueriesInFlight,
                 rate: Int = 500, burst: Int = 1_000, answerTimeout: Duration = .seconds(4),
                 reportInterval: Duration = .seconds(60),
@@ -45,6 +49,7 @@
                 self.openChannel = openChannel
                 self.resolver = resolver
                 self.reopenDelay = reopenDelay
+                self.channelOpenTimeout = channelOpenTimeout
                 self.maximumInFlight = maximumInFlight
                 self.rate = rate
                 self.burst = burst
@@ -88,8 +93,6 @@
                     + "\(serverFailure) SERVFAIL, \(other) refused, not supported, or malformed"
             }
         }
-
-        static let channelOpenTimeout = Duration.seconds(5)
 
         public nonisolated let machine: MachineID
         private let environment: Environment
@@ -177,12 +180,13 @@
                 return isStopped ? nil : "it could not be opened: \(error.description)"
             }
             let connection: FrameConnection
+            let timeout = environment.channelOpenTimeout
             do {
                 connection = try await runOnDedicatedThread {
                     () throws(ConnectionError) -> FrameConnection in
                     let connection = try FrameConnection(descriptor)
                     let version = try connection.exchangeVersions(
-                        until: .now + Self.channelOpenTimeout, thenSending: [.control(.dns)])
+                        until: .now + timeout, thenSending: [.control(.dns)])
                     guard version == ProtocolVersion.current else {
                         throw .versionMismatch(local: ProtocolVersion.current, remote: version)
                     }
