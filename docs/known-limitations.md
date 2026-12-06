@@ -191,16 +191,15 @@ from `main`.
 
 - **A terminal program's process ID can be signaled after it was reaped.**
   - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
-    program at once, but the daemon signals the program's process group until it has seen the
-    monitor end: the signals that the guest forwards, and the SIGHUP at the start of `finish`.
-    After `finish`'s grace, SIGKILL goes only to the groups that still have a member
-    (`MacProgramProcess.groupsWithMembers`), so an empty group's ID is no longer signaled
-    then; a group whose ID another process took during the grace, or between that check and
-    the SIGKILL, would still receive it, since the check does not tell the groups apart. A
-    process that took the ID and leads its own group would receive such a signal;
-    macOS assigns IDs in order up to 99,999, so this needs that many starts within the
-    window, and it reaches only the owner's processes. Pull request #41's code review found
-    it.
+    program at once, but the daemon passes the signals that the guest forwards to the
+    program's process group until it has seen the monitor end. `finish` sends its SIGHUP and,
+    after the grace, its SIGKILL only to the groups that still have a member
+    (`MacProgramProcess.groupsWithMembers`), so it no longer signals an empty group's ID; a
+    group whose ID another process took between that check and each signal would still
+    receive it, since the check does not tell the groups apart. A process that took the ID
+    and leads its own group would receive such a signal; macOS assigns IDs in order up to
+    99,999, so this needs that many starts within the window, and it reaches only the
+    owner's processes. Pull request #41's code review found it.
   - **Phase:** 12b. The monitor could keep the program unreaped until the daemon releases it.
 - **The agent keeps a refused `mac` client after a failed dial-back.**
   - **Seen:** In `Sources/MawAgentKit/InteropServer.swift`, `dial` (line 404), when a
