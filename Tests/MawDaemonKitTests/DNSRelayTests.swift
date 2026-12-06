@@ -12,23 +12,21 @@ import os
 ///
 /// The tests' own waits do not depend on how long CI leaves the test process without running
 /// it. `eventually` and `FakeAgent.answer()` give up after a number of short waits, not at a
-/// deadline, so that a delay of the process uses up one wait, however long it is; the fake
-/// agent's version exchange and the relay's answer deadline and count line, on the real clock,
-/// are set to an hour, beyond any delay within a CI job. Before, both waits ended 10 seconds
-/// after they began: when CI delayed the test past that, `waitForChannel` returned false
-/// although the channel was open (CI 47640798794 and 47652063393, first attempts).
+/// deadline, so that a delay of the process uses up one wait, however long it is; both sides
+/// of the version exchange (the fake agent's and the relay's `channelOpenTimeout`) and the
+/// relay's answer deadline and count line, on the real clock, are set to an hour, beyond any
+/// delay within a CI job. Before, both waits ended 10 seconds after they began: when CI
+/// delayed the test past that, `waitForChannel` returned false although the channel was open
+/// (CI 47640798794 and 47652063393, first attempts).
 ///
-/// Three waits remain on the real clock: the suite's time limit; the relay's own limit of
-/// 5 seconds for its side of the version exchange (`DNSRelay.channelOpenTimeout`), which
-/// these tests cannot set, so that a delay of more than 5 seconds inside that exchange can
-/// make the relay close the channel that the fake agent has just taken
-/// (`docs/known-limitations.md`); and the limit of the fake agent's writes, which a socket
-/// pair's buffer takes at once.
+/// Two waits remain on the real clock: the suite's time limit, and the limit of the fake
+/// agent's writes, which a socket pair's buffer takes at once.
 @Suite(.serialized, .timeLimit(.minutes(2))) struct DNSRelayTests {
     /// The limit of the fake agent's writes, which a socket pair's buffer always takes at once.
     static let patience = Duration.seconds(10)
 
-    /// The limit of the fake agent's version exchange: an hour, twice CI's job limit.
+    /// The limit of both sides of the version exchange, the fake agent's and the relay's: an
+    /// hour, twice CI's job limit.
     static let exchangeLimit = Duration.seconds(3_600)
 
     /// How many times `eventually` checks its condition, and `FakeAgent.answer()` waits for
@@ -132,13 +130,13 @@ import os
         _ agent: FakeAgent, resolver: FakeResolver, lines: Lines = Lines(),
         _ configure: (inout DNSRelay.Environment) -> Void = { _ in }
     ) throws -> DNSRelay {
-        // The answer deadline and the count line run on the real clock: an hour, twice CI's
-        // job limit, keeps a delay of the test from passing either. A test that needs the
-        // deadline passes its own, as must a test whose resolver never answers, since
-        // `stop()` does not end an answer that is still waiting.
+        // The exchange limit, the answer deadline, and the count line run on the real clock: an
+        // hour, twice CI's job limit, keeps a delay of the test from passing any of them. A
+        // test that needs the deadline passes its own, as must a test whose resolver never
+        // answers, since `stop()` does not end an answer that is still waiting.
         var environment = DNSRelay.Environment(
             openChannel: agent.openChannel, resolver: resolver, reopenDelay: .milliseconds(20),
-            reportInterval: .seconds(3_600),
+            channelOpenTimeout: exchangeLimit, reportInterval: .seconds(3_600),
             answerDeadline: { _ in try? await Task.sleep(for: .seconds(3_600)) })
         configure(&environment)
         return DNSRelay(
