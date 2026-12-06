@@ -9,8 +9,21 @@ import os
 
 /// The daemon's side of the DNS channel, with the test as the guest agent at the other end of
 /// a socket pair and a resolver that answers from a table.
+///
+/// No wait of these tests depends on how long CI leaves the test process without running it.
+/// `eventually` and `FakeAgent.answer()` give up after a number of short waits, not at a
+/// deadline, so that a delay of the process uses up one wait, however long it is; and the
+/// relay's answer deadline and count line, which run on the real clock, are set beyond any
+/// delay within a run. Before, both waits ended 10 seconds after they began: when CI delayed
+/// the test past that, `waitForChannel` returned false although the channel was open
+/// (CI 47640798794 and 47652063393, first attempts).
 @Suite(.serialized, .timeLimit(.minutes(2))) struct DNSRelayTests {
+    /// The limit of the fake agent's writes, which a socket pair's buffer always takes at once.
     static let patience = Duration.seconds(10)
+
+    /// How many times `eventually` checks its condition, and `FakeAgent.answer()` waits for
+    /// a frame, 5 ms apart: at least 10 seconds of the test's own running.
+    static let checks = 2_000
 
     /// The agent's side: it accepts the channel and lets the test send queries on it.
     final class FakeAgent: @unchecked Sendable {
@@ -30,11 +43,13 @@ import os
             }
         }
 
+        /// Takes the relay's side of the version exchange without a deadline of its own: the
+        /// relay either sends its version and request at once or closes the connection, when
+        /// its own exchange fails, which ends these waits.
         private func accept(_ descriptor: OwnedDescriptor) {
             guard let connection = try? FrameConnection(descriptor),
-                (try? connection.exchangeVersions(until: .now + DNSRelayTests.patience)) != nil,
-                (try? connection.receiveControl(until: .now + DNSRelayTests.patience, expecting: ""))
-                    == .dns
+                (try? connection.exchangeVersions(until: nil)) != nil,
+                (try? connection.receiveControl(until: nil, expecting: "")) == .dns
             else { return }
             lock.withLock {
                 channel = connection
@@ -57,13 +72,25 @@ import os
             send(.dns(.dnsQuery, tag: tag, message: query.encoded))
         }
 
-        /// The next answer on the channel.
+        /// The next answer on the channel, waited for in up to `checks` waits of 5 ms: a delay
+        /// of the test uses up one wait, and the wait after it still reads an answer that came
+        /// meanwhile.
         func answer() -> (tag: UInt32, response: [UInt8])? {
-            guard let channel = lock.withLock({ channel }),
-                let frame = try? channel.receiveFrame(until: .now + DNSRelayTests.patience),
-                frame.type == .dnsAnswer, let (tag, message) = try? frame.dnsMessage()
-            else { return nil }
-            return (tag, message)
+            guard let channel = lock.withLock({ channel }) else { return nil }
+            for _ in 0..<DNSRelayTests.checks {
+                let frame: Frame
+                do {
+                    frame = try channel.receiveFrame(until: .now + .milliseconds(5))
+                } catch .timedOut {
+                    continue
+                } catch {
+                    return nil
+                }
+                guard frame.type == .dnsAnswer, let (tag, message) = try? frame.dnsMessage()
+                else { return nil }
+                return (tag, message)
+            }
+            return nil
         }
 
         func close() {
@@ -74,13 +101,15 @@ import os
         }
     }
 
+    /// Whether `condition` holds within `checks` checks, 5 ms apart. A number of checks, not a
+    /// deadline: a delay of the test uses up one check, and the check after it still sees what
+    /// happened meanwhile.
     static func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + patience
-        while ContinuousClock.now < deadline {
+        for _ in 0..<checks {
             if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }
-        return false
+        return await condition()
     }
 
     final class Lines: @unchecked Sendable {
@@ -92,8 +121,13 @@ import os
         _ agent: FakeAgent, resolver: FakeResolver, lines: Lines = Lines(),
         _ configure: (inout DNSRelay.Environment) -> Void = { _ in }
     ) throws -> DNSRelay {
+        // The answer deadline and the count line run on the real clock: an hour, twice CI's
+        // job limit, keeps a delay of the test from passing either. A test that needs the
+        // deadline passes its own.
         var environment = DNSRelay.Environment(
-            openChannel: agent.openChannel, resolver: resolver, reopenDelay: .milliseconds(20))
+            openChannel: agent.openChannel, resolver: resolver, reopenDelay: .milliseconds(20),
+            reportInterval: .seconds(3_600),
+            answerDeadline: { _ in try? await Task.sleep(for: .seconds(3_600)) })
         configure(&environment)
         return DNSRelay(
             machine: .distribution(try DistroName("Test")), environment: environment,
