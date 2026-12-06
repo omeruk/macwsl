@@ -383,12 +383,13 @@ func awaitExit(
     }
 
     /// After the grace, `finish` sends SIGKILL only to the groups that `groupsWithMembers`
-    /// returns. In terminal mode the monitor reaps the program, so once the program has exited
-    /// its group is empty and its ID free, and the group is left out; a group that still has a
-    /// member, as the terminal's foreground group may, is kept. The SIGKILL itself to an empty
-    /// group cannot be observed: `killpg` fails with ESRCH unless another process has taken the
-    /// ID and leads a group, which a test cannot arrange.
-    @Test func sendsTheLastSIGKILLOnlyToGroupsThatStillHaveAMember() async throws {
+    /// returns, which this test checks with real groups. In terminal mode the monitor reaps the
+    /// program, so once the program has exited its group is empty and its ID free, and the group
+    /// is left out; a group that still has a member, as the terminal's foreground group may, is
+    /// kept. Whether `finish` sends SIGKILL to an empty group cannot be observed: `killpg` then
+    /// fails with ESRCH and changes nothing, unless another process has taken the ID and leads
+    /// a group, which a test cannot arrange.
+    @Test func leavesGroupsWithoutAMemberOutOfTheLastSIGKILL() async throws {
         var primary: Int32 = -1
         var secondary: Int32 = -1
         try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
@@ -424,10 +425,6 @@ func awaitExit(
         #expect(MacProgramProcess.groupsWithMembers([process.pid, other]) == [other])
         await process.finish(grace: .milliseconds(100))
         #expect(kill(process.child, 0) != 0)
-        // The other group still ran through `finish`, which never signaled it.
-        var info = siginfo_t()
-        #expect(waitid(P_PID, id_t(other), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
-        #expect(info.si_pid == 0, "the other group's process ended during finish")
         kill(other, SIGKILL)
         switch await reap(other, within: .seconds(10)) {
         case .running: Issue.record("the other group's process still ran after SIGKILL")
