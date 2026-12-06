@@ -191,12 +191,38 @@ from `main`.
 
 - **A terminal program's process ID can be signaled after it was reaped.**
   - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
-    program at once, but the daemon signals the program's process group until it has seen the
-    monitor end, and for up to the 2-second grace of `finish`. A process that took the ID and
-    leads its own group would receive it; macOS assigns IDs in order up to 99,999, so this
-    needs that many starts within the window, and it reaches only the owner's processes. Pull
-    request #41's code review found it.
+    program at once, but the daemon passes the signals that the guest forwards to the
+    program's process group until it has seen the monitor end. `finish` sends its SIGHUP and,
+    after the grace, its SIGKILL only to the groups that still have a member
+    (`MacProgramProcess.groupsWithMembers`), so it no longer signals an empty group's ID; a
+    group whose ID another process took between that check and each signal would still
+    receive it, since the check does not tell the groups apart. A process that took the ID
+    and leads its own group would receive such a signal; macOS assigns IDs in order up to
+    99,999, so this needs that many starts within the window, and it reaches only the
+    owner's processes. Pull request #41's code review found it.
   - **Phase:** 12b. The monitor could keep the program unreaped until the daemon releases it.
+- **The agent keeps a refused `mac` client after a failed dial-back.**
+  - **Seen:** In `Sources/MawAgentKit/InteropServer.swift`, `dial` (line 404), when a
+    connection to the host fails, and `handle(_:)`, when no thread can be started for `dial`
+    after `macAccepted` (lines 376 to 381), send the client `macRefused` without setting
+    `client.finished` or calling `client.shutDown()`, as `handle(.macRefused)` does (lines 383
+    to 387). When the client then closes, `serve()` sends a second `macEnd` (lines 205 to
+    208); if the interop channel ends first, `channelEnded()` sends the client a second
+    `macRefused`; and the client's slot among the agent's 64 is held until the client closes.
+    The second `macEnd` is harmless: the daemon ignores a `macEnd` for an ID it no longer has
+    (`Sources/MawDaemonKit/MacProgramHost.swift:272-274`), and the agent's IDs increase, and
+    wrap only after `UInt32.max` requests (`register`,
+    `Sources/MawAgentKit/InteropServer.swift:270-278`). An outside review of commit `b235675`
+    found it.
+  - **Phase:** 12b. Set `finished` and shut the client down on both paths, in the next pull
+    request that changes the guest agent (`Sources/MawAgentKit/**` is a Guest workflow path).
+- **A `mac` client in the background starts a waiting thread on every call to take the
+  terminal.**
+  - **Seen:** `takeTerminal()` (`Sources/MawAgentKit/MacClient.swift:749`) starts a new thread
+    that waits for the foreground on every call while the client is in the background. The
+    extra threads end harmlessly, because the terminal is taken only once. An outside review
+    of commit `b235675` found it.
+  - **Phase:** 12b, in the next pull request that changes the guest agent.
 
 - **A link that another network manager configures can keep the NAT network's DNS server.**
   - **Seen:** maw turns off the DHCP and router-advertised DNS servers through a drop-in for
@@ -1250,6 +1276,15 @@ Deliberate choices that a decision record explains and that no phase plans to ch
   that pass what they did not choose to `xdg-open` or `pbpaste`. For the same reason, a file
   that the guest replaces between the opener's checks and Launch Services' open gains it nothing.
   [Decision record 0026](decisions/0026-clipboard-and-open.md), "Consequences".
+- **A request that the host refuses still counts against the start rate limit.**
+  `InteropPolicy.decide` (`Sources/MawDaemonKit/InteropPolicy.swift:50`) takes a start from the
+  rate limit of 100 starts per second, in bursts of 200 (line 76), before `MacProgramHost`
+  refuses a request as `notShared` (`Sources/MawDaemonKit/MacProgramHost.swift:333`) or as
+  `busy` when the dial-back gate is full (lines 344 to 348), and so before `beginBuiltIn`
+  refuses a clipboard or open request, for example as `busy` (line 750). Such a request has
+  reached the host, so it counts against the limit. An outside review of commit `b235675`
+  found it.
+  [Decision record 0025](decisions/0025-mac-commands.md), "Limits".
 - **Documents saved as packages are not opened.** Pages, Keynote, and Numbers documents saved
   as packages, RTFD documents, and Xcode projects conform to `com.apple.package`, and decision 13
   refuses packages; the same documents saved as a single file are opened.
