@@ -268,14 +268,14 @@ public final class MacProgramProcess: @unchecked Sendable {
     public func finish(grace: Duration = .seconds(2)) async {
         if lock.withLock({ reaped }) { return }
         var targets = groups()
-        if hasExited, groupMembers().isEmpty {
+        if hasExited, groupMembers()?.isEmpty == true {
             targets = []
         }
         for group in targets { _ = killpg(group, SIGHUP) }
         if !targets.isEmpty {
             let deadline = ContinuousClock.now + grace
             while ContinuousClock.now < deadline {
-                if hasExited, groupMembers().isEmpty { break }
+                if hasExited, groupMembers()?.isEmpty == true { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
             for group in Self.groupsWithMembers(targets) { _ = killpg(group, SIGKILL) }
@@ -295,9 +295,10 @@ public final class MacProgramProcess: @unchecked Sendable {
         }
     }
 
-    /// The processes other than the program itself in its process group that have not exited.
-    func groupMembers() -> [pid_t] {
-        (Self.members(ofGroup: pid) ?? []).filter { $0 != pid }
+    /// The processes other than the program itself in its process group that have not exited,
+    /// or `nil` if they cannot be listed, which `finish` does not take for an empty group.
+    func groupMembers() -> [pid_t]? {
+        Self.members(ofGroup: pid)?.filter { $0 != pid }
     }
 
     /// The groups among `groups` that still have a member that has not exited: those that
