@@ -87,9 +87,22 @@ import Testing
         #expect((without as? Serve)?.withoutRosetta == true)
         let notInstalled = try Mawd.parseAsRoot(["serve", "--rosetta-not-installed"])
         #expect((notInstalled as? Serve)?.rosettaNotInstalled == true)
+        let shareFails = try Mawd.parseAsRoot(["serve", "--rosetta-share-fails"])
+        #expect((shareFails as? Serve)?.rosettaShareFails == true)
         let neither = try Mawd.parseAsRoot(["serve"])
         #expect((neither as? Serve)?.withoutRosetta == false)
         #expect((neither as? Serve)?.rosettaNotInstalled == false)
+        #expect((neither as? Serve)?.rosettaShareFails == false)
+    }
+
+    /// The Rosetta options contradict one another, so `serve` accepts at most one.
+    @Test func rejectsTwoRosettaOptions() {
+        let options = ["--without-rosetta", "--rosetta-not-installed", "--rosetta-share-fails"]
+        for (index, first) in options.enumerated() {
+            for second in options[(index + 1)...] {
+                #expect(failure("serve", first, second)?.contains("at most one") == true)
+            }
+        }
     }
 
     /// `mawd install` accepts neither option, so neither can reach the LaunchAgent.
@@ -102,6 +115,7 @@ import Testing
         #expect(failure("install", "--without-interop") != nil)
         #expect(failure("install", "--without-rosetta") != nil)
         #expect(failure("install", "--rosetta-not-installed") != nil)
+        #expect(failure("install", "--rosetta-share-fails") != nil)
         #expect(failure("install", "--pasteboard-name", "p") != nil)
         #expect(failure("install", "--opener-record", "/tmp/r") != nil)
         #expect(failure("install", "--session-state-file", "/tmp/s") != nil)

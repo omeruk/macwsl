@@ -154,7 +154,9 @@
         /// The factory for the daemon's machines: the initramfs machine, and one machine per
         /// installed distribution, which boots its disk with systemd (decision record 0013) and
         /// mounts `macHome` at `/mnt/mac` (decision record 0021). `macHome` is `nil` only for
-        /// the measurements (`mawd serve --without-mac-share`).
+        /// the measurements (`mawd serve --without-mac-share`). `rosettaShareFails` makes the
+        /// configuration of Rosetta's share fail, for the integration tests
+        /// (`mawd serve --rosetta-share-fails`).
         public static func factory(
             kernelDirectory: URL, logDirectory: URL, store: DistributionStore, log: DaemonLog,
             canRunVirtualMachines: Bool, samplesWithInfo: Bool = false,
@@ -162,7 +164,7 @@
             forwardingChanged: @escaping @Sendable () -> Void = {},
             dnsResolver: (any SystemDNSResolving)? = nil, interop: InteropFactory? = nil,
             rosetta: (any RosettaPlatform)? = nil,
-            rosettaFailures: RosettaFailures = RosettaFailures()
+            rosettaFailures: RosettaFailures = RosettaFailures(), rosettaShareFails: Bool = false
         ) -> MachineFactory {
             { (machine: MachineID) throws(MawError) -> any MachineHandle in
                 guard canRunVirtualMachines else {
@@ -212,7 +214,15 @@
                         rosetta: .missing(.shareFailed))
                     return try RosettaFallbackHandle(
                         machine: machine, name: name,
-                        withShare: { () throws(MawError) in try make(withShare) },
+                        withShare: { () throws(MawError) in
+                            // mawd serve --rosetta-share-fails, for the integration tests.
+                            if rosettaShareFails {
+                                throw .invalidVMConfiguration(
+                                    reason: "Rosetta's share was refused for a test "
+                                        + "(mawd serve --rosetta-share-fails)")
+                            }
+                            return try make(withShare)
+                        },
                         withoutShare: { () throws(MawError) in try make(withoutShare) },
                         failures: rosettaFailures, log: log)
                 }

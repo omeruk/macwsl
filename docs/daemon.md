@@ -408,6 +408,10 @@ its own, so that it never shares a file with a distribution's console log: a dis
 - **`--rosetta-not-installed`** is a hidden option of `mawd serve` for the integration tests
   only: distribution machines start as if Rosetta were not installed, so that the entry that
   stands in for Rosetta's can be tested on any Mac. `mawd install` neither accepts nor writes it.
+- **`--rosetta-share-fails`** is a hidden option of `mawd serve` for the integration tests only:
+  the configuration of Rosetta's share fails, as if Virtualization.framework had refused it, so
+  that the start without the share can be tested on any Mac. `mawd install` neither accepts nor
+  writes it. `mawd serve` accepts at most one of the three Rosetta options.
 - **`--pasteboard-name <name>`, `--opener-record <file>`, and `--session-state-file <file>`**
   are hidden options of `mawd serve` for the integration tests only: the clipboard requests use
   a pasteboard of that name instead of the general one, open requests are appended to the file

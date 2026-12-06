@@ -284,6 +284,52 @@ struct RosettaIntegrationTests {
         try await restart()
     }
 
+    /// With `mawd serve --rosetta-share-fails`, the machine cannot be configured with the share
+    /// and is started once more without it (docs/decisions/0028-rosetta.md, decision 6): it
+    /// runs, the entry that stands in for Rosetta's names the daemon's log, and `maw --status`
+    /// names the distribution until a start with the share.
+    @Test func startsWithoutTheShareWhenItFails() async throws {
+        defer { try? maw.reinstallDaemon() }
+        try await maw.registerDaemon(["--rosetta-share-fails"])
+        try await restart()
+        try await maw.withMacDirectory { mac, linux in
+            try Self.copyFixtures(to: mac)
+            _ = try await registeredEntries()
+            let stub = try await entry("maw-rosetta")
+            #expect(stub.contains("interpreter /run/maw/rosetta-missing"), "\(stub)")
+            #expect(
+                MawIntegration.virtiofsTags(maw.consoleLogLines(of: maw.distribution)).last
+                    == ["maw-mac"])
+            let configured = try maw.daemonLogLines(
+                since: "\(maw.distribution): could not be configured with Rosetta's share")
+            #expect(
+                configured.contains {
+                    $0.contains("\(maw.distribution): started without Rosetta's share")
+                },
+                "\(configured)")
+
+            let run = try await maw.session(["-e", "\(linux)/x86_64-fixture"])
+            #expect(run.status == 126)
+            #expect(run.output.isEmpty)
+            #expect(
+                run.standardError.contains("could not give Rosetta to this distribution"),
+                "\(run.standardError)")
+            #expect(run.standardError.contains("mawd.log"))
+
+            let status = try await maw.run(["--status"])
+            #expect(
+                status.output.contains("could not be given to \(maw.distribution)"),
+                "\(status.output)")
+        }
+        try await restart()
+        // With the daemon's usual options again, the next start has the share, and clears the
+        // distribution from the status.
+        try maw.reinstallDaemon()
+        _ = try await registeredEntries()
+        let status = try await maw.run(["--status"])
+        #expect(status.output.contains("Rosetta: installed."), "\(status.output)")
+    }
+
     // MARK: Shutdown
 
     /// A machine with the share and the entry shuts down cleanly: the console shows no failed

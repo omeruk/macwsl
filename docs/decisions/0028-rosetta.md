@@ -154,9 +154,11 @@ distribution only. The x86_64 programs were the hand-written fixtures of
    root's runtime connects to whoever holds it. The Unix-socket mode gives no user but root a
    cache. `docs/known-limitations.md` records the cache under phase 12.
 9. **Hidden options of `mawd serve`**, which `mawd install` neither accepts nor writes:
-   `--without-rosetta` (no share and no Rosetta argument, the measurements' baseline) and
+   `--without-rosetta` (no share and no Rosetta argument, the measurements' baseline),
    `--rosetta-not-installed` (machines start as if `availability` were `notInstalled`, so the
-   integration tests reach the stub on any Mac).
+   integration tests reach the stub on any Mac), and `--rosetta-share-fails` (the share's
+   configuration fails, so the integration tests reach the start without the share). `mawd
+   serve` accepts at most one of them.
 
 ## Compatibility
 

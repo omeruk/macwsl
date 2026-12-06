@@ -70,6 +70,13 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("rosetta-not-installed"), help: .hidden)
     var rosettaNotInstalled = false
 
+    /// For the integration tests only: the configuration of Rosetta's share fails, as if
+    /// Virtualization.framework had refused it, so that the start without the share
+    /// (docs/decisions/0028-rosetta.md, decision 6) can be tested on any Mac. `mawd install`
+    /// neither accepts nor writes it.
+    @Flag(name: .customLong("rosetta-share-fails"), help: .hidden)
+    var rosettaShareFails = false
+
     /// For the integration tests only: the clipboard requests use a pasteboard of this unique
     /// name instead of the general one. `mawd install` neither accepts nor writes it
     /// (docs/decisions/0026-clipboard-and-open.md, decision 8).
@@ -141,6 +148,11 @@ struct Serve: AsyncParsableCommand {
     func validate() throws {
         if let sampleInterval, sampleInterval < 100 {
             throw ValidationError("--sample-interval-ms must be at least 100.")
+        }
+        if [withoutRosetta, rosettaNotInstalled, rosettaShareFails].filter({ $0 }).count > 1 {
+            throw ValidationError(
+                "Use at most one of --without-rosetta, --rosetta-not-installed, and "
+                    + "--rosetta-share-fails.")
         }
     }
 
@@ -221,7 +233,8 @@ struct Serve: AsyncParsableCommand {
                 forwardingChanged: { changesContinuation.yield() },
                 dnsResolver: withoutDNS ? nil : MacDNSResolver(),
                 interop: withoutInterop ? nil : Self.interop(services: services),
-                rosetta: withoutRosetta ? nil : rosettaPlatform, rosettaFailures: rosettaFailures),
+                rosetta: withoutRosetta ? nil : rosettaPlatform, rosettaFailures: rosettaFailures,
+                rosettaShareFails: rosettaShareFails),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
         let sampler = FigureSampler(
