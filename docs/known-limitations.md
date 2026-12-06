@@ -653,6 +653,19 @@ from `main`.
     pull request 48, note 12.
   - **Phase:** None; a run of the Rosetta tests on a Mac with macOS 14 to 26 would settle it, at
     the latest in phase 12b's beta testing.
+- **Guest files do not recognize a reason for a missing Rosetta that a newer daemon adds.**
+  - **Seen:** Found in the code review of phase 10; not reproduced. The guest reads
+    `maw.rosetta-missing=<reason>` into one of the reasons it knows, and drops a reason it does
+    not know, so it writes no `maw-rosetta.conf`: an x86_64 program then fails with the kernel's
+    `Exec format error` instead of the message of the entry that stands in for Rosetta's. No
+    daemon sends another reason yet, and a release installs a daemon and its guest files
+    together, so only a daemon newer than its guest files, as in development, could show it.
+  - **Evidence:** `Rosetta.CommandLine` in `Sources/MawCore/Rosetta.swift` and
+    `BinfmtEntry.rosettaEntry(commandLine:interpreterMounted:)` in
+    `Sources/MawCore/BinfmtEntry.swift`; decision record 0028, "Compatibility".
+  - **Phase:** None; the phase that adds a reason should have the guest write the entry that
+    stands in for Rosetta's, with its general message, for a reason it does not know, and ship
+    those guest files before a daemon that sends the reason.
 - **Dynamic x86_64 programs and x86_64 containers are not tested.**
   - **Seen:** The tests run hand-written static x86_64 programs only. A dynamic one needs x86_64
     libraries that the image does not have, and multiarch `apt` and x86_64 containers in Docker
