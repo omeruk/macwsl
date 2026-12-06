@@ -15,10 +15,10 @@ import Testing
             [boot]
             command = echo hi
             [ User ]
-              Default="omer"\r
+              Default="deniz"\r
             """
         let conf = MawConf(parsing: text)
-        #expect(conf.defaultUser == "omer")
+        #expect(conf.defaultUser == "deniz")
         #expect(conf.values["boot.command"] == "echo hi")
     }
 
@@ -50,7 +50,7 @@ import Testing
 
             [user]
             ; the account I work in
-            default = omer
+            default = deniz
             [automount]
             enabled = false
             """
@@ -77,9 +77,9 @@ import Testing
     /// The parser keeps the last `default` of the `[user]` sections, so that is the line
     /// replaced; an earlier one stays as it is.
     @Test func replacesTheDefaultThatTheParserReads() throws {
-        let text = "[user]\ndefault = omer\n[boot]\n[user]\ndefault = zeynep\n"
+        let text = "[user]\ndefault = deniz\n[boot]\n[user]\ndefault = zeynep\n"
         let changed = try #require(MawConf.settingDefaultUser("ayse", in: text))
-        #expect(changed == "[user]\ndefault = omer\n[boot]\n[user]\ndefault = ayse\n")
+        #expect(changed == "[user]\ndefault = deniz\n[boot]\n[user]\ndefault = ayse\n")
         #expect(MawConf(parsing: changed).defaultUser == "ayse")
     }
 
