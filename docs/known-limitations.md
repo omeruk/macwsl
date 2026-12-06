@@ -195,7 +195,9 @@ from `main`.
     monitor end: the signals that the guest forwards, and the SIGHUP at the start of `finish`.
     After `finish`'s grace, SIGKILL goes only to the groups that still have a member
     (`MacProgramProcess.groupsWithMembers`), so an empty group's ID is no longer signaled
-    then. A process that took the ID and leads its own group would receive such a signal;
+    then; a group whose ID another process took during the grace, or between that check and
+    the SIGKILL, would still receive it, since the check does not tell the groups apart. A
+    process that took the ID and leads its own group would receive such a signal;
     macOS assigns IDs in order up to 99,999, so this needs that many starts within the
     window, and it reaches only the owner's processes. Pull request #41's code review found
     it.
