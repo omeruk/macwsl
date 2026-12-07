@@ -119,7 +119,8 @@ debug build:
    session, an open forwarded connection, or a running Mac program, clipboard, or open request;
    a forwarded listener alone does not keep it running. The machine's and the daemon's idle
    timers run on `SuspendingClock`, which does not count time asleep, so that a user who opens
-   the lid finds what was running before. The daemon logs why a machine stopped, as before.
+   the lid finds what was running before. Uptimes stay on `ContinuousClock`, as before, and
+   count time asleep. The daemon logs why a machine stopped, as before.
    What the timers do between the Mac's `willSleep` and `didWake` is pull request D's, in
    `docs/decisions/0030-guest-settings-and-lifecycle.md`.
 

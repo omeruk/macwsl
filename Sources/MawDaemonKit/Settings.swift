@@ -44,6 +44,15 @@
             return copy
         }
 
+        /// The settings with the distribution's own `interop` and `rosetta`, where it has them,
+        /// in place of the file's: the values that its machine runs with.
+        public func withSwitches(of metadata: DistroMetadata?) -> MawSettings {
+            var copy = self
+            copy.interop = metadata?.interop ?? interop
+            copy.rosetta = metadata?.rosetta ?? rosetta
+            return copy
+        }
+
         /// The settings' names, as the file and the messages write them.
         public enum Key: String, CaseIterable, Sendable {
             case memory, processors, swap, vmIdleTimeout, daemonIdleTimeout, diskSync, macShare
@@ -187,7 +196,8 @@
 
         /// Sets `key` from `value`, or returns what is wrong with it and the fix.
         mutating func set(_ key: Key, to value: String, host: SettingsHost) -> String? {
-            if value.isEmpty {
+            // Empty is macShareFolders' default, which this version applies.
+            if value.isEmpty, key != .macShareFolders {
                 return "\(key.rawValue) has no value. Give one, or remove the line."
             }
             switch key {
@@ -259,7 +269,7 @@
                 if share != .readWrite { return Self.notYet(key, "set it to readWrite") }
             case .macShareFolders:
                 macShareFolders = value
-                return Self.notYet(key, nil)
+                return value.isEmpty ? nil : Self.notYet(key, "leave it empty")
             case .localhostForwarding, .dnsTunneling, .interop, .rosetta:
                 guard let enabled = Self.choice(value, of: Bool.self) else {
                     return Self.notAValue(value, key, ["true", "false"])

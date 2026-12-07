@@ -293,6 +293,8 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
         #expect(metadata.defaultUser == "ayse")
         #expect(metadata.macAddress == "02:00:00:00:00:42")
         #expect(metadata.schemaVersion == 2)
+        // Without --set-interop or --set-rosetta, the distribution follows the settings.
+        #expect(metadata.interop == nil && metadata.rosetta == nil)
         #expect(tests.distros.store.defaultDistribution() == Self.copy)
         #expect(tests.operations.operation(on: Self.copy) == nil)
     }
@@ -317,6 +319,18 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
         #expect(summary.defaultUserSource == .fallback)
         #expect(machine.configuration?.mawConf == "[user]\ndefault = root\n")
         #expect(machine.configuration?.defaultUser.lingers == false)
+    }
+
+    /// A switch that the import was given is stored as the distribution's own before its first
+    /// start, `true` as well as `false`, so that the settings do not decide it.
+    @Test func storesTheSwitchesThatWereGiven() async throws {
+        var given = try request()
+        given.interop = true
+        given.rosetta = false
+        _ = try await run(given)
+        let metadata = try #require(try distros.store.metadata(for: Self.copy))
+        #expect(metadata.interop == true)
+        #expect(metadata.rosetta == false)
     }
 
     @Test func takesTheUserOfTheOption() async throws {

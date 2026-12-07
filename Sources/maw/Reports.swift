@@ -153,7 +153,14 @@ enum Reports {
                     + "default, which maw opens without -d.",
                 "",
             ] + table(header + rows).map { "  " + $0 }
-        return lines.joined(separator: "\n") + "\n"
+        let note = list.invalidSettings.map { file in
+            [
+                "",
+                "\(file) has errors, so no distribution can start; maw --status lists them.",
+                "INTEROP and ROSETTA show the defaults, or a distribution's own switch.",
+            ]
+        }
+        return (lines + (options.verbose ? note ?? [] : [])).joined(separator: "\n") + "\n"
     }
 
     /// `maw --list --running` when every installed distribution is stopped.

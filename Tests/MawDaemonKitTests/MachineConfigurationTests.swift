@@ -125,6 +125,32 @@ import Testing
         #expect(lines.all.contains { $0.contains("not started: ~/.mawconfig:3:") })
     }
 
+    /// A distribution that is not installed is reported as such, also while the settings have
+    /// errors; the settings are recorded with the distribution's own switches.
+    @Test func checksTheDistributionBeforeTheSettingsAndRecordsItsSwitches() throws {
+        let distros = try TemporaryStore()
+        let file = distros.home.appending(path: "settings")
+        let reader = SettingsReader(file: file, displayName: "~/.mawconfig")
+        let log = LogLines().log
+        let gone = try DistroName("Gone")
+        try Data("[maw]\nprocessors = 0\n".utf8).write(to: file)
+        #expect(throws: MawError.distributionNotInstalled(gone)) {
+            try VirtualMachineHandle.startInputs(
+                gone, store: distros.store, settings: reader, log: log)
+        }
+
+        try distros.install("Alpha")
+        let alpha = try DistroName("Alpha")
+        try distros.store.set(.rosetta, false, for: alpha)
+        try Data("[maw]\ninterop = false\nprocessors = 1\n".utf8).write(to: file)
+        let (metadata, started) = try VirtualMachineHandle.startInputs(
+            alpha, store: distros.store, settings: reader, log: log)
+        #expect(metadata.name == alpha)
+        #expect(started?.settings.interop == false)
+        #expect(started?.settings.rosetta == false)
+        #expect(started?.settings.processors == 1)
+    }
+
     /// `mawd serve --without-mac-share`, for the measurements: no device and no argument.
     @Test func leavesTheShareOutWhenAskedTo() {
         let configuration = VirtualMachineHandle.distributionConfiguration(

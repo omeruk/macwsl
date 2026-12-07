@@ -23,9 +23,9 @@ enum Action: Equatable, Sendable {
     case export(DistroName, file: String, format: ArchiveFormat)
     /// `--import <distro> <file> [-u <user>] [--set-interop false] [--set-rosetta false]`.
     /// `user` is the default user, which must exist in the archive; `interop` and `rosetta`
-    /// are false with `--set-interop false` and `--set-rosetta false`.
+    /// are the values of `--set-interop` and `--set-rosetta`, or `nil` without them.
     case importDistro(
-        DistroName, file: String, user: String?, interop: Bool = true, rosetta: Bool = true)
+        DistroName, file: String, user: String?, interop: Bool? = nil, rosetta: Bool? = nil)
     /// `--unregister <distro> [--yes]`. `yes` skips the question.
     case unregister(DistroName, yes: Bool)
     case status

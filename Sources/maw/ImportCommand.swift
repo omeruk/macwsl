@@ -22,11 +22,11 @@ struct ImportCommand {
     let name: DistroName
     let file: String
     let user: String?
-    /// False with `--set-interop false`: the distribution may not run Mac programs, from its
-    /// first start on.
-    var interop: Bool = true
-    /// False with `--set-rosetta false`: the distribution's machine gets no Rosetta.
-    var rosetta: Bool = true
+    /// The value of `--set-interop`, stored as the distribution's own switch before its first
+    /// start, or `nil` to follow the settings.
+    var interop: Bool? = nil
+    /// The value of `--set-rosetta`, stored in the same way, or `nil`.
+    var rosetta: Bool? = nil
     /// Connects to the daemon. The tests replace it.
     var connect: @Sendable () async throws(MawError) -> any ImportDaemon = {
         () async throws(MawError) -> any ImportDaemon in

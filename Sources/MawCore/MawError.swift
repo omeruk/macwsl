@@ -632,7 +632,7 @@ extension MawError: LocalizedError {
         case .invalidVMConfiguration, .vmStartFailed, .vmFailed:
             "The console log may contain details."
         case .invalidSettings(let file, _):
-            "Fix \(file) as each line says, then run the command again. README.md, \"Settings\",\n"
+            "Fix \(file) as each line says, then run the command again. README.md, \"Settings\", "
                 + "lists every setting with its values."
         case .guestStopTimedOut:
             "Increase --timeout, or check the console log for what the guest was doing."

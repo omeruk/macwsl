@@ -179,8 +179,12 @@ import Testing
         #expect(
             Self.setting("macShareFolders = Projects").errors == [
                 "~/.mawconfig:2: this version of maw cannot apply macShareFolders yet. Remove the "
-                    + "line."
+                    + "line, or leave it empty."
             ])
+        // Empty is macShareFolders' default; any other setting needs a value.
+        #expect(Self.setting("macShareFolders =").errors == [])
+        #expect(Self.setting("macShareFolders = \"\"").errors == [])
+        #expect(Self.setting("swap =").errors.count == 1)
         #expect(Self.setting("swap = 65GB").errors.count == 1)
     }
 

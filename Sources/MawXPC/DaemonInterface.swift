@@ -477,10 +477,18 @@
         /// installed, otherwise the first installed distribution by name; `nil` with nothing
         /// installed.
         public var defaultDistribution: DistroName?
+        /// How messages name the settings file when it has errors, so that no distribution can
+        /// start and each entry's switches are maw's defaults where it has none of its own;
+        /// `nil` otherwise. Interface version 12.
+        public var invalidSettings: String?
 
-        public init(distributions: [DistributionEntry], defaultDistribution: DistroName?) {
+        public init(
+            distributions: [DistributionEntry], defaultDistribution: DistroName?,
+            invalidSettings: String? = nil
+        ) {
             self.distributions = distributions
             self.defaultDistribution = defaultDistribution
+            self.invalidSettings = invalidSettings
         }
     }
 
@@ -713,17 +721,18 @@
         /// file that the client opened, or `DistroMetadata.ImportOrigin.standardInput`. The
         /// daemon records it and never opens it.
         public var archive: String
-        /// Whether the new distribution may run Mac programs. `false`, from `--set-interop
-        /// false`, is written into `distro.json` at the registration, so that the import's own
-        /// first start already runs without interop (docs/decisions/0025-mac-commands.md).
-        public var interop: Bool
-        /// Whether the new distribution gets Rosetta; `false`, from `--set-rosetta false`, is
-        /// written in the same way. Interface version 12.
-        public var rosetta: Bool
+        /// Whether the new distribution may run Mac programs, from `--set-interop`, or `nil` to
+        /// follow the settings. A value is written into `distro.json` at the registration, so
+        /// that the import's own first start already follows it
+        /// (docs/decisions/0025-mac-commands.md). Optional since interface version 12.
+        public var interop: Bool?
+        /// Whether the new distribution gets Rosetta, from `--set-rosetta`, or `nil` to follow
+        /// the settings; written in the same way. Interface version 12.
+        public var rosetta: Bool?
 
         public init(
-            name: DistroName, user: String?, archive: String, interop: Bool = true,
-            rosetta: Bool = true
+            name: DistroName, user: String?, archive: String, interop: Bool? = nil,
+            rosetta: Bool? = nil
         ) {
             self.name = name
             self.user = user

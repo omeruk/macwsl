@@ -62,6 +62,20 @@ import Testing
 
     // MARK: With distributions installed
 
+    /// While the settings have errors, the verbose list says so under the table.
+    @Test func notesSettingsWithErrorsInTheVerboseList() {
+        var list = Self.noneRunning
+        list.invalidSettings = "~/.mawconfig"
+        let verbose = run(list, ListOptions(verbose: true)).output
+        #expect(
+            verbose.hasSuffix(
+                "\n\n~/.mawconfig has errors, so no distribution can start; maw --status lists "
+                    + "them.\nINTEROP and ROSETTA show the defaults, or a distribution's own "
+                    + "switch.\n"))
+        expectWithinEightyColumns(verbose)
+        #expect(run(list, ListOptions()).output == run(Self.noneRunning, ListOptions()).output)
+    }
+
     @Test func listsTheNamesWithTheDefaultMarked() {
         let result = run(Self.two, ListOptions())
         #expect(

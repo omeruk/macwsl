@@ -203,10 +203,11 @@ struct Serve: AsyncParsableCommand {
         if let file = settingsReader.file {
             log.notice("reading the settings from \(file.path(percentEncoded: false))")
         }
-        // The idle timers do not count time asleep (decision 7).
-        let clock = SuspendingClock()
+        // Uptimes count time asleep; the idle timers do not (decision 7).
+        let clock = ContinuousClock()
+        let idleClock = SuspendingClock()
         let lifetime = DaemonLifetime(
-            clock: clock,
+            clock: clock, idleClock: idleClock,
             readIdleTimeout: { [settings] in
                 settings.daemonIdleTimeout.map { .seconds($0) }
                     ?? settingsReader.read().settings.daemonIdleTimeout
@@ -237,7 +238,8 @@ struct Serve: AsyncParsableCommand {
             rosettaNotInstalled ? NotInstalledRosettaPlatform(base: systemRosetta) : systemRosetta
         let rosettaFailures = RosettaFailures()
         let registry = MachineRegistry(
-            clock: clock, idleTimeout: settings.machineIdleDuration, log: log,
+            clock: clock, idleClock: idleClock, idleTimeout: settings.machineIdleDuration,
+            log: log,
             factory: VirtualMachineHandle.factory(
                 kernelDirectory: paths.kernelDirectory, logDirectory: settings.logDirectoryURL,
                 store: store, log: log, canRunVirtualMachines: canRunVirtualMachines,
@@ -255,7 +257,7 @@ struct Serve: AsyncParsableCommand {
         let sampler = FigureSampler(
             clock: clock, registry: registry, store: store,
             interval: sampleInterval.map { .milliseconds($0) }
-                ?? FigureSampler<SuspendingClock>.defaultInterval,
+                ?? FigureSampler<ContinuousClock>.defaultInterval,
             log: log)
         Task {
             for await _ in changes {

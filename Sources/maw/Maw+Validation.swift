@@ -119,8 +119,8 @@ extension Maw {
         case .importDistro(let name):
             return .importDistro(
                 name, file: try fileOperand(for: CLIOption.import, purpose: "read"),
-                user: running.user, interop: try switchValue(.setInterop) ?? true,
-                rosetta: try switchValue(.setRosetta) ?? true)
+                user: running.user, interop: try switchValue(.setInterop),
+                rosetta: try switchValue(.setRosetta))
         case .unregister(let name):
             try expectNoOperands(after: CLIOption.unregister.displayName)
             return .unregister(name, yes: managing.yes)

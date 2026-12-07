@@ -87,6 +87,22 @@ import os
         try await eventually("the daemon exits") { exitCount == 1 }
     }
 
+    /// With an idle clock, as `mawd serve` gives `SuspendingClock`, time that passes on the
+    /// other clock alone, as time asleep does, does not count toward the exit.
+    @Test func leavesTimeAsleepOutOfTheTimer() async throws {
+        let idleClock = TestClock()
+        let lifetime = DaemonLifetime(
+            clock: clock, idleClock: idleClock, readIdleTimeout: { .seconds(300) },
+            onIdle: { [exits] _ in exits.withLock { $0 += 1 } })
+        await lifetime.begin()
+        try await eventually("the timer starts") { idleClock.sleeperCount == 1 }
+        #expect(clock.sleeperCount == 0)
+        clock.advance(by: .seconds(3_600))
+        #expect(exitCount == 0)
+        idleClock.advance(by: .seconds(300))
+        try await eventually("the daemon exits") { exitCount == 1 }
+    }
+
     @Test func exitsOnlyOnce() async throws {
         let lifetime = makeLifetime()
         await lifetime.begin()

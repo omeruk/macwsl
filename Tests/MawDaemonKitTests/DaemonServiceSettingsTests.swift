@@ -63,6 +63,49 @@ extension DaemonServiceTests {
         #expect(errors.count == 1 && errors[0].hasPrefix("~/.mawconfig:2: \"0\""))
     }
 
+    /// A distribution's own switch, as it is now, decides over the file's value in the
+    /// comparison: a change of the file's `interop` that its switch overrides is no change, and
+    /// `--set-interop` after the start is one.
+    @Test func comparesEachDistributionWithItsOwnSwitches() async throws {
+        let settings = try SettingsFixture()
+        let distros = try TemporaryStore()
+        try distros.install("Ubuntu-24.04")
+        let name = Self.name("Ubuntu-24.04")
+        try distros.store.set(.interop, false, for: name)
+        var started = MawSettings.parse("[maw]\n", file: "f", host: .current)
+        started.settings.interop = false
+        let daemon = Daemon(
+            factory: FakeFactory(startSettings: started), store: distros.store,
+            settings: settings.reader)
+        let client = try await daemon.connect()
+        defer { client.close() }
+        _ = try await client.openSession(on: .distribution(name))
+        try settings.write("[maw]\ninterop = true\n")
+        #expect(try await client.status().settings?.olderSettings == [])
+        try await client.setInterop(name, enabled: true)
+        #expect(try await client.status().settings?.olderSettings == [name])
+    }
+
+    /// While the file has errors, the list shows maw's defaults where a distribution has no
+    /// switch, and names the file.
+    @Test func listsTheDefaultsWhileTheSettingsHaveErrors() async throws {
+        let settings = try SettingsFixture()
+        try settings.write("[maw]\ninterop = false\nrosetta = maybe\n")
+        let distros = try TemporaryStore()
+        try distros.install("Alpha")
+        let daemon = Daemon(store: distros.store, settings: settings.reader)
+        let client = try await daemon.connect()
+        defer { client.close() }
+        let list = try await client.listDistributions()
+        #expect(
+            list.distributions == [DistributionEntry(name: Self.name("Alpha"), state: .stopped)])
+        #expect(list.invalidSettings == "~/.mawconfig")
+        try settings.write("[maw]\ninterop = false\n")
+        let valid = try await client.listDistributions()
+        #expect(valid.invalidSettings == nil)
+        #expect(valid.distributions.first?.interop == false)
+    }
+
     @Test func reportsNoSettingsForADaemonThatReadsNone() async throws {
         let daemon = Daemon(settings: SettingsReader(file: nil, displayName: "no settings file"))
         let client = try await daemon.connect()
@@ -82,6 +125,37 @@ extension DaemonServiceTests {
         #expect(started.warnings.count == 1)
         let second = try await client.openSession(on: .initramfs)
         #expect(second.info.settingsWarnings == nil)
+    }
+
+    /// A session whose request starts the machine again after a stop in progress gets the
+    /// warnings of the new start.
+    @Test func givesTheWarningsToASessionThatRestartsAStoppingMachine() async throws {
+        let started = MawSettings.parse(
+            "[maw]\nunknown = 1\n", file: "~/.mawconfig", host: .current)
+        let factory = FakeFactory(holdsStop: true, startSettings: started)
+        let distros = try TemporaryStore()
+        try distros.install("Ubuntu-24.04")
+        let name = Self.name("Ubuntu-24.04")
+        let daemon = Daemon(factory: factory, store: distros.store)
+        let client = try await daemon.connect()
+        defer { client.close() }
+        _ = try await client.openSession(on: .distribution(name))
+        let terminate = Task { try await client.terminate(name) }
+        try await eventually("the machine waits to stop") {
+            factory.machines.first?.isWaitingToStop == true
+        }
+        let reopen = Task { try await client.openSession(on: .distribution(name)) }
+        // Time for the request to reach the daemon while the machine is stopping. Nothing
+        // shows whether it has; if not, the test passes without a defect as well.
+        for _ in 0..<10 {
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(await daemon.registry.status().map(\.state) == [.stopping])
+        factory.machines[0].finishStop()
+        _ = try await terminate.value
+        #expect(try await reopen.value.info.settingsWarnings == started.warnings)
+        #expect(factory.machines.count == 2)
     }
 
     @Test func refusesAnInstallationOrAnImportWhileTheSettingsHaveErrors() async throws {

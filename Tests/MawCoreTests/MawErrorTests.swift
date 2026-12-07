@@ -199,7 +199,10 @@ import Testing
                 + "  ~/.mawconfig:7: \"0\" is too small for memory. Use 1GB or more.")
         let two = MawError.invalidSettings(file: "~/.mawconfig", problems: ["a", "b"])
         #expect(two.errorDescription?.hasPrefix("~/.mawconfig has 2 errors,") == true)
-        #expect(two.recoverySuggestion?.contains("README.md, \"Settings\"") == true)
+        #expect(
+            two.recoverySuggestion
+                == "Fix ~/.mawconfig as each line says, then run the command again. README.md, "
+                + "\"Settings\", lists every setting with its values.")
     }
 
     // MARK: A root file system that failed its check

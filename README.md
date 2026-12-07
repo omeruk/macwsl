@@ -583,9 +583,9 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
   that gives a machine more than you chose. An unknown key, a key outside `[maw]` (such as
   `[wsl2]`), and a key given twice (the last one counts) are warnings, which `maw --status` and
   the command that starts a machine print.
-- **A distribution's own switch wins.** `maw --manage <name> --set-interop` and `--set-rosetta`
-  store `true` or `false` for that distribution, whatever `~/.mawconfig` says; `maw --list
-  --verbose` shows the values in effect.
+- **A distribution's own switch wins.** `maw --manage <name> --set-interop` and `--set-rosetta`,
+  also with `--import`, store `true` or `false` for that distribution, whatever `~/.mawconfig`
+  says; `maw --list --verbose` shows the values in effect.
 - **What keeps a machine running.** A session, an open connection to a forwarded port, or a
   running Mac program, clipboard, or open request. A server that only listens does not, and the
   time while the Mac sleeps does not count.

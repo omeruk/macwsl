@@ -201,11 +201,9 @@
                         machine: machine, configuration: configuration, log: log,
                         samplesWithInfo: samplesWithInfo)
                 }
-                let file = try readSettings(settings, for: machine, log: log)
+                let (metadata, file) = try startInputs(
+                    name, store: store, settings: settings, log: log)
                 let values = file?.settings ?? MawSettings()
-                guard let metadata = try store.metadata(for: name), metadata.name == name else {
-                    throw .distributionNotInstalled(name)
-                }
                 let make: @Sendable (VMConfiguration) throws(MawError) -> any MachineHandle = {
                     configuration throws(MawError) in
                     try VirtualMachineHandle(
@@ -259,6 +257,21 @@
 
         /// Reads the settings for a start of `machine`: logs their warnings, and throws their
         /// errors, so that the start is refused. `nil` without a reader.
+        /// A distribution's metadata, which must be installed, then its settings, as
+        /// `readSettings` reads them, with the distribution's own switches in place of the
+        /// file's `interop` and `rosetta`: the values that its machine runs with, which
+        /// `--status` compares.
+        static func startInputs(
+            _ name: DistroName, store: DistributionStore, settings: SettingsReader?, log: DaemonLog
+        ) throws(MawError) -> (DistroMetadata, SettingsFile?) {
+            guard let metadata = try store.metadata(for: name), metadata.name == name else {
+                throw .distributionNotInstalled(name)
+            }
+            var file = try readSettings(settings, for: .distribution(name), log: log)
+            if let values = file?.settings { file?.settings = values.withSwitches(of: metadata) }
+            return (metadata, file)
+        }
+
         static func readSettings(
             _ reader: SettingsReader?, for machine: MachineID, log: DaemonLog
         ) throws(MawError) -> SettingsFile? {

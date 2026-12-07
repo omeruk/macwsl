@@ -37,6 +37,9 @@ import Testing
                 == .importDistro(distro("Copy"), file: "u.tar", user: nil, interop: false))
         #expect(
             try action("--import", "Copy", "u.tar")
+                == .importDistro(distro("Copy"), file: "u.tar", user: nil))
+        #expect(
+            try action("--import", "Copy", "u.tar", "--set-interop", "true")
                 == .importDistro(distro("Copy"), file: "u.tar", user: nil, interop: true))
     }
 
@@ -66,7 +69,7 @@ import Testing
         #expect(
             try action("--import", "Copy", "u.tar", "--set-rosetta", "false")
                 == .importDistro(
-                    distro("Copy"), file: "u.tar", user: nil, interop: true, rosetta: false))
+                    distro("Copy"), file: "u.tar", user: nil, rosetta: false))
         #expect(
             try action(
                 "--import", "Copy", "u.tar", "--set-interop", "false", "--set-rosetta", "false")

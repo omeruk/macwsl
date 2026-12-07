@@ -138,7 +138,7 @@
                         reply = .welcome(info)
                     case .openSession(let requested):
                         let machine = try resolve(requested)
-                        let wasStopped = await registry.isStopped(machine)
+                        let startBefore = await registry.currentStart(of: machine)
                         let (lease, connection) = try await registry.openSession(on: machine) {
                             lease, reason in
                             Self.notify(peer, that: lease, ended: reason)
@@ -146,7 +146,10 @@
                         leases.append(lease)
                         descriptor = connection
                         log.notice("\(machine): session \(lease.id) opened by process \(processID)")
-                        let warnings = wasStopped ? await startWarnings(of: machine) : nil
+                        // The settings' warnings go to the session whose request started the
+                        // machine, also after a stop that was in progress.
+                        let started = await registry.currentStart(of: machine) != startBefore
+                        let warnings = started ? await startWarnings(of: machine) : nil
                         reply = .sessionOpened(
                             SessionInfo(
                                 sessionID: lease.id, machine: machine, settingsWarnings: warnings))
@@ -446,8 +449,10 @@
                 guard case .distribution(let name) = machine.machine else { continue }
                 states[name] = DistributionState(machine.state)
             }
-            // The values in effect from each machine's next start.
-            let defaults = settings?.read().settings ?? MawSettings()
+            // The values in effect from each machine's next start; maw's defaults while the file
+            // has errors, as no value of the file is in effect then.
+            let file = settings?.read() ?? SettingsFile()
+            let defaults = file.errors.isEmpty ? file.settings : MawSettings()
             let entries = store.installed().map {
                 DistributionEntry(
                     name: $0.name, state: states[$0.name] ?? .stopped,
@@ -455,7 +460,8 @@
                     rosetta: $0.rosettaEnabled(byDefault: defaults.rosetta))
             }
             return DistributionList(
-                distributions: entries, defaultDistribution: store.defaultDistribution())
+                distributions: entries, defaultDistribution: store.defaultDistribution(),
+                invalidSettings: file.errors.isEmpty ? nil : settings?.displayName)
         }
 
         /// Runs an installation, an export, or an import on a task of its own, so that this
@@ -577,8 +583,8 @@
         }
 
         /// The settings as the file holds them now, with the running distributions whose
-        /// machine started with others (docs/decisions/0029-settings.md, decision 4); `nil` for
-        /// a daemon that reads no file.
+        /// machine started with others (docs/decisions/0029-settings.md, decision 4), each
+        /// compared with its own switches as they are now; `nil` for a daemon that reads no file.
         func settingsStatus() async -> SettingsStatus? {
             guard let settings, settings.file != nil else { return nil }
             let file = settings.read()
@@ -586,9 +592,10 @@
             if file.errors.isEmpty {
                 for running in await registry.machines() {
                     guard case .distribution(let name) = running.status.machine,
-                        let started = running.handle.startSettings,
-                        started.settings.forMachines != file.settings.forMachines
+                        let started = running.handle.startSettings
                     else { continue }
+                    let now = file.settings.withSwitches(of: try? store?.metadata(for: name))
+                    guard started.settings.forMachines != now.forMachines else { continue }
                     older.append(name)
                 }
             }
