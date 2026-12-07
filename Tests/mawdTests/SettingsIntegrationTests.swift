@@ -220,8 +220,10 @@ struct SettingsIntegrationTests {
                     }, "\(lines)")
             }
             try await withSettings("[maw]\nvmIdleTimeout = never\n") {
-                #expect(try await maw.session(["-e", "true"]).status == 0)
-                #expect(try await staysRunning(for: .seconds(10)))
+                let started = try await maw.session(["-e", "true"])
+                #expect(started.status == 0, "\(started.standardError)")
+                let running = try await staysRunning(for: .seconds(10))
+                #expect(running, "the machine stopped with vmIdleTimeout = never")
             }
         }
     }
