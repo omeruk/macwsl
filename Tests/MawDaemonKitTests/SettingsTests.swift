@@ -220,6 +220,17 @@ import Testing
             ])
     }
 
+    /// Only a whole line is a comment: a `#` after a value is part of the value, so that the
+    /// mistake is an error rather than a value read in part.
+    @Test func readsOnlyWholeLinesAsComments() {
+        #expect(Self.setting("  # memory = 99GB").errors == [])
+        #expect(
+            Self.setting("memory = 8GB # mine").errors == [
+                "~/.mawconfig:2: \"8GB # mine\" is not a size for memory. Write a number with B, KB, "
+                    + "MB, GB, or TB, such as 8GB."
+            ])
+    }
+
     @Test func warnsOfALineThatIsNoSetting() {
         #expect(
             Self.setting("memory 8GB").warnings == [
