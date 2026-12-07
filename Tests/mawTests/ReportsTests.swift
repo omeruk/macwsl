@@ -48,6 +48,31 @@ import Testing
         #expect(!Reports.status(status).contains("Rosetta"))
     }
 
+    /// The lines about ~/.mawconfig, after the daemon's (docs/decisions/0029-settings.md,
+    /// decision 4); none when the file has nothing to report.
+    @Test func showsTheSettingsErrorsWarningsAndOlderMachines() throws {
+        var status = DaemonStatus(
+            daemon: Self.daemon, uptimeMilliseconds: 125_000, canRunVirtualMachines: true,
+            machines: [], settings: SettingsStatus(file: "~/.mawconfig"))
+        #expect(!Reports.status(status).contains("mawconfig"))
+        status.settings = SettingsStatus(
+            file: "~/.mawconfig", warnings: ["~/.mawconfig:3: a warning."],
+            errors: ["~/.mawconfig:2: an error."],
+            olderSettings: [try DistroName("Ubuntu-24.04")])
+        #expect(
+            Reports.status(status) == """
+                mawd 0.1.0, process 4242, running for 2m 05s
+                error: ~/.mawconfig has errors, so no distribution can start until they are fixed:
+                  ~/.mawconfig:2: an error.
+                warning: ~/.mawconfig has lines that maw ignores:
+                  ~/.mawconfig:3: a warning.
+                Ubuntu-24.04 runs with earlier settings than ~/.mawconfig holds now; maw --terminate Ubuntu-24.04 applies them at its next start.
+
+                No virtual machine is running.
+
+                """)
+    }
+
     @Test func showsAStartingMachineWithoutUptime() {
         let status = DaemonStatus(
             daemon: Self.daemon, uptimeMilliseconds: 900, canRunVirtualMachines: true,
