@@ -56,6 +56,9 @@
             var generation: UInt64 = 0
             var leases: [UInt64: LeaseEndHandler] = [:]
             var idleTimer: Task<Void, Never>?
+            /// The machine has open forwarded connections or running Mac programs, which keep
+            /// it running as a lease does (docs/decisions/0029-settings.md, decision 7).
+            var busy = false
         }
 
         private let clock: C
@@ -186,6 +189,7 @@
             let handle = try factory(machine)
             var slot = slots[machine, default: Slot()]
             slot.generation += 1
+            slot.busy = false
             let generation = slot.generation
             log.notice("\(machine): starting")
             let started = clock.now
@@ -222,6 +226,13 @@
                         await self?.didStopUnexpectedly(
                             machine, generation: generation, reason: reason)
                         return
+                    }
+                }
+                if let activity = handle.activity {
+                    Task { [weak self] in
+                        for await busy in activity.changes {
+                            await self?.busyChanged(machine, generation: generation, busy: busy)
+                        }
                     }
                 }
                 // A start that nobody uses, because its requester failed or left, still stops.
@@ -265,29 +276,64 @@
             }
         }
 
+        /// A timeout for the log, such as `60 s` or `500 ms`.
+        static func describe(_ timeout: Duration) -> String {
+            let milliseconds = timeout.milliseconds
+            return milliseconds % 1000 == 0 ? "\(milliseconds / 1000) s" : "\(milliseconds) ms"
+        }
+
+        private func busyChanged(_ machine: MachineID, generation: UInt64, busy: Bool) {
+            guard slots[machine]?.generation == generation else { return }
+            slots[machine]?.busy = busy
+            if busy {
+                slots[machine]?.idleTimer?.cancel()
+                slots[machine]?.idleTimer = nil
+            } else {
+                scheduleIdleStopIfUnused(machine)
+            }
+        }
+
+        /// The machine's idle timeout: its own from the settings it started with, or the
+        /// registry's; `nil` for `never`.
+        private func idleTimeout(of handle: any MachineHandle) -> Duration? {
+            switch handle.idleTimeout ?? .after(idleTimeout) {
+            case .after(let timeout): timeout
+            case .never: nil
+            }
+        }
+
         private func scheduleIdleStopIfUnused(_ machine: MachineID) {
-            guard var slot = slots[machine], slot.leases.isEmpty, case .running = slot.state
+            guard var slot = slots[machine], slot.leases.isEmpty, !slot.busy,
+                case .running(let handle, _) = slot.state
             else { return }
             slot.idleTimer?.cancel()
+            slot.idleTimer = nil
+            guard let timeout = idleTimeout(of: handle) else {
+                slots[machine] = slot
+                return
+            }
             let generation = slot.generation
-            let timeout = idleTimeout
             slot.idleTimer = Task { [clock] in
                 do {
                     try await clock.sleep(for: timeout)
                 } catch {
                     return
                 }
-                await idleTimerFired(machine, generation: generation)
+                await idleTimerFired(machine, generation: generation, after: timeout)
             }
             slots[machine] = slot
         }
 
-        private func idleTimerFired(_ machine: MachineID, generation: UInt64) async {
+        private func idleTimerFired(
+            _ machine: MachineID, generation: UInt64, after timeout: Duration
+        ) async {
             guard let slot = slots[machine], slot.generation == generation, slot.leases.isEmpty,
-                case .running = slot.state
+                !slot.busy, case .running = slot.state
             else { return }
             slots[machine]?.idleTimer = nil
-            log.notice("\(machine): no session for \(idleTimeout.milliseconds / 1000) s")
+            log.notice(
+                "\(machine): no session, forwarded connection, or Mac program for "
+                    + "\(Self.describe(timeout))")
             _ = await stop(machine, reason: "it was idle")
         }
 

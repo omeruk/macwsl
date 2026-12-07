@@ -4,8 +4,8 @@
     /// costs nothing.
     public actor DaemonLifetime<C: Clock> where C.Duration == Duration {
         private let clock: C
-        private let idleTimeout: Duration
-        private let onIdle: @Sendable () -> Void
+        private let idleTimeout: @Sendable () -> Duration
+        private let onIdle: @Sendable (Duration) -> Void
         private var clients = 0
         private var machinesActive = false
         private var timer: Task<Void, Never>?
@@ -16,8 +16,18 @@
             clock: C, idleTimeout: Duration = DaemonTimeouts.daemonIdle,
             onIdle: @escaping @Sendable () -> Void
         ) {
+            self.init(clock: clock, readIdleTimeout: { idleTimeout }, onIdle: { _ in onIdle() })
+        }
+
+        /// `readIdleTimeout` is asked each time the daemon becomes idle, so that a change of
+        /// `daemonIdleTimeout` applies from the next idle period; `onIdle` runs once, with the
+        /// timeout that expired.
+        public init(
+            clock: C, readIdleTimeout: @escaping @Sendable () -> Duration,
+            onIdle: @escaping @Sendable (Duration) -> Void
+        ) {
             self.clock = clock
-            self.idleTimeout = idleTimeout
+            self.idleTimeout = readIdleTimeout
             self.onIdle = onIdle
         }
 
@@ -54,21 +64,21 @@
                 return
             }
             guard timer == nil else { return }
-            let timeout = idleTimeout
+            let timeout = idleTimeout()
             timer = Task { [clock] in
                 do {
                     try await clock.sleep(for: timeout)
                 } catch {
                     return
                 }
-                expire()
+                expire(after: timeout)
             }
         }
 
-        private func expire() {
+        private func expire(after timeout: Duration) {
             guard isIdle, !hasExpired else { return }
             hasExpired = true
-            onIdle()
+            onIdle(timeout)
         }
     }
 #endif

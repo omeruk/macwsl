@@ -242,6 +242,7 @@
             // Written before the registration, so that the import's first start runs without
             // interop (docs/decisions/0025-mac-commands.md).
             if !request.interop { metadata.interop = false }
+            if !request.rosetta { metadata.rosetta = false }
             return (metadata, choice, bytes)
         }
 

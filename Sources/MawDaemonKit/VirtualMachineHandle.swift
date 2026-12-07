@@ -39,8 +39,15 @@
         /// The distribution's `localhost` forwarding while its machine runs; `nil` before the
         /// agent answers, after the machine stops, and for the initramfs machine.
         public var forwarding: PortForwarding? {
-            forwarder.withLock { $0 }?.forwarding
+            if forwardingTurnedOff { return .turnedOff }
+            return forwarder.withLock { $0 }?.forwarding
         }
+
+        public let idleTimeout: MawSettings.IdleTimeout?
+        public let startSettings: SettingsFile?
+        public let activity: MachineActivity? = MachineActivity()
+        /// `localhostForwarding = false` at the machine's start.
+        private let forwardingTurnedOff: Bool
 
         /// A directory's path without a trailing `/`, such as `/Users/ayse`.
         static func displayPath(_ url: URL) -> String {
@@ -122,14 +129,16 @@
         /// import are not built by this factory at all, so none of them gets the interop
         /// channel (docs/security.md, "Mac programs from Linux").
         static func interop(
-            for machine: MachineID, factory: InteropFactory?, store: DistributionStore
+            for machine: MachineID, factory: InteropFactory?, store: DistributionStore,
+            byDefault: Bool = true
         ) -> Interop? {
             guard case .distribution(let name) = machine, let factory else { return nil }
             return Interop(
                 home: factory.home, daemonEnvironment: factory.daemonEnvironment,
                 isEnabled: {
-                    // Read for every request, so that a change applies at once.
-                    ((try? store.metadata(for: name)) ?? nil)?.interopEnabled(byDefault: true)
+                    // The switch is read for every request, so that a change applies at once;
+                    // without one, `~/.mawconfig`'s value at the machine's start applies.
+                    ((try? store.metadata(for: name)) ?? nil)?.interopEnabled(byDefault: byDefault)
                         ?? false
                 }, programGuard: factory.programGuard, services: factory.services)
         }
@@ -138,9 +147,14 @@
             machine: MachineID, configuration: VMConfiguration, log: DaemonLog = DaemonLog(),
             samplesWithInfo: Bool = false, forwardedPorts: ForwardedPortRegistry? = nil,
             forwardingChanged: @escaping @Sendable () -> Void = {},
-            dnsResolver: (any SystemDNSResolving)? = nil, interop: Interop? = nil
+            dnsResolver: (any SystemDNSResolving)? = nil, interop: Interop? = nil,
+            idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
+            forwardingTurnedOff: Bool = false
         ) throws(MawError) {
             self.machine = machine
+            self.idleTimeout = idleTimeout
+            self.startSettings = startSettings
+            self.forwardingTurnedOff = forwardingTurnedOff
             self.dnsResolver = dnsResolver
             self.interop = interop
             self.log = log
@@ -158,6 +172,10 @@
         /// the measurements (`mawd serve --without-mac-share`). `rosettaShareFails` makes the
         /// configuration of Rosetta's share fail, for the integration tests
         /// (`mawd serve --rosetta-share-fails`).
+        ///
+        /// A distribution's machine reads `settings` at each start (docs/decisions/0029-settings.md):
+        /// errors refuse the start, and the options of `mawd serve` win over the file's values:
+        /// `nil` for `forwardedPorts`, `interop`, or `rosetta`, and `machineIdleTimeout`.
         public static func factory(
             kernelDirectory: URL, logDirectory: URL, store: DistributionStore, log: DaemonLog,
             canRunVirtualMachines: Bool, samplesWithInfo: Bool = false,
@@ -165,7 +183,8 @@
             forwardingChanged: @escaping @Sendable () -> Void = {},
             dnsResolver: (any SystemDNSResolving)? = nil, interop: InteropFactory? = nil,
             rosetta: (any RosettaPlatform)? = nil,
-            rosettaFailures: RosettaFailures = RosettaFailures(), rosettaShareFails: Bool = false
+            rosettaFailures: RosettaFailures = RosettaFailures(), rosettaShareFails: Bool = false,
+            settings: SettingsReader? = nil, machineIdleTimeout: Duration? = nil
         ) -> MachineFactory {
             { (machine: MachineID) throws(MawError) -> any MachineHandle in
                 guard canRunVirtualMachines else {
@@ -177,42 +196,49 @@
                     initramfsURL: guest.initramfsURL,
                     consoleLogURL: MawPaths.consoleLogFile(
                         forMachineNamed: machine.name, in: logDirectory))
+                guard case .distribution(let name) = machine else {
+                    return try VirtualMachineHandle(
+                        machine: machine, configuration: configuration, log: log,
+                        samplesWithInfo: samplesWithInfo)
+                }
+                let file = try readSettings(settings, for: machine, log: log)
+                let values = file?.settings ?? MawSettings()
+                guard let metadata = try store.metadata(for: name), metadata.name == name else {
+                    throw .distributionNotInstalled(name)
+                }
                 let make: @Sendable (VMConfiguration) throws(MawError) -> any MachineHandle = {
                     configuration throws(MawError) in
                     try VirtualMachineHandle(
                         machine: machine, configuration: configuration, log: log,
-                        samplesWithInfo: samplesWithInfo, forwardedPorts: forwardedPorts,
-                        forwardingChanged: forwardingChanged,
-                        dnsResolver: machine == .initramfs ? nil : dnsResolver,
-                        interop: Self.interop(for: machine, factory: interop, store: store))
-                }
-                guard case .distribution(let name) = machine else {
-                    return try make(configuration)
-                }
-                guard let metadata = try store.metadata(for: name), metadata.name == name else {
-                    throw .distributionNotInstalled(name)
+                        samplesWithInfo: samplesWithInfo,
+                        forwardedPorts: values.localhostForwarding ? forwardedPorts : nil,
+                        forwardingChanged: forwardingChanged, dnsResolver: dnsResolver,
+                        interop: Self.interop(
+                            for: machine, factory: interop, store: store,
+                            byDefault: values.interop),
+                        idleTimeout: machineIdleTimeout.map { .after($0) } ?? values.vmIdleTimeout,
+                        startSettings: file,
+                        forwardingTurnedOff: forwardedPorts != nil && !values.localhostForwarding)
                 }
                 let disk = store.paths.diskImage(for: name)
+                let configure = { (rosetta: Rosetta.Arguments?) in
+                    distributionConfiguration(
+                        configuration, disk: disk, metadata: metadata, macHome: macHome,
+                        settings: values, rosetta: rosetta)
+                }
                 // Rosetta (docs/decisions/0028-rosetta.md): asked at each start; without a
-                // platform (mawd serve --without-rosetta), no Rosetta argument at all.
-                switch rosettaArguments(rosetta) {
+                // platform (mawd serve --without-rosetta), or switched off for the distribution
+                // or in ~/.mawconfig, no Rosetta argument at all.
+                let platform = metadata.rosettaEnabled(byDefault: values.rosetta) ? rosetta : nil
+                switch rosettaArguments(platform) {
                 case nil:
-                    return try make(
-                        distributionConfiguration(
-                            configuration, disk: disk, metadata: metadata, macHome: macHome))
+                    return try make(configure(nil))
                 case .missing(let reason):
                     rosettaFailures.clear(name)
-                    return try make(
-                        distributionConfiguration(
-                            configuration, disk: disk, metadata: metadata, macHome: macHome,
-                            rosetta: .missing(reason)))
+                    return try make(configure(.missing(reason)))
                 case .shareAttached:
-                    let withShare = distributionConfiguration(
-                        configuration, disk: disk, metadata: metadata, macHome: macHome,
-                        rosetta: .shareAttached)
-                    let withoutShare = distributionConfiguration(
-                        configuration, disk: disk, metadata: metadata, macHome: macHome,
-                        rosetta: .missing(.shareFailed))
+                    let withShare = configure(.shareAttached)
+                    let withoutShare = configure(.missing(.shareFailed))
                     return try RosettaFallbackHandle(
                         machine: machine, name: name,
                         withShare: { () throws(MawError) in
@@ -230,6 +256,25 @@
             }
         }
 
+        /// Reads the settings for a start of `machine`: logs their warnings, and throws their
+        /// errors, so that the start is refused. `nil` without a reader.
+        static func readSettings(
+            _ reader: SettingsReader?, for machine: MachineID, log: DaemonLog
+        ) throws(MawError) -> SettingsFile? {
+            guard let reader else { return nil }
+            let file = reader.read()
+            for warning in file.warnings {
+                log.notice("\(machine): \(warning)")
+            }
+            guard file.errors.isEmpty else {
+                for error in file.errors {
+                    log.error("\(machine): not started: \(error)")
+                }
+                throw .invalidSettings(file: reader.displayName, problems: file.errors)
+            }
+            return file
+        }
+
         /// What a distribution's machine is told about Rosetta, from the platform's answer now;
         /// `nil` without a platform.
         static func rosettaArguments(_ platform: (any RosettaPlatform)?) -> Rosetta.Arguments? {
@@ -241,18 +286,24 @@
         }
 
         /// A distribution's machine: its disk as the root file system, NAT networking with its
-        /// MAC address, every CPU and half the memory, the clock set from the Mac's, and
+        /// MAC address, the CPUs, memory, and disk synchronization of `settings` (by default
+        /// every CPU, half the memory, and `F_FULLFSYNC`), the clock set from the Mac's, and
         /// `macHome`, read-write, as the share that the initramfs mounts at `/mnt/mac`, with
         /// its path on the kernel command line (`maw.home`) for `mawpath`.
         static func distributionConfiguration(
             _ base: VMConfiguration, disk: URL, metadata: DistroMetadata, macHome: URL?,
-            rosetta: Rosetta.Arguments? = nil, now: Date = Date()
+            settings: MawSettings = MawSettings(), rosetta: Rosetta.Arguments? = nil,
+            now: Date = Date()
         ) -> VMConfiguration {
             var configuration = base
             let resources = VMConfiguration.distributionResources()
-            configuration.cpuCount = resources.cpuCount
-            configuration.memorySize = resources.memorySize
-            configuration.disks = [.init(url: disk)]
+            configuration.cpuCount = settings.processors ?? resources.cpuCount
+            configuration.memorySize = settings.memory ?? resources.memorySize
+            configuration.disks = [
+                .init(
+                    url: disk,
+                    synchronization: settings.diskSync == .fsync ? .fsync : .full)
+            ]
             configuration.network = .nat(macAddress: metadata.macAddress)
             var arguments = "maw.root=/dev/vda maw.clock=\(Int(now.timeIntervalSince1970))"
             if let macHome {
@@ -331,7 +382,8 @@
                             connectTimeout: Self.connectTimeout)
                     }, gate: virtualMachine.interopGate, home: interop.home,
                     daemonEnvironment: interop.daemonEnvironment, isEnabled: interop.isEnabled,
-                    programGuard: interop.programGuard, services: interop.services),
+                    programGuard: interop.programGuard, services: interop.services,
+                    activity: activity),
                 log: log)
             macPrograms.withLock { $0 = started }
             await started.start()
@@ -396,7 +448,7 @@
                     openChannel: { () throws(MawError) -> OwnedDescriptor in
                         try await virtualMachine.openSessionConnection(
                             connectTimeout: Self.connectTimeout)
-                    }, gate: virtualMachine.forwardingGate),
+                    }, gate: virtualMachine.forwardingGate, activity: activity),
                 registry: forwardedPorts, log: log, changed: forwardingChanged)
             forwarder.withLock { $0 = started }
             await started.start()
@@ -453,6 +505,7 @@
             }
             await virtualMachine.waitUntilStopped()
             stopContinuation.finish()
+            activity?.finish()
             return description
         }
 
@@ -464,6 +517,7 @@
             await stopDNS()
             await virtualMachine.forceStop(reason: reason)
             stopContinuation.finish()
+            activity?.finish()
         }
 
         /// Reports a stop that `stop()` did not cause.

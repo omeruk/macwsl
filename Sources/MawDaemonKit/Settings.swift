@@ -37,6 +37,13 @@
 
         public init() {}
 
+        /// The settings that apply to a machine at its start: all but `daemonIdleTimeout`.
+        public var forMachines: MawSettings {
+            var copy = self
+            copy.daemonIdleTimeout = DaemonTimeouts.daemonIdle
+            return copy
+        }
+
         /// The settings' names, as the file and the messages write them.
         public enum Key: String, CaseIterable, Sendable {
             case memory, processors, swap, vmIdleTimeout, daemonIdleTimeout, diskSync, macShare

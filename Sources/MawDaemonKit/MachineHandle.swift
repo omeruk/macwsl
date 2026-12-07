@@ -1,5 +1,6 @@
 #if os(macOS)
     import MawCore
+    import os
     import MawProtocol
     import MawXPC
 
@@ -46,11 +47,52 @@
         /// The distribution's switch on the Mac was turned off: ends its running Mac programs
         /// (docs/decisions/0025-mac-commands.md). Machines without Mac programs do nothing.
         func interopSwitchedOff() async
+
+        /// How long the machine runs without a session and without being busy; `nil` means
+        /// the registry's own timeout.
+        var idleTimeout: MawSettings.IdleTimeout? { get }
+        /// What the machine does that keeps it running without a session: open forwarded
+        /// connections and running Mac programs, clipboard and open requests.
+        var activity: MachineActivity? { get }
+        /// The settings that the machine started with, and the file's warnings then; `nil` for
+        /// a machine that reads none, such as the initramfs machine.
+        var startSettings: SettingsFile? { get }
     }
 
     extension MachineHandle {
         public var forwarding: PortForwarding? { nil }
         public func interopSwitchedOff() async {}
+        public var idleTimeout: MawSettings.IdleTimeout? { nil }
+        public var activity: MachineActivity? { nil }
+        public var startSettings: SettingsFile? { nil }
+    }
+
+    /// Counts what keeps a machine busy without a session (docs/decisions/0029-settings.md,
+    /// decision 7), and reports each change between busy and not busy, in order.
+    public final class MachineActivity: Sendable {
+        private let count = OSAllocatedUnfairLock(initialState: 0)
+        public let changes: AsyncStream<Bool>
+        private let continuation: AsyncStream<Bool>.Continuation
+
+        public init() {
+            (changes, continuation) = AsyncStream.makeStream(of: Bool.self)
+        }
+
+        public var isBusy: Bool { count.withLock { $0 > 0 } }
+
+        /// Adds `delta`, which may be negative, to the count of what is in progress.
+        public func add(_ delta: Int) {
+            guard delta != 0 else { return }
+            // Yielded under the lock, so that two changes are never reported out of order.
+            count.withLock {
+                let wasBusy = $0 > 0
+                $0 = max(0, $0 + delta)
+                if wasBusy != ($0 > 0) { continuation.yield($0 > 0) }
+            }
+        }
+
+        /// Ends the stream, when the machine has stopped.
+        public func finish() { continuation.finish() }
     }
 
     /// Creates the handle for a machine. Throws if the machine cannot exist, for example

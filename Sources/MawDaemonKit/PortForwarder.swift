@@ -37,13 +37,16 @@
             /// Open forwarded connections, those still waiting for the agent's dial included.
             public var maximumConnections: Int
             public var maximumPorts: Int
+            /// Counts the open connections, which keep the machine running.
+            public var activity: MachineActivity?
 
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
                 gate: DialBackGate, reopenDelay: Duration = .seconds(1),
                 maximumConnections: Int = AgentProtocol.maximumForwardedConnections,
-                maximumPorts: Int = PortForwarding.maximumPorts
+                maximumPorts: Int = PortForwarding.maximumPorts, activity: MachineActivity? = nil
             ) {
+                self.activity = activity
                 self.openChannel = openChannel
                 self.gate = gate
                 self.bind = { LoopbackListeners.bind(port: $0) }
@@ -78,7 +81,9 @@
         private var nextID: UInt32 = 1
         private var waiting: [UInt32: DialBackGate.Pending] = [:]
         private var relays: [UInt32: ByteRelay] = [:]
-        private var openConnections = 0
+        private var openConnections = 0 {
+            didSet { environment.activity?.add(openConnections - oldValue) }
+        }
         private var logWindow: (start: ContinuousClock.Instant, lines: Int, suppressed: Int)?
 
         public init(

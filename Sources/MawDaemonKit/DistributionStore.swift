@@ -152,15 +152,31 @@
             }
         }
 
-        /// Sets the switch for running Mac programs of the installed distribution `name`, in its
-        /// `distro.json`, written atomically. Throws `distributionNotInstalled` if it is not
-        /// installed.
+        /// A distribution's switch on the Mac.
+        public enum Switch: Sendable {
+            /// Mac programs (docs/decisions/0025-mac-commands.md).
+            case interop
+            /// Rosetta (docs/decisions/0029-settings.md, decision 6).
+            case rosetta
+        }
+
+        /// Sets the switch for running Mac programs of the installed distribution `name`.
         public func setInterop(_ enabled: Bool, for name: DistroName) throws(MawError) {
+            try set(.interop, enabled, for: name)
+        }
+
+        /// Sets a switch of the installed distribution `name` in its `distro.json`, written
+        /// atomically. Either value is stored, so that it holds whatever `~/.mawconfig` says.
+        /// Throws `distributionNotInstalled` if it is not installed.
+        public func set(_ which: Switch, _ enabled: Bool, for name: DistroName) throws(MawError) {
             try Self.stateLock.withLock { () throws(MawError) in
                 guard var metadata = try metadata(for: name), metadata.name == name else {
                     throw .distributionNotInstalled(name)
                 }
-                metadata.interop = enabled ? nil : false
+                switch which {
+                case .interop: metadata.interop = enabled
+                case .rosetta: metadata.rosetta = enabled
+                }
                 let file = paths.metadataFile(for: name)
                 do {
                     try metadata.encoded().write(to: file, options: .atomic)

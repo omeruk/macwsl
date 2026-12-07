@@ -35,7 +35,8 @@ struct Install: AsyncParsableCommand {
             logDirectory: settings.logDirectoryURL,
             machineIdleTimeout: settings.machineIdleTimeout,
             daemonIdleTimeout: settings.daemonIdleTimeout,
-            imageCacheDirectory: settings.imageCacheDirectoryOverride)
+            imageCacheDirectory: settings.imageCacheDirectoryOverride,
+            settingsFile: settings.settingsFileURL)
         let plist = paths.launchAgentFile(label: settings.label)
 
         do {

@@ -45,6 +45,9 @@
         private let clock: C
         /// Rosetta's state for each status reply (docs/decisions/0028-rosetta.md, decision 7).
         private let rosettaStatus: @Sendable () -> RosettaStatus?
+        /// Reads the global settings (docs/decisions/0029-settings.md); `nil` in unit tests that
+        /// have none.
+        private let settings: SettingsReader?
         private let started: C.Instant
         private let info: DaemonInfo
         private let canRunVirtualMachines: Bool
@@ -63,9 +66,11 @@
             sampler: FigureSampler<C>? = nil,
             operations: DistributionOperations = DistributionOperations(),
             logDirectory: URL? = nil, log: DaemonLog = DaemonLog(),
-            rosettaStatus: @escaping @Sendable () -> RosettaStatus? = { nil }
+            rosettaStatus: @escaping @Sendable () -> RosettaStatus? = { nil },
+            settings: SettingsReader? = nil
         ) {
             self.rosettaStatus = rosettaStatus
+            self.settings = settings
             self.clock = clock
             self.operations = operations
             self.logDirectory = logDirectory
@@ -133,6 +138,7 @@
                         reply = .welcome(info)
                     case .openSession(let requested):
                         let machine = try resolve(requested)
+                        let wasStopped = await registry.isStopped(machine)
                         let (lease, connection) = try await registry.openSession(on: machine) {
                             lease, reason in
                             Self.notify(peer, that: lease, ended: reason)
@@ -140,7 +146,10 @@
                         leases.append(lease)
                         descriptor = connection
                         log.notice("\(machine): session \(lease.id) opened by process \(processID)")
-                        reply = .sessionOpened(SessionInfo(sessionID: lease.id, machine: machine))
+                        let warnings = wasStopped ? await startWarnings(of: machine) : nil
+                        reply = .sessionOpened(
+                            SessionInfo(
+                                sessionID: lease.id, machine: machine, settingsWarnings: warnings))
                     case .status:
                         reply = .status(await status())
                     case .shutdown:
@@ -152,6 +161,7 @@
                             throw .notImplemented(feature: "--install", phase: "05")
                         }
                         try refuseASecondOperation(running)
+                        try refuseInvalidSettings()
                         running = startOperation(replyingTo: message, on: peer) {
                             () throws(MawError) -> DaemonReply in
                             let summary = try await installer.install(request) { progress in
@@ -165,6 +175,7 @@
                         guard let installer else {
                             throw .notImplemented(feature: "--install", phase: "05")
                         }
+                        try refuseInvalidSettings()
                         try await installer.check(distribution: distribution, name: name)
                         reply = .installPossible
                     case .cancel:
@@ -192,12 +203,7 @@
                     case .setInterop(let requested, let enabled):
                         let name = try installedName(requested)
                         try refuseDuringRemoval(name)
-                        // distro.json is written on a thread of its own, never on the pool.
-                        if let store {
-                            try await runOnDedicatedThread { () throws(MawError) in
-                                try store.setInterop(enabled, for: name)
-                            }
-                        }
+                        try await setSwitch(.interop, enabled, for: name)
                         log.notice(
                             "process \(processID) switched Mac programs \(enabled ? "on" : "off") "
                                 + "for \(name)")
@@ -208,6 +214,14 @@
                             }
                         }
                         reply = .interopSet(name, enabled: enabled)
+                    case .setRosetta(let requested, let enabled):
+                        let name = try installedName(requested)
+                        try refuseDuringRemoval(name)
+                        try await setSwitch(.rosetta, enabled, for: name)
+                        log.notice(
+                            "process \(processID) switched Rosetta \(enabled ? "on" : "off") for "
+                                + "\(name), from its machine's next start")
+                        reply = .rosettaSet(name, enabled: enabled)
                     case .terminate(let requested):
                         let name = try installedName(requested)
                         try refuseDuringRemoval(name)
@@ -275,6 +289,7 @@
                         let source = try Self.archiveSource(in: message)
                         do throws(MawError) {
                             try refuseASecondOperation(running)
+                            try refuseInvalidSettings()
                         } catch {
                             source.close()
                             throw error
@@ -431,10 +446,13 @@
                 guard case .distribution(let name) = machine.machine else { continue }
                 states[name] = DistributionState(machine.state)
             }
+            // The values in effect from each machine's next start.
+            let defaults = settings?.read().settings ?? MawSettings()
             let entries = store.installed().map {
                 DistributionEntry(
                     name: $0.name, state: states[$0.name] ?? .stopped,
-                    interop: $0.interopEnabled(byDefault: true))
+                    interop: $0.interopEnabled(byDefault: defaults.interop),
+                    rosetta: $0.rosettaEnabled(byDefault: defaults.rosetta))
             }
             return DistributionList(
                 distributions: entries, defaultDistribution: store.defaultDistribution())
@@ -554,7 +572,58 @@
                 daemon: info,
                 uptimeMilliseconds: UInt64(max(0, started.duration(to: clock.now).milliseconds)),
                 canRunVirtualMachines: canRunVirtualMachines,
-                machines: await registry.status(), rosetta: rosettaStatus())
+                machines: await registry.status(), rosetta: rosettaStatus(),
+                settings: await settingsStatus())
+        }
+
+        /// The settings as the file holds them now, with the running distributions whose
+        /// machine started with others (docs/decisions/0029-settings.md, decision 4); `nil` for
+        /// a daemon that reads no file.
+        func settingsStatus() async -> SettingsStatus? {
+            guard let settings, settings.file != nil else { return nil }
+            let file = settings.read()
+            var older: [DistroName] = []
+            if file.errors.isEmpty {
+                for running in await registry.machines() {
+                    guard case .distribution(let name) = running.status.machine,
+                        let started = running.handle.startSettings,
+                        started.settings.forMachines != file.settings.forMachines
+                    else { continue }
+                    older.append(name)
+                }
+            }
+            return SettingsStatus(
+                file: settings.displayName, warnings: file.warnings, errors: file.errors,
+                olderSettings: older.sorted { $0.rawValue < $1.rawValue })
+        }
+
+        /// The warnings of the settings that `machine` started with; `nil` without any.
+        private func startWarnings(of machine: MachineID) async -> [String]? {
+            let running = await registry.machines().first { $0.status.machine == machine }
+            let warnings = running?.handle.startSettings?.warnings ?? []
+            return warnings.isEmpty ? nil : warnings
+        }
+
+        /// Refuses an installation or an import while the settings have errors, before it
+        /// begins, since its first start would be refused (docs/decisions/0029-settings.md,
+        /// decision 3).
+        private func refuseInvalidSettings() throws(MawError) {
+            guard let settings else { return }
+            let file = settings.read()
+            if !file.errors.isEmpty {
+                throw .invalidSettings(file: settings.displayName, problems: file.errors)
+            }
+        }
+
+        /// Writes a distribution's switch in its `distro.json`, on a thread of its own, never on
+        /// the pool.
+        private func setSwitch(
+            _ which: DistributionStore.Switch, _ enabled: Bool, for name: DistroName
+        ) async throws(MawError) {
+            guard let store else { return }
+            try await runOnDedicatedThread { () throws(MawError) in
+                try store.set(which, enabled, for: name)
+            }
         }
 
         private func send(
