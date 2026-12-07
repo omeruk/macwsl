@@ -44,8 +44,8 @@ debug build:
 
 ## Decision
 
-1. **The format** is `.wslconfig`'s: one section, `[maw]`, of `key = value` lines; `#` and `;`
-   begin a comment; keys are compared without regard to case; LF and CRLF line endings are
+1. **The format** is `.wslconfig`'s: one section, `[maw]`, of `key = value` lines; a line that
+   begins with `#` or `;` is a comment, and a `#` after a value is part of it; keys are compared without regard to case; LF and CRLF line endings are
    read; booleans are `true` and `false`, without regard to case; a value may be enclosed in
    double quotes. Where a setting means what a `.wslconfig` setting means, it takes that name.
 

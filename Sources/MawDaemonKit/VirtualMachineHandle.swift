@@ -551,6 +551,8 @@
                     stopContinuation.yield(reason)
                 }
                 stopContinuation.finish()
+                // Ends the registry's task that follows the machine's activity.
+                activity?.finish()
             }
         }
 

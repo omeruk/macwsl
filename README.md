@@ -548,14 +548,16 @@ its installation or import, and `export/<distribution>.log` for its last export.
 ### Settings
 
 `~/.mawconfig` holds the settings for every distribution, in the format of WSL's `.wslconfig`:
-one `[maw]` section of `key = value` lines, where `#` and `;` begin a comment. maw never writes
-the file; without it, every default applies.
+one `[maw]` section of `key = value` lines; a line that begins with `#` or `;` is a comment.
+maw never writes the file; without it, every default applies.
 
 ```ini
 [maw]
-memory = 8GB              # each machine's memory
-processors = 4            # each machine's CPUs
-vmIdleTimeout = 5m        # stop a machine this long after it was last used, or never
+# Each machine's memory and CPUs.
+memory = 8GB
+processors = 4
+# Stop a machine 5 minutes after it was last used.
+vmIdleTimeout = 5m
 ```
 
 | Setting | Default | Values |
