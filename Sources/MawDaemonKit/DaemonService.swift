@@ -433,7 +433,8 @@
             }
             let entries = store.installed().map {
                 DistributionEntry(
-                    name: $0.name, state: states[$0.name] ?? .stopped, interop: $0.interopEnabled)
+                    name: $0.name, state: states[$0.name] ?? .stopped,
+                    interop: $0.interopEnabled(byDefault: true))
             }
             return DistributionList(
                 distributions: entries, defaultDistribution: store.defaultDistribution())

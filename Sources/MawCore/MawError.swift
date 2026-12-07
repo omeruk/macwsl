@@ -187,6 +187,10 @@ public enum MawError: Error, Equatable, Sendable, Codable {
     case virtualizationUnavailable(reason: String)
     /// Virtualization.framework rejected the virtual machine configuration.
     case invalidVMConfiguration(reason: String)
+    /// `~/.mawconfig` (`file`, as the user writes its path) has errors, so no distribution's
+    /// machine starts until they are fixed (docs/decisions/0029-settings.md). Each problem is
+    /// one line that names the file's line, the key, what is wrong, and the fix.
+    case invalidSettings(file: String, problems: [String])
     /// The virtual machine failed to start.
     case vmStartFailed(reason: String)
     /// The virtual machine stopped because of an error, or an operation on it failed.
@@ -397,6 +401,9 @@ extension MawError: LocalizedError {
             "Virtualization is not available on this Mac: \(reason)"
         case .invalidVMConfiguration(let reason):
             "The virtual machine configuration is invalid: \(reason)"
+        case .invalidSettings(let file, let problems):
+            "\(file) has \(problems.count == 1 ? "an error" : "\(problems.count) errors"), so no "
+                + "distribution can start:\n" + problems.map { "  \($0)" }.joined(separator: "\n")
         case .vmStartFailed(let reason):
             "The virtual machine failed to start: \(reason)"
         case .vmFailed(let reason):
@@ -624,6 +631,9 @@ extension MawError: LocalizedError {
             "Run maw on an Apple silicon Mac directly; nested virtualization is not supported."
         case .invalidVMConfiguration, .vmStartFailed, .vmFailed:
             "The console log may contain details."
+        case .invalidSettings(let file, _):
+            "Fix \(file) as each line says, then run the command again. README.md, \"Settings\",\n"
+                + "lists every setting with its values."
         case .guestStopTimedOut:
             "Increase --timeout, or check the console log for what the guest was doing."
         case .diskImageExists:

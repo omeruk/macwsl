@@ -129,7 +129,8 @@
                 home: factory.home, daemonEnvironment: factory.daemonEnvironment,
                 isEnabled: {
                     // Read for every request, so that a change applies at once.
-                    ((try? store.metadata(for: name)) ?? nil)?.interopEnabled ?? false
+                    ((try? store.metadata(for: name)) ?? nil)?.interopEnabled(byDefault: true)
+                        ?? false
                 }, programGuard: factory.programGuard, services: factory.services)
         }
 
