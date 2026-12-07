@@ -53,6 +53,78 @@ import Testing
         #expect(without.commandLine.hasSuffix("maw.share=maw-mac"))
     }
 
+    /// Without settings, every CPU, half the memory, and `F_FULLFSYNC`, as before phase 12; with
+    /// them, their values (docs/decisions/0029-settings.md).
+    @Test func takesTheResourcesAndTheDiskSynchronizationFromTheSettings() {
+        let disk = URL(filePath: "/d/disk.img")
+        let defaults = VirtualMachineHandle.distributionConfiguration(
+            Self.base, disk: disk, metadata: Self.metadata, macHome: nil)
+        let resources = VMConfiguration.distributionResources()
+        #expect(defaults.cpuCount == resources.cpuCount)
+        #expect(defaults.memorySize == resources.memorySize)
+        #expect(defaults.disks == [.init(url: disk, synchronization: .full)])
+        var settings = MawSettings()
+        settings.processors = 3
+        settings.memory = .mebibytes(1536)
+        settings.diskSync = .fsync
+        let set = VirtualMachineHandle.distributionConfiguration(
+            Self.base, disk: disk, metadata: Self.metadata, macHome: nil, settings: settings)
+        #expect(set.cpuCount == 3)
+        #expect(set.memorySize == .mebibytes(1536))
+        #expect(set.disks == [.init(url: disk, synchronization: .fsync)])
+    }
+
+    /// The distribution's switch wins over the settings' `rosetta`; without a switch, the
+    /// settings decide.
+    @Test func switchesRosettaOffByTheDistributionOrTheSettings() {
+        let platform: any RosettaPlatform = NotInstalledRosettaPlatform(
+            base: SystemRosettaPlatform())
+        var on = MawSettings()
+        on.rosetta = true
+        var off = MawSettings()
+        off.rosetta = false
+        var metadata = Self.metadata
+        let choose = { (metadata: DistroMetadata, settings: MawSettings) in
+            VirtualMachineHandle.rosettaPlatform(platform, metadata: metadata, settings: settings)
+                != nil
+        }
+        #expect(choose(metadata, on) && !choose(metadata, off))
+        metadata.rosetta = true
+        #expect(choose(metadata, off))
+        metadata.rosetta = false
+        #expect(!choose(metadata, on))
+        #expect(
+            VirtualMachineHandle.rosettaPlatform(nil, metadata: Self.metadata, settings: on) == nil)
+    }
+
+    @Test func refusesAStartWhileTheSettingsHaveErrorsAndLogsWarnings() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "maw-settings-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "settings")
+        let reader = SettingsReader(file: file, displayName: "~/.mawconfig")
+        let lines = LogLines()
+        let machine = MachineID.distribution(Self.metadata.name)
+        #expect(try VirtualMachineHandle.readSettings(nil, for: machine, log: lines.log) == nil)
+        #expect(
+            try VirtualMachineHandle.readSettings(reader, for: machine, log: lines.log)
+                == SettingsFile())
+        try Data("[maw]\nnetworkingMode = mirrored\nprocessors = 0\n".utf8).write(to: file)
+        #expect(
+            throws: MawError.invalidSettings(
+                file: "~/.mawconfig",
+                problems: [
+                    "~/.mawconfig:3: \"0\" is not a value of processors. Use a whole number from 1 "
+                        + "to \(SettingsHost.current.maximumProcessors)."
+                ])
+        ) {
+            try VirtualMachineHandle.readSettings(reader, for: machine, log: lines.log)
+        }
+        #expect(lines.all.contains { $0.contains("maw has no setting \"networkingMode\"") })
+        #expect(lines.all.contains { $0.contains("not started: ~/.mawconfig:3:") })
+    }
+
     /// `mawd serve --without-mac-share`, for the measurements: no device and no argument.
     @Test func leavesTheShareOutWhenAskedTo() {
         let configuration = VirtualMachineHandle.distributionConfiguration(

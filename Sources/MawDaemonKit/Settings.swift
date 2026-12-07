@@ -116,8 +116,7 @@
         public static let longestShownText = 40
 
         /// Parses the text of `~/.mawconfig`. `file` is how messages name it.
-        public static func parse(_ text: String, file: String, host: SettingsHost) -> SettingsFile
-        {
+        public static func parse(_ text: String, file: String, host: SettingsHost) -> SettingsFile {
             var result = SettingsFile()
             var section: String?
             var warnedSection = false
@@ -298,7 +297,9 @@
         static func duration(_ text: String) -> Duration? {
             let digits = text.prefix { $0.isASCII && $0.isNumber }
             let unit = trimmingBlanks(text.dropFirst(digits.count)).lowercased()
-            let milliseconds: [String: Int64] = ["": 1, "ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000]
+            let milliseconds: [String: Int64] = [
+                "": 1, "ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000,
+            ]
             guard !digits.isEmpty, digits.count <= 12, let count = Int64(digits),
                 let factor = milliseconds[unit]
             else { return nil }

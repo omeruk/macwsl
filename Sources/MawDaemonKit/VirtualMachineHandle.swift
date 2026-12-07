@@ -229,8 +229,9 @@
                 // Rosetta (docs/decisions/0028-rosetta.md): asked at each start; without a
                 // platform (mawd serve --without-rosetta), or switched off for the distribution
                 // or in ~/.mawconfig, no Rosetta argument at all.
-                let platform = metadata.rosettaEnabled(byDefault: values.rosetta) ? rosetta : nil
-                switch rosettaArguments(platform) {
+                switch rosettaArguments(
+                    rosettaPlatform(rosetta, metadata: metadata, settings: values))
+                {
                 case nil:
                     return try make(configure(nil))
                 case .missing(let reason):
@@ -273,6 +274,14 @@
                 throw .invalidSettings(file: reader.displayName, problems: file.errors)
             }
             return file
+        }
+
+        /// The Rosetta platform for a distribution's start: `nil`, as without a platform, when
+        /// its switch or, without one, the settings turn Rosetta off.
+        static func rosettaPlatform(
+            _ platform: (any RosettaPlatform)?, metadata: DistroMetadata, settings: MawSettings
+        ) -> (any RosettaPlatform)? {
+            metadata.rosettaEnabled(byDefault: settings.rosetta) ? platform : nil
         }
 
         /// What a distribution's machine is told about Rosetta, from the platform's answer now;

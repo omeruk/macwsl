@@ -110,7 +110,8 @@ import Testing
 
     @Test func holdsTheIdleTimeoutsWithinTheirRanges() {
         #expect(Self.setting("vmIdleTimeout = 1s").settings.vmIdleTimeout == .after(.seconds(1)))
-        #expect(Self.setting("vmIdleTimeout = 24h").settings.vmIdleTimeout == .after(.seconds(86400)))
+        #expect(
+            Self.setting("vmIdleTimeout = 24h").settings.vmIdleTimeout == .after(.seconds(86400)))
         #expect(Self.setting("vmIdleTimeout = NEVER").settings.vmIdleTimeout == .never)
         #expect(Self.setting("vmIdleTimeout = 999").errors.count == 1)
         #expect(Self.setting("vmIdleTimeout = 1441m").errors.count == 1)
@@ -196,7 +197,8 @@ import Testing
     }
 
     @Test func warnsOfOtherSectionsAndLinesBeforeTheFirst() {
-        let file = Self.parse("memory = 99GB\nmore = 1\n[wsl2]\nmemory = 99GB\n[maw]\nmemory = 2GB\n")
+        let file = Self.parse(
+            "memory = 99GB\nmore = 1\n[wsl2]\nmemory = 99GB\n[maw]\nmemory = 2GB\n")
         #expect(file.errors == [])
         #expect(file.settings.memory == .gibibytes(2))
         #expect(
@@ -271,7 +273,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appending(path: "settings")
         let line = "[maw]\nprocessors = 2\n"
-        let padding = String(repeating: "#", count: SettingsReader.largestFile - line.utf8.count - 1)
+        let padding = String(
+            repeating: "#", count: SettingsReader.largestFile - line.utf8.count - 1)
         try Data((line + padding + "\n").utf8).write(to: file)
         #expect(Self.read(file).settings.processors == 2)
         try Data((line + padding + "\n\n").utf8).write(to: file)

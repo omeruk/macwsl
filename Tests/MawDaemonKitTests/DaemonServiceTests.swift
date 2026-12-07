@@ -30,7 +30,8 @@ import Testing
                 @Sendable (MachineRegistry<TestClock>, DistributionOperations, DaemonLog) ->
                     Exporter
             )? = nil,
-            makeImporter: (@Sendable (DistributionOperations, DaemonLog) -> Importer)? = nil
+            makeImporter: (@Sendable (DistributionOperations, DaemonLog) -> Importer)? = nil,
+            settings: SettingsReader? = nil
         ) {
             self.factory = factory
             self.operations = operations
@@ -46,7 +47,7 @@ import Testing
                 store: store, exporter: makeExporter?(registry, operations, lines.log),
                 importer: makeImporter?(operations, lines.log), sampler: sampler,
                 operations: operations,
-                logDirectory: logDirectory, log: lines.log)
+                logDirectory: logDirectory, log: lines.log, settings: settings)
             task = Task { [service, listener] in await service.serve(listener) }
             follower = Task { [sampler] in
                 for await _ in changes {

@@ -125,6 +125,9 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     let bootMilliseconds: UInt64? = 271
     let macShare: SharedDirectory?
     let unexpectedStops: AsyncStream<String>
+    let idleTimeout: MawSettings.IdleTimeout?
+    let activity: MachineActivity? = MachineActivity()
+    let startSettings: SettingsFile?
 
     private let lock = OSAllocatedUnfairLock(
         initialState: (
@@ -141,9 +144,12 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
 
     init(
         machine: MachineID, startError: MawError? = nil, holdsStart: Bool = false,
-        holdsStop: Bool = false, macShare: SharedDirectory? = nil
+        holdsStop: Bool = false, macShare: SharedDirectory? = nil,
+        idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil
     ) {
         self.machine = machine
+        self.idleTimeout = idleTimeout
+        self.startSettings = startSettings
         self.macShare = macShare
         self.startError = startError
         self.holdsStart = holdsStart
@@ -275,17 +281,23 @@ final class FakeFactory: Sendable {
     private let configure: @Sendable (Int) -> (startError: MawError?, holdsStart: Bool)
     private let holdsStop: Bool
     private let macShare: SharedDirectory?
+    private let idleTimeout: MawSettings.IdleTimeout?
+    private let startSettings: SettingsFile?
 
     /// - Parameter holdsStop: Whether every machine's stop waits for `finishStop()`.
     /// - Parameter macShare: What every machine reports as its share once it runs.
+    /// - Parameter idleTimeout: Every machine's own idle timeout, as from its settings.
     init(
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
+        idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
         _ configure: @escaping @Sendable (Int) -> (startError: MawError?, holdsStart: Bool) = {
             _ in (nil, false)
         }
     ) {
         self.holdsStop = holdsStop
         self.macShare = macShare
+        self.idleTimeout = idleTimeout
+        self.startSettings = startSettings
         self.configure = configure
     }
 
@@ -297,7 +309,8 @@ final class FakeFactory: Sendable {
             let (startError, holdsStart) = configure(index)
             let fake = FakeMachine(
                 machine: machine, startError: startError, holdsStart: holdsStart,
-                holdsStop: holdsStop, macShare: macShare)
+                holdsStop: holdsStop, macShare: macShare, idleTimeout: idleTimeout,
+                startSettings: startSettings)
             made.withLock { $0.append(fake) }
             return fake
         }

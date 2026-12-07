@@ -243,6 +243,22 @@
             return stored
         }
 
+        /// Turns Rosetta on or off for the installed distribution that `name` names, without
+        /// regard to case, from its machine's next start. Returns its stored spelling.
+        @discardableResult
+        public func setRosetta(_ name: DistroName, enabled: Bool) async throws(MawError)
+            -> DistroName
+        {
+            guard
+                case .rosettaSet(let stored, enabled) = try await send(
+                    .setRosetta(name, enabled: enabled)
+                ).reply
+            else {
+                throw .daemonProtocolError(reason: "the reply to setRosetta is not rosettaSet")
+            }
+            return stored
+        }
+
         /// Stops the machine of the installed distribution that `name` names, without regard to
         /// case, and ends its sessions. Returns once it has stopped.
         @discardableResult

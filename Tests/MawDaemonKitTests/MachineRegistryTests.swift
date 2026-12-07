@@ -68,6 +68,66 @@ import os
         #expect(factory.machines[0].stopCalls == 1)
     }
 
+    @Test func usesTheMachinesOwnIdleTimeout() async throws {
+        let lines = LogLines()
+        let factory = FakeFactory(idleTimeout: .after(.milliseconds(1500)))
+        let registry = MachineRegistry(clock: clock, log: lines.log, factory: factory.factory)
+        let (lease, _) = try await registry.openSession(on: .initramfs) { _, _ in }
+        await registry.release(lease)
+        try await eventually("the idle timer starts") { clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(1499))
+        #expect(factory.machines[0].stopCalls == 0)
+        clock.advance(by: .milliseconds(1))
+        try await eventually("the machine stops") { await registry.status().isEmpty }
+        #expect(
+            lines.all.contains {
+                $0.contains("no session, forwarded connection, or Mac program for 1500 ms")
+            })
+    }
+
+    @Test func neverStopsAMachineWhoseTimeoutIsNever() async throws {
+        let factory = FakeFactory(idleTimeout: .never)
+        let registry = makeRegistry(factory)
+        let (lease, _) = try await registry.openSession(on: .initramfs) { _, _ in }
+        await registry.release(lease)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(clock.sleeperCount == 0)
+        clock.advance(by: .seconds(86_400 * 7))
+        #expect(await registry.status().first?.state == .running)
+        #expect(factory.machines[0].stopCalls == 0)
+    }
+
+    /// An open forwarded connection or a running Mac program keeps the machine running as a
+    /// session does; the timer starts again once nothing is in progress.
+    @Test func keepsABusyMachineRunning() async throws {
+        let factory = FakeFactory()
+        let registry = makeRegistry(factory)
+        let (lease, _) = try await registry.openSession(on: .initramfs) { _, _ in }
+        let activity = try #require(factory.machines[0].activity)
+        activity.add(1)
+        await registry.release(lease)
+        try await eventually("the busy machine has no timer") {
+            await registry.status().first?.state == .running && clock.sleeperCount == 0
+        }
+        clock.advance(by: .seconds(600))
+        #expect(factory.machines[0].stopCalls == 0)
+
+        activity.add(1)
+        activity.add(-1)
+        #expect(activity.isBusy)
+        activity.add(-1)
+        try await eventually("the idle timer starts") { clock.sleeperCount == 1 }
+        clock.advance(by: .seconds(30))
+        activity.add(1)
+        try await eventually("the idle timer is cancelled") { clock.sleeperCount == 0 }
+        clock.advance(by: .seconds(60))
+        #expect(factory.machines[0].stopCalls == 0)
+        activity.add(-1)
+        try await eventually("the idle timer starts again") { clock.sleeperCount == 1 }
+        clock.advance(by: .seconds(60))
+        try await eventually("the machine stops") { await registry.status().isEmpty }
+    }
+
     @Test func aNewSessionCancelsTheIdleTimer() async throws {
         let factory = FakeFactory()
         let registry = makeRegistry(factory)
