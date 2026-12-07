@@ -135,7 +135,8 @@ struct SettingsIntegrationTests {
                 to: maw.settingsFile)
             let started = try await maw.session(["-e", "true"])
             #expect(started.status == 0, "\(started.standardError)")
-            #expect(started.standardError.hasPrefix("maw: warning: "), "\(started.standardError)")
+            // After the notice about the working directory, when there is one.
+            #expect(started.standardError.contains("maw: warning: "), "\(started.standardError)")
             #expect(
                 started.standardError.contains("settings:3: maw has no setting \"networkingMode\""),
                 "\(started.standardError)")
