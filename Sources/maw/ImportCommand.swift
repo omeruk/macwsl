@@ -25,6 +25,8 @@ struct ImportCommand {
     /// False with `--set-interop false`: the distribution may not run Mac programs, from its
     /// first start on.
     var interop: Bool = true
+    /// False with `--set-rosetta false`: the distribution's machine gets no Rosetta.
+    var rosetta: Bool = true
     /// Connects to the daemon. The tests replace it.
     var connect: @Sendable () async throws(MawError) -> any ImportDaemon = {
         () async throws(MawError) -> any ImportDaemon in
@@ -77,7 +79,8 @@ struct ImportCommand {
             text: InstallProgressText(name: name, displayName: "", operation: .import),
             isTerminal: errorIsTerminal, output: output.writeError)
         let request = ImportRequest(
-            name: name, user: user, archive: archive.description, interop: interop)
+            name: name, user: user, archive: archive.description, interop: interop,
+            rosetta: rosetta)
         let descriptor = archive.descriptor
         let running = Task { () -> Result<ImportSummary, MawError> in
             do throws(MawError) {

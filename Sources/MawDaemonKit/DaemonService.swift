@@ -172,10 +172,10 @@
                         }
                         continue
                     case .checkInstall(let distribution, let name):
+                        try refuseInvalidSettings()
                         guard let installer else {
                             throw .notImplemented(feature: "--install", phase: "05")
                         }
-                        try refuseInvalidSettings()
                         try await installer.check(distribution: distribution, name: name)
                         reply = .installPossible
                     case .cancel:

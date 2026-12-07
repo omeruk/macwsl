@@ -431,7 +431,16 @@ public final class DaemonDistributions: DistributionProvider {
             row.details.append(
                 .init("ip", address, role: .number, help: hasRow ? nil : notForwardedHelp))
         }
-        if let forwarding, let forwarded = Self.forwardedRow(forwarding, help: notForwardedHelp) {
+        if forwarding?.off == true {
+            // localhostForwarding = false in ~/.mawconfig (docs/decisions/0029-settings.md).
+            row.details.append(
+                .init(
+                    "forwarded", "off", role: .muted,
+                    help: "Forwarding is off: localhostForwarding = false in ~/.mawconfig at the "
+                        + "distribution's start."))
+        } else if let forwarding,
+            let forwarded = Self.forwardedRow(forwarding, help: notForwardedHelp)
+        {
             row.details.append(forwarded)
         }
         // Only while the share is mounted: a stopped distribution, or one whose mount failed,
