@@ -1,6 +1,7 @@
 import Foundation
 import MawCore
 import MawDaemonKit
+import MawVirtualization
 import Testing
 
 /// The measurements of the global settings (docs/decisions/0029-settings.md). They run only
@@ -18,13 +19,13 @@ import Testing
 struct SettingsMeasurements {
     static let runs = 5
 
-    /// Every setting, each at its default, as a user who copies the README's table would write
-    /// them.
+    /// Every setting, each at this Mac's default, so that the machine is the same as without
+    /// the file and only the reading of the file differs.
     static let everySetting = """
         # Every setting at its default.
         [maw]
-        memory = 8GB
-        processors = 4
+        memory = \(VMConfiguration.distributionResources().memorySize.bytes >> 20)MB
+        processors = \(VMConfiguration.distributionResources().cpuCount)
         swap = 0
         vmIdleTimeout = 60s
         daemonIdleTimeout = 300s
