@@ -62,6 +62,32 @@ struct SettingsIntegrationTests {
         return !stopped
     }
 
+    /// Removes the test distribution's own `interop` and `rosetta` from its `distro.json`, so
+    /// that the settings decide, as for a distribution that never had a switch. An earlier test
+    /// may have stored `true` with `--set-interop true`. Only while the machine is stopped.
+    func clearSwitches() throws {
+        let file = maw.paths.metadataFile(for: try DistroName(maw.distribution))
+        var object = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        object["interop"] = nil
+        object["rosetta"] = nil
+        try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+            .write(to: file, options: .atomic)
+    }
+
+    /// Starts a session that holds the machine until `endHolder` ends it, as a user's open shell
+    /// does, and waits until `--status` counts it.
+    func startHolder() async throws -> DebugBootProcess {
+        let holder = try maw.start(["-d", maw.distribution, "-e", "sleep", "600"])
+        try await maw.waitForSessions(1)
+        return holder
+    }
+
+    func endHolder(_ holder: DebugBootProcess) async {
+        holder.signal(SIGTERM)
+        _ = await holder.waitForExit(timeout: .seconds(30))
+    }
+
     /// Opens a TCP connection to `port` on the Mac's 127.0.0.1 and keeps it open; the caller
     /// closes it.
     static func openConnection(to port: UInt16) throws -> Int32 {
@@ -163,6 +189,7 @@ struct SettingsIntegrationTests {
     @Test func turnsInteropOffUnlessTheDistributionTurnsItOn() async throws {
         let name = maw.distribution
         try await withSettings("[maw]\ninterop = false\n") {
+            try clearSwitches()
             let refused = try await maw.guestShell("mac /usr/bin/true; echo \"status=$?\"")
             #expect(refused.output.hasSuffix("status=126\n"), "\(refused.output)")
             let on = try await maw.run(["--manage", name, "--set-interop", "true"])
@@ -179,7 +206,13 @@ struct SettingsIntegrationTests {
         try await maw.withMacDirectory { mac, linux in
             try RosettaIntegrationTests.copyFixtures(to: mac)
             let run = "\(linux)/x86_64-fixture; echo \"status=$?\""
+            // systemd-binfmt registers Rosetta's entry a moment after the first session can
+            // start (docs/known-limitations.md), so each run waits for it first.
+            let rosetta = try RosettaIntegrationTests()
             try await withSettings("[maw]\nrosetta = false\n") {
+                try clearSwitches()
+                let entries = try await rosetta.registeredEntries()
+                #expect(!entries.output.contains("rosetta"), "\(entries.output)")
                 let off = try await maw.guestShell(run)
                 #expect(!off.output.contains("maw rosetta fixture ok"), "\(off.output)")
                 #expect(!off.output.hasSuffix("status=42\n"), "\(off.output)")
@@ -190,6 +223,7 @@ struct SettingsIntegrationTests {
                 try #require(
                     try await maw.run(["--manage", name, "--set-rosetta", "true"]).status == 0)
                 try await stopDistribution()
+                _ = try await rosetta.registeredEntries()
                 let on = try await maw.guestShell(run)
                 #expect(on.output.hasSuffix("status=42\n"), "\(on.output)")
                 try #require(
@@ -236,6 +270,9 @@ struct SettingsIntegrationTests {
         let token = MawIntegration.runToken()
         try await withSettingsIdleTimeout {
             try await withSettings("[maw]\nvmIdleTimeout = 2s\n") {
+                // A session holds the machine while the server and the connection are set up: a
+                // listener alone does not keep it running.
+                var holder = try await startHolder()
                 // A server detached from every session.
                 let script = try await maw.guestShell(
                     "cat > /tmp/maw-settings-server.py",
@@ -250,6 +287,7 @@ struct SettingsIntegrationTests {
                 }
                 try #require(forwarded, "port \(port) was not forwarded")
                 let connection = try Self.openConnection(to: port)
+                await endHolder(holder)
                 #expect(try await staysRunning(for: .seconds(6)))
                 Darwin.close(connection)
                 let stopped = await maw.eventually(within: .seconds(20)) {
@@ -258,11 +296,13 @@ struct SettingsIntegrationTests {
                 #expect(stopped, "the machine did not stop after the connection closed")
 
                 // A Mac program that outlives its session.
+                holder = try await startHolder()
                 let program = try await maw.guestShell(
                     "setsid nohup mac /bin/sleep 6.\(token) > /dev/null 2>&1 < /dev/null &")
                 try #require(program.status == 0, "\(program.standardError)")
                 try #require(await maw.waitForMacProcess(token))
-                #expect(try await staysRunning(for: .seconds(4)))
+                await endHolder(holder)
+                #expect(try await staysRunning(for: .seconds(3)))
                 let ended = await maw.eventually(within: .seconds(25)) {
                     (try? await maw.machineRow()) == ""
                 }
