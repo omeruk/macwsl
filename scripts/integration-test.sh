@@ -85,6 +85,10 @@ codesign --force --sign - --identifier dev.maw.maw "$probe"
 
 log_directory=$(mktemp -d "${TMPDIR:-/tmp}/maw-integration.XXXXXX")
 image_cache="$log_directory/images"
+# The test daemon's settings file, in place of ~/.mawconfig, which no test reads, writes, or
+# creates (docs/decisions/0029-settings.md, decision 9). The tests write it; it does not exist
+# at first, so every default applies.
+settings_file="$log_directory/settings"
 # The only place where the tests write archives (MawIntegration.withExportDirectory).
 export_directory="$log_directory/exports"
 # The owner's log directory, which the test daemon never writes to.
@@ -387,7 +391,7 @@ done
 
 "$bin_path/mawd" install --label "$label" --log-directory "$log_directory" \
     --machine-idle-timeout "$machine_idle_timeout" --image-cache-directory "$image_cache" \
-    > /dev/null
+    --settings-file "$settings_file" > /dev/null
 
 echo "integration-test.sh: installing the test distribution $test_distribution"
 if ! printf '%s\n' "$test_password" | MAW_DAEMON_LABEL="$label" "$bin_path/maw" --install \
