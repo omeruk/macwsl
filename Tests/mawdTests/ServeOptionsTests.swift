@@ -142,4 +142,19 @@ import Testing
             ]) as? Serve)
         #expect(serve.settings.settingsFileURL?.path(percentEncoded: false).hasPrefix("/") == true)
     }
+
+    /// `--mac-share-home` is for a test daemon only, so that its tests share a directory of
+    /// their own (docs/decisions/0029-settings.md, decision 14).
+    @Test func refusesAShareHomeForMawsOwnLabel() {
+        let refusal =
+            "--mac-share-home is only for a test daemon under its own --label; dev.maw.mawd "
+            + "always shares your home directory."
+        for command in ["serve", "install"] {
+            #expect(failure(command, "--mac-share-home", "/tmp/h") == refusal)
+            #expect(
+                failure(
+                    command, "--label", "dev.maw.mawd.integration-test", "--mac-share-home",
+                    "/tmp/h") == nil)
+        }
+    }
 }

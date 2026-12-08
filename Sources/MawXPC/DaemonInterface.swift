@@ -8,7 +8,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 12
+        public static let version: UInt32 = 13
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -333,11 +333,18 @@
         /// The warnings of `~/.mawconfig` when this request started the machine, for the
         /// client's standard error; `nil` otherwise. Interface version 12.
         public var settingsWarnings: [String]?
+        /// The share of the machine, for the working directory; `nil` for a machine without
+        /// one of its own, such as the initramfs machine. Interface version 13.
+        public var share: MacShareState?
 
-        public init(sessionID: UInt64, machine: MachineID, settingsWarnings: [String]? = nil) {
+        public init(
+            sessionID: UInt64, machine: MachineID, settingsWarnings: [String]? = nil,
+            share: MacShareState? = nil
+        ) {
             self.sessionID = sessionID
             self.machine = machine
             self.settingsWarnings = settingsWarnings
+            self.share = share
         }
     }
 
@@ -394,15 +401,18 @@
         /// The running distributions whose machine started with settings that differ from the
         /// file's now, in name order.
         public var olderSettings: [DistroName]
+        /// Whether the switches hold; `nil` while the file has errors. Interface version 13.
+        public var switches: SwitchesState?
 
         public init(
             file: String, warnings: [String] = [], errors: [String] = [],
-            olderSettings: [DistroName] = []
+            olderSettings: [DistroName] = [], switches: SwitchesState? = nil
         ) {
             self.file = file
             self.warnings = warnings
             self.errors = errors
             self.olderSettings = olderSettings
+            self.switches = switches
         }
     }
 
@@ -445,11 +455,15 @@
         public var cpuCount: Int
         public var memoryBytes: UInt64
         public var sessionCount: Int
+        /// The share the machine started with; `nil` for one without a share of its own, such
+        /// as the initramfs machine. Interface version 13.
+        public var share: MacShareState?
 
         public init(
             machine: MachineID, state: State, uptimeMilliseconds: UInt64?, cpuCount: Int,
-            memoryBytes: UInt64, sessionCount: Int
+            memoryBytes: UInt64, sessionCount: Int, share: MacShareState? = nil
         ) {
+            self.share = share
             self.machine = machine
             self.state = state
             self.uptimeMilliseconds = uptimeMilliseconds
@@ -481,11 +495,15 @@
         /// start and each entry's switches are maw's defaults where it has none of its own;
         /// `nil` otherwise. Interface version 12.
         public var invalidSettings: String?
+        /// Whether the switches hold; `nil` without a settings file or while it has errors.
+        /// Interface version 13.
+        public var switches: SwitchesState?
 
         public init(
             distributions: [DistributionEntry], defaultDistribution: DistroName?,
-            invalidSettings: String? = nil
+            invalidSettings: String? = nil, switches: SwitchesState? = nil
         ) {
+            self.switches = switches
             self.distributions = distributions
             self.defaultDistribution = defaultDistribution
             self.invalidSettings = invalidSettings

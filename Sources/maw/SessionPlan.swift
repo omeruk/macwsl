@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import MawCore
 import MawProtocol
+import MawXPC
 
 /// What a shell or command session runs, and where, derived from an `Action` before anything
 /// connects to the daemon.
@@ -20,11 +21,16 @@ struct SessionPlan: Equatable, Sendable {
     /// A line for standard error before the session starts, when maw chose the home directory
     /// because its own directory is not shared.
     var notice: String?
+    /// The Mac directory that `workingDirectory` translates, if it does, which the machine's
+    /// share may leave out.
+    var macDirectory: String?
 
     init(
         machine: MachineID?, program: ExecProgram, user: String? = nil,
-        workingDirectory: String? = nil, fallsBackToHome: Bool = false, notice: String? = nil
+        workingDirectory: String? = nil, fallsBackToHome: Bool = false, notice: String? = nil,
+        macDirectory: String? = nil
     ) {
+        self.macDirectory = macDirectory
         self.machine = machine
         self.program = program
         self.user = user
@@ -55,7 +61,40 @@ struct SessionPlan: Equatable, Sendable {
         workingDirectory = choice.directory
         fallsBackToHome = choice.fallsBackToHome
         notice = choice.notice
+        macDirectory = choice.macDirectory
         machine = MachineResolver.machine(for: session.distro)
+    }
+
+    /// The working directory under the machine's share (docs/decisions/0029-settings.md,
+    /// decision 11): a translated Mac directory that `off` or `folders` leaves out starts the
+    /// session in the home directory with a notice, or, given with `--cd`, is an error.
+    func directory(under share: MacShareState?) throws(MawError) -> (
+        directory: String?, notice: String?
+    ) {
+        guard let share, let macDirectory, let directory = workingDirectory else {
+            return (workingDirectory, nil)
+        }
+        let reason: String
+        switch share.mode {
+        case .readWrite, .readOnly:
+            return (directory, nil)
+        case .off:
+            reason = "the Mac share is off (macShare = off in ~/.mawconfig)"
+        case .folders:
+            let rest = directory.dropFirst(MacShare.linuxPath.count + 1)
+            if let first = rest.split(separator: "/").first,
+                share.folders.contains(String(first))
+            {
+                return (directory, nil)
+            }
+            reason = "it is not in a folder that macShareFolders shares"
+        }
+        guard fallsBackToHome else { throw .directoryNotInShare(macDirectory, reason: reason) }
+        return (
+            nil,
+            "maw: \(macDirectory) is not available in Linux: \(reason); "
+                + WorkingDirectory.homeNotice
+        )
     }
 
     /// `maw <command> [<argument>...]` passes its arguments to the user's shell as one command
@@ -126,6 +165,8 @@ enum WorkingDirectory {
         var directory: String?
         var fallsBackToHome = false
         var notice: String? = nil
+        /// The Mac directory that `directory` translates, if it does.
+        var macDirectory: String? = nil
     }
 
     static let homeNotice = "starting in the home directory."
@@ -141,7 +182,7 @@ enum WorkingDirectory {
                         directory: nil,
                         notice: "maw: \(current) is not shared with Linux; \(homeNotice)")
                 }
-                return Choice(directory: linux, fallsBackToHome: true)
+                return Choice(directory: linux, fallsBackToHome: true, macDirectory: current)
             }
         }
         if requested == "~" {
@@ -157,7 +198,7 @@ enum WorkingDirectory {
             guard let linux = linuxPath(of: requested, mac: mac) else {
                 throw .directoryNotShared(requested)
             }
-            return Choice(directory: linux)
+            return Choice(directory: linux, macDirectory: requested)
         }
         let current: String
         switch mac.current() {
@@ -170,7 +211,7 @@ enum WorkingDirectory {
         guard let linux = linuxPath(of: absolute, mac: mac) else {
             throw .directoryNotShared(absolute)
         }
-        return Choice(directory: linux)
+        return Choice(directory: linux, macDirectory: absolute)
     }
 
     /// The `/mnt/mac` path of `path`, a Mac path, comparing the resolved path with the

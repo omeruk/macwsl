@@ -162,11 +162,6 @@ import Testing
             #expect(Self.setting(line).errors == [], "\(line)")
         }
         #expect(
-            Self.setting("macShare = off").errors == [
-                "~/.mawconfig:2: this version of maw cannot apply macShare yet. Remove the line, "
-                    + "or set it to readWrite."
-            ])
-        #expect(
             Self.setting("swap = 4GB").errors == [
                 "~/.mawconfig:2: this version of maw cannot apply swap yet. Remove the line, or "
                     + "set it to 0."
@@ -176,16 +171,71 @@ import Testing
                 "~/.mawconfig:2: this version of maw cannot apply dnsTunneling yet. Remove the "
                     + "line, or set it to true."
             ])
-        #expect(
-            Self.setting("macShareFolders = Projects").errors == [
-                "~/.mawconfig:2: this version of maw cannot apply macShareFolders yet. Remove the "
-                    + "line, or leave it empty."
-            ])
         // Empty is macShareFolders' default; any other setting needs a value.
         #expect(Self.setting("macShareFolders =").errors == [])
         #expect(Self.setting("macShareFolders = \"\"").errors == [])
         #expect(Self.setting("swap =").errors.count == 1)
         #expect(Self.setting("swap = 65GB").errors.count == 1)
+    }
+
+    /// Every value of macShare, and macShareFolders' names (decision 10).
+    @Test func readsTheShareAndItsFolders() {
+        for mode in MacShare.Mode.allCases where mode != .folders {
+            let file = Self.setting("macShare = \(mode.rawValue)")
+            #expect(file.errors == [] && file.settings.macShare == mode)
+        }
+        let folders = Self.parse("[maw]\nmacShare = folders\nmacShareFolders = Projects, src\n")
+        #expect(folders.errors == [] && folders.warnings == [])
+        #expect(folders.settings.macShareFolders == ["Projects", "src"])
+        #expect(
+            Self.setting("macShare = folders").errors == [
+                "~/.mawconfig:2: macShare = folders shares the folders that macShareFolders "
+                    + "names, and it names none. Name them, such as macShareFolders = Projects, "
+                    + "or choose another macShare."
+            ])
+        #expect(
+            Self.setting("macShareFolders = src").warnings == [
+                "~/.mawconfig:2: macShareFolders is ignored, because macShare is readWrite, not "
+                    + "folders."
+            ])
+        let refused: [(String, String)] = [
+            (
+                "a,,b",
+                "macShareFolders has an empty name. Separate the names with single commas, "
+                    + "such as Projects, src."
+            ),
+            (
+                "Projects/app",
+                "\"Projects/app\" is not a folder directly in your home directory; "
+                    + "macShareFolders takes only those. Share the folder that holds it."
+            ),
+            (
+                "..",
+                "\"..\" is not a folder name that can be shared. Remove it from "
+                    + "macShareFolders."
+            ),
+            ("src, src", "macShareFolders names \"src\" twice. Remove one."),
+        ]
+        // The folders' own error only, not that macShare = folders names none.
+        #expect(
+            Self.parse("[maw]\nmacShare = folders\nmacShareFolders = ..\n").errors == [
+                "~/.mawconfig:3: \"..\" is not a folder name that can be shared. Remove it from "
+                    + "macShareFolders."
+            ])
+        // The folders count for the comparison only under folders, and in no order.
+        var one = MawSettings()
+        one.macShareFolders = ["src"]
+        #expect(one.forMachines == MawSettings().forMachines)
+        one.macShare = .folders
+        var other = one
+        one.macShareFolders = ["a", "b"]
+        other.macShareFolders = ["b", "a"]
+        #expect(one.forMachines == other.forMachines)
+        for (value, error) in refused {
+            #expect(
+                Self.setting("macShareFolders = \(value)").errors == ["~/.mawconfig:2: \(error)"],
+                "\(value)")
+        }
     }
 
     // MARK: Warnings

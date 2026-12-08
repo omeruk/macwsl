@@ -5,14 +5,15 @@ import MawVirtualization
 import Testing
 
 /// The measurements of the global settings (docs/decisions/0029-settings.md). They run only
-/// through scripts/measure-settings.sh, which sets `MAW_MEASURE=1`, never with the other
-/// integration tests. Every file they use is the test daemon's settings file in the run's log
+/// with `MAW_MEASURE=1 scripts/integration-test.sh --filter SettingsMeasurements`, never with
+/// the other integration tests; phase 12 has no scripts/measure-settings.sh, by the owner's
+/// decision. Every file they use is the test daemon's settings file in the run's log
 /// directory, never `~/.mawconfig`.
 @Suite(
     .tags(.integration),
     .enabled(
         if: MawIntegration.isEnabled && MawIntegration.environment["MAW_MEASURE"] == "1",
-        "The measurements run only through scripts/measure-settings.sh."),
+        "The measurements run only with MAW_MEASURE=1."),
     .serialized,
     .timeLimit(.minutes(60))
 )
@@ -101,6 +102,53 @@ struct SettingsMeasurements {
         print(
             "measurement: the file adds \(String(format: "%.1f", with - without)) ms to the "
                 + "median cold start")
+    }
+
+    /// Cold start to a prompt with `macShare = readOnly` and with `folders` of two folders,
+    /// against `readWrite`, alternating, each sharing a directory of the run's own (report).
+    @Test func measuresColdStartWithEachShare() async throws {
+        let home = maw.logDirectory.appending(path: "measure-home", directoryHint: .isDirectory)
+        for folder in ["alpha", "beta"] {
+            try FileManager.default.createDirectory(
+                at: home.appending(path: folder), withIntermediateDirectories: true)
+        }
+        let path = home.path(percentEncoded: false)
+        try await maw.registerDaemon([
+            "--mac-share-home", path.hasSuffix("/") ? String(path.dropLast()) : path,
+        ])
+        defer {
+            try? writeSettings(nil)
+            try? maw.reinstallDaemon()
+        }
+        let shares = [
+            ("readWrite", "[maw]\nmacShare = readWrite\n"),
+            ("readOnly", "[maw]\nmacShare = readOnly\n"),
+            ("folders", "[maw]\nmacShare = folders\nmacShareFolders = alpha, beta\n"),
+        ]
+        var times: [String: [Double]] = [:]
+        for _ in 1...Self.runs {
+            for (name, settings) in shares {
+                try writeSettings(settings)
+                _ = try await maw.run(["--terminate", maw.distribution])
+                try await Task.sleep(for: .seconds(2))
+                let started = ContinuousClock.now
+                let session = try maw.interactive(["-d", maw.distribution])
+                #expect(
+                    await session.waitForPrompt(
+                        user: maw.user, host: maw.hostname(of: maw.distribution)))
+                times[name, default: []].append(
+                    (ContinuousClock.now - started).fractionalMilliseconds)
+                session.type("exit\r")
+                _ = await session.waitForExit(timeout: .seconds(30))
+            }
+        }
+        let readWrite = Self.report("cold start to a prompt, readWrite", times["readWrite"] ?? [])
+        for name in ["readOnly", "folders"] {
+            let median = Self.report("cold start to a prompt, \(name)", times[name] ?? [])
+            print(
+                "measurement: \(name) adds \(String(format: "%.1f", median - readWrite)) ms to "
+                    + "the median cold start")
+        }
     }
 
     /// A warm `maw -- true` with the file against without it: no session reads the file, so

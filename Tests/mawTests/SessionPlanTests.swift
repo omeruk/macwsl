@@ -1,6 +1,7 @@
 import Darwin
 import MawCore
 import MawProtocol
+import MawXPC
 import Testing
 
 @testable import maw
@@ -37,7 +38,34 @@ import Testing
             try plan()
                 == SessionPlan(
                     machine: nil, program: .loginShell, workingDirectory: "/mnt/mac/Projects/app",
-                    fallsBackToHome: true))
+                    fallsBackToHome: true, macDirectory: "/Users/alice/Projects/app"))
+    }
+
+    /// Under `macShare = off` or `folders`, a translated directory that the share leaves out
+    /// starts in the home directory with a notice, or, from `--cd`, is an error; `readOnly`
+    /// and a shared folder keep it (docs/decisions/0029-settings.md, decision 11).
+    @Test func checksTheDirectoryAgainstTheMachinesShare() throws {
+        let current = try plan()
+        let shared = MacShareState(mode: .folders, folders: ["Projects"])
+        #expect(try current.directory(under: nil) == ("/mnt/mac/Projects/app", nil))
+        #expect(try current.directory(under: .init(mode: .readOnly)).directory != nil)
+        #expect(try current.directory(under: shared) == ("/mnt/mac/Projects/app", nil))
+        let off = try current.directory(under: .init(mode: .off))
+        #expect(off.directory == nil)
+        #expect(
+            off.notice
+                == "maw: /Users/alice/Projects/app is not available in Linux: the Mac share is off "
+                + "(macShare = off in ~/.mawconfig); starting in the home directory.")
+        let elsewhere = MacShareState(mode: .folders, folders: ["src"])
+        #expect(try current.directory(under: elsewhere).directory == nil)
+        let given = try plan("--cd", "/Users/alice/Projects")
+        #expect(
+            throws: MawError.directoryNotInShare(
+                "/Users/alice/Projects", reason: "it is not in a folder that macShareFolders shares"
+            )
+        ) { try given.directory(under: elsewhere) }
+        // A Linux path is the user's own.
+        #expect(try plan("--cd", "/tmp").directory(under: .init(mode: .off)) == ("/tmp", nil))
     }
 
     @Test func runsACommandThroughTheUsersShell() throws {

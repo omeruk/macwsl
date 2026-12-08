@@ -149,13 +149,31 @@ import Testing
 
     // MARK: The mount point and the mount
 
+    /// `maw.share.mode=readOnly` mounts the share read-only, and the console says so.
+    @Test func mountsReadOnlyForTheReadOnlyMode() throws {
+        let root = try RootFixture()
+        var readOnlyCalls: [Bool] = []
+        let result = MacShareMount.run(root: root.directory, tag: MacShare.tag, readOnly: true) {
+            _, _, _, readOnly in
+            readOnlyCalls.append(readOnly)
+            return 0
+        }
+        #expect(result.mounted)
+        #expect(readOnlyCalls == [true])
+        #expect(
+            result.lines.last
+                == "maw-initramfs: /mnt/mac: mounted the share maw-mac read-only; files show as"
+                + " root's (uid 0, gid 0)")
+    }
+
     @Test func createsTheMountPointAndMountsOnIt() throws {
         let root = try RootFixture()
         try root.write("etc/maw.conf", "[user]\ndefault = ayse\n")
         try root.write("etc/passwd", Self.passwd)
         var calls: [(tag: String, inode: ino_t, options: String)] = []
         let result = MacShareMount.run(root: root.directory, tag: MacShare.tag) {
-            tag, directory, options in
+            tag, directory, options, readOnly in
+            #expect(!readOnly)
             var status = stat()
             fstat(directory, &status)
             calls.append((tag, status.st_ino, options))
@@ -236,7 +254,7 @@ import Testing
 
     @Test func reportsAFailedMount() throws {
         let root = try RootFixture()
-        let result = MacShareMount.run(root: root.directory, tag: MacShare.tag) { _, _, _ in
+        let result = MacShareMount.run(root: root.directory, tag: MacShare.tag) { _, _, _, _ in
             EINVAL
         }
         #expect(!result.mounted)
@@ -261,7 +279,7 @@ import Testing
 
     @Test func refusesAnUnknownTag() throws {
         let root = try RootFixture()
-        let result = MacShareMount.run(root: root.directory, tag: "other") { _, _, _ in 0 }
+        let result = MacShareMount.run(root: root.directory, tag: "other") { _, _, _, _ in 0 }
         #expect(!result.mounted)
         #expect(
             result.lines == ["maw-initramfs: /mnt/mac is not mounted: the share other is unknown"])
@@ -390,7 +408,7 @@ final class RootFixture {
 
     /// The mount with a fake that succeeds.
     func mount() -> (mounted: Bool, lines: [String]) {
-        MacShareMount.run(root: directory, tag: MacShare.tag) { _, _, _ in 0 }
+        MacShareMount.run(root: directory, tag: MacShare.tag) { _, _, _, _ in 0 }
     }
 }
 

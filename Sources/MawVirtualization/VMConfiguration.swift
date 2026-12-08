@@ -46,11 +46,15 @@
             public var url: URL
             public var tag: String
             public var isReadOnly: Bool
+            /// Only these folders directly in `url`, each under its name, or `nil` for the
+            /// whole directory (`macShare = folders`, docs/decisions/0029-settings.md).
+            public var folders: [String]?
 
-            public init(url: URL, tag: String, isReadOnly: Bool = false) {
+            public init(url: URL, tag: String, isReadOnly: Bool = false, folders: [String]? = nil) {
                 self.url = url
                 self.tag = tag
                 self.isReadOnly = isReadOnly
+                self.folders = folders
             }
         }
 

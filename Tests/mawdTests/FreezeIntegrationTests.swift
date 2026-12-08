@@ -201,7 +201,7 @@ struct FreezeIntegrationTests {
         #expect(failures.isEmpty, "\(failures.details)")
         // All of them at the same time.
         let row = try await maw.machineRow()
-        #expect(row.hasSuffix(" 32"), "\(row)")
+        #expect(MawIntegration.sessions(inRow: row) == 32, "\(row)")
 
         for shell in shells {
             shell.type("exit 0\r")

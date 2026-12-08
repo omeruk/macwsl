@@ -29,23 +29,6 @@ from `main`.
     entry (`/etc/binfmt.d/maw-rosetta.conf`), which holds only for that distribution.
   - **Evidence:** [Decision record 0029](decisions/0029-settings.md), decision 6.
   - **Phase:** 12, pull request C, with `/etc/maw.conf`.
-- **The switch on the Mac does not hold against the guest.**
-  - **Seen:** The daemon reads each distribution's switch for Mac programs from its
-    `distro.json`, which guest root and the default user can write through `/mnt/mac`, so they
-    can switch Mac programs on again at once, for their own distribution or another. Pull
-    request #41's second security review found it; it was not reproduced, because the tests
-    write through `/mnt/mac` only in their own directory.
-  - **Phase:** 12. Keeping maw's own files out of the share, or the setting that turns the
-    share off (below).
-
-- **The share of the home directory cannot be turned off.**
-  - **Seen:** Every distribution has the owner's home directory at `/mnt/mac`, read-write, as
-    the owner decided for phase 07. No setting turns it off, makes it read-only, or limits it
-    to chosen folders, for all distributions or for one.
-  - **Evidence:** [Decision record 0021](decisions/0021-mac-share.md);
-    `prompts/07-file-sharing-and-paths.md`, "The owner's decisions", item 3.
-  - **Phase:** 12, a `.mawconfig` setting.
-
 - **The distribution figures name the default user from `distro.json` only.**
   - **Seen:** `watchDistributions` reports the user that the installation recorded, even when
     `/etc/maw.conf` in the distribution names another.
@@ -65,7 +48,7 @@ from `main`.
     it. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
     three cold starts, and empties `/tmp` under the rule `D /tmp 1777 root root 30d`. In each of
     the three, a file that the first session wrote in `/tmp` was gone 4 s later. A command
-    run on a stopped distribution, such as `maw -- sh -c 'make > /tmp/log'`, can therefore
+    run on a stopped distribution, such as `maw -e sh -c 'make > /tmp/log'`, can therefore
     lose what it writes there. `/var/tmp` and the home directory are not affected.
   - **Evidence:** Found during phase 08 pull request A, when the 1 GiB measurement's file
     disappeared in 3 of 17 runs; the test daemon's log showed its session opening as the
@@ -116,6 +99,23 @@ from `main`.
   - **Phase:** 12, with `/etc/maw.conf`.
 
 ## Phase 12b: Hardening
+
+- **`maw --cd` to a directory that the share leaves out starts the machine first.**
+  - **Seen:** `maw` learns the machine's share from the session's reply, so with `macShare =
+    off` or `folders`, `maw --cd` to a Mac directory outside the share boots a stopped
+    distribution before it fails, and the machine then runs until its idle timeout.
+  - **Evidence:** `SessionRunner.runSession` and `SessionPlan.directory(under:)` in
+    `Sources/maw`; pull request B's code review.
+  - **Phase:** 12b. The daemon could report the share that a machine would start with before
+    it starts it.
+
+- **The share cannot be set for one distribution.**
+  - **Seen:** `macShare` and `macShareFolders` apply to every distribution. No switch, such
+    as `maw --manage <name> --set-mac-share`, gives one distribution a share other than the
+    others'.
+  - **Evidence:** The phase 12 prompt, question 5; the owner's answer 5.
+  - **Phase:** 12b. Such a switch is little worth while another distribution with the whole
+    share can write it.
 
 - **Rosetta's translation cache is not used.**
   - **Seen:** The share has no caching options, so Rosetta translates each x86_64 program again
@@ -648,6 +648,15 @@ from `main`.
     observed on the Mac, would separate the two. It is not phase 09 A's to fix.
 
 ## Phase 13: Packaging and release
+
+- **macOS's question about a protected folder gives no reason.**
+  - **Seen:** When a distribution opens `~/Desktop` or another protected folder through
+    `/mnt/mac`, macOS asks whether `mawd` may, without a reason: `mawd` is a bare executable with
+    no Info.plist, so it has no usage description such as `NSDesktopFolderUsageDescription`.
+    An answer also lasts only as long as the code signature stays the same (below).
+  - **Evidence:** Part 1 of phase 12; the owner's protected-folder check of pull request B.
+  - **Phase:** 13, which bundles `mawd` with its usage descriptions and signs it with a
+    Developer ID.
 
 - **macOS asks about `mawd` again after every development build.**
   - **Seen:** A distribution that opens `~/Desktop`, `~/Documents`, or `~/Downloads` through
@@ -1255,6 +1264,16 @@ from `main`.
 ## Accepted trade-offs
 
 Deliberate choices that a decision record explains and that no phase plans to change.
+
+- **The switches hold against the guests only with `macShare = readOnly` or `off` and Mac
+  programs off.** A Mac program runs as the owner and reaches every file without the share. Each
+  distribution's switches live in its `distro.json` and the global ones in `~/.mawconfig`, both
+  in the home directory. With `readWrite`, guest root and the default user of a running
+  distribution can write them through `/mnt/mac`, and so switch Mac programs, Rosetta, or the
+  share itself on again for any distribution; with `folders`, maw cannot tell whether a shared
+  folder allows the same. `maw --status` and `maw --list --verbose` say which applies. Pull
+  request #41's second security review found it. [Decision record 0029](decisions/0029-settings.md),
+  decision 12; the owner's answer 6 (a).
 
 - **`setuid` and `setgid` x86_64 programs run without their privilege.** Rosetta's entry has no
   `C` flag, so an x86_64 program runs with its caller's credentials; with `C`, any guest user

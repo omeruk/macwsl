@@ -102,14 +102,15 @@ enum MacProgramHostTests {
         static func host(
             _ agent: FakeAgent, enabled: Switch = Switch(),
             programGuard: MacProgramGuardLink = MacProgramGuardLink(
-                launch: MacProgramGuardTests.inProcessGuard)
+                launch: MacProgramGuardTests.inProcessGuard),
+            share: MacShareScope? = nil
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
                 environment: MacProgramHost.Environment(
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
-                    programGuard: programGuard, endGrace: .milliseconds(500)),
+                    programGuard: programGuard, endGrace: .milliseconds(500), share: share),
                 log: DaemonLog())
         }
 
@@ -465,6 +466,28 @@ enum MacProgramHostTests {
             start.program = .shared("/tmp/tool")
             try agent.send(.macStart(start))
             #expect(try agent.next() == .macRefused(id: 1, refusal: .notShared, reason: nil))
+        }
+
+        /// Under `macShare = off` and `folders`, a Mach-O file that the machine does not share is
+        /// refused with the reason (docs/decisions/0029-settings.md, decision 13).
+        @Test(arguments: [
+            (MacShareScope(home: nil), "/mnt/mac/Projects/tool", MacShareScope.offReason),
+            (
+                MacShareScope(home: NSHomeDirectory(), folders: ["src"]), "/mnt/mac/Projects/tool",
+                MacShareScope.foldersReason
+            ),
+        ])
+        func refusesAMachOFileThatTheShareLeavesOut(
+            _ share: MacShareScope, _ path: String, _ reason: String
+        ) async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent, share: share)
+            await host.start()
+            defer { Task { await host.stop() } }
+            var start = Self.start([path])
+            start.program = .shared(path)
+            try agent.send(.macStart(start))
+            #expect(try agent.next() == .macRefused(id: 1, refusal: .notShared, reason: reason))
         }
 
         /// Only a distribution's machine gets Mac programs: the initramfs machine none, and the

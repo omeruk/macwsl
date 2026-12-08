@@ -57,6 +57,8 @@
         /// The settings that the machine started with, and the file's warnings then; `nil` for
         /// a machine that reads none, such as the initramfs machine.
         var startSettings: SettingsFile? { get }
+        /// The share the machine started with; `nil` for one without a share of its own.
+        var shareState: MacShareState? { get }
     }
 
     extension MachineHandle {
@@ -65,6 +67,7 @@
         public var idleTimeout: MawSettings.IdleTimeout? { nil }
         public var activity: MachineActivity? { nil }
         public var startSettings: SettingsFile? { nil }
+        public var shareState: MacShareState? { nil }
     }
 
     /// Counts what keeps a machine busy without a session (docs/decisions/0029-settings.md,

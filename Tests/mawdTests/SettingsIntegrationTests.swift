@@ -129,9 +129,9 @@ struct SettingsIntegrationTests {
             // MemTotal is the machine's memory less what the kernel reserves.
             let kibibytes = Int(lines.last?.split(separator: " ").first ?? "") ?? 0
             #expect(kibibytes > 1200 * 1024 && kibibytes <= 1536 * 1024, "\(result.output)")
-            // CPUS and MEMORY, before SESSIONS; UPTIME has a space of its own.
+            // CPUS and MEMORY, before SESSIONS and SHARE; UPTIME has a space of its own.
             let fields = try await maw.machineRow().split(separator: " ")
-            #expect(fields.suffix(3).dropLast() == ["2", "1536M"], "\(fields)")
+            #expect(fields.suffix(4).prefix(2) == ["2", "1536M"], "\(fields)")
 
             try Data("[maw]\nmemory = 2GB\nprocessors = 2\n".utf8).write(to: maw.settingsFile)
             let status = try await maw.run(["--status"])
@@ -155,7 +155,9 @@ struct SettingsIntegrationTests {
             #expect(refused.standardError.contains("so no distribution can start"))
             #expect(try await maw.machineRow() == "")
             let status = try await maw.run(["--status"])
-            #expect(status.output.contains("has errors, so no distribution can start"))
+            #expect(
+                status.output.contains("has an error, so no distribution can start until it is"),
+                "\(status.output)")
 
             try Data("[maw]\nprocessors = 2\nnetworkingMode = mirrored\n".utf8).write(
                 to: maw.settingsFile)

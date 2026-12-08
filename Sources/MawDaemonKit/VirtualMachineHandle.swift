@@ -36,6 +36,26 @@
                 macPath: Self.displayPath(share.url), linuxPath: MacShare.linuxPath)
         }
 
+        /// A distribution's share as it started: read-only, folders, the whole home directory, or
+        /// none (`off`); `nil` for the initramfs machine.
+        public var shareState: MacShareState? {
+            guard case .distribution = machine else { return nil }
+            guard let share = settings.directoryShares.first(where: { $0.tag == MacShare.tag })
+            else { return MacShareState(mode: .off) }
+            if let folders = share.folders {
+                return MacShareState(mode: .folders, folders: folders)
+            }
+            return MacShareState(mode: share.isReadOnly ? .readOnly : .readWrite)
+        }
+
+        /// The Mac paths that the guest may reach through Mac programs and `open`: those of the
+        /// share that the machine started with.
+        var shareScope: MacShareScope {
+            let share = settings.directoryShares.first(where: { $0.tag == MacShare.tag })
+            return MacShareScope(
+                home: share.map { Self.displayPath($0.url) }, folders: share?.folders)
+        }
+
         /// The distribution's `localhost` forwarding while its machine runs; `nil` before the
         /// agent answers, after the machine stops, and for the initramfs machine.
         public var forwarding: PortForwarding? {
@@ -310,8 +330,8 @@
         /// A distribution's machine: its disk as the root file system, NAT networking with its
         /// MAC address, the CPUs, memory, and disk synchronization of `settings` (by default
         /// every CPU, half the memory, and `F_FULLFSYNC`), the clock set from the Mac's, and
-        /// `macHome`, read-write, as the share that the initramfs mounts at `/mnt/mac`, with
-        /// its path on the kernel command line (`maw.home`) for `mawpath`.
+        /// `macHome` as `macShare` shares it, which the initramfs mounts at `/mnt/mac`, with its
+        /// path (`maw.home`) and the mode (`maw.share.mode`) on the kernel command line.
         static func distributionConfiguration(
             _ base: VMConfiguration, disk: URL, metadata: DistroMetadata, macHome: URL?,
             settings: MawSettings = MawSettings(), rosetta: Rosetta.Arguments? = nil,
@@ -328,14 +348,22 @@
             ]
             configuration.network = .nat(macAddress: metadata.macAddress)
             var arguments = "maw.root=/dev/vda maw.clock=\(Int(now.timeIntervalSince1970))"
-            if let macHome {
-                configuration.directoryShares = [.init(url: macHome, tag: MacShare.tag)]
+            // The share as macShare sets it (docs/decisions/0029-settings.md, decision 10).
+            if let macHome, settings.macShare != .off {
+                configuration.directoryShares = [
+                    .init(
+                        url: macHome, tag: MacShare.tag, isReadOnly: settings.macShare == .readOnly,
+                        folders: settings.macShare == .folders ? settings.macShareFolders : nil)
+                ]
                 arguments += " \(MacShare.commandLineArgument)"
                 // For mawpath. A home directory too long to encode is left out, and mawpath
                 // then says that it is not known.
                 if let home = MacShare.homeCommandLineArgument(displayPath(macHome)) {
                     arguments += " \(home)"
                 }
+            }
+            if macHome != nil, let mode = MacShare.modeCommandLineArgument(settings.macShare) {
+                arguments += " \(mode)"
             }
             if let rosetta {
                 // docs/decisions/0028-rosetta.md, decision 3.
@@ -405,7 +433,7 @@
                     }, gate: virtualMachine.interopGate, home: interop.home,
                     daemonEnvironment: interop.daemonEnvironment, isEnabled: interop.isEnabled,
                     programGuard: interop.programGuard, services: interop.services,
-                    activity: activity),
+                    activity: activity, share: shareScope),
                 log: log)
             macPrograms.withLock { $0 = started }
             await started.start()

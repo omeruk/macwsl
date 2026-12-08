@@ -14,7 +14,10 @@ reviews it as a whole.
   protects the guest against processes inside the guest, not against the Mac user.
 - **A distribution is as trusted as a program the owner runs on the Mac.** Since phase 07 it has the
   owner's home directory at `/mnt/mac`, with the owner's rights, as a WSL distribution has `C:` at
-  `/mnt/c` (see "The share of the home directory"). Beyond the home directory, the guest must not
+  `/mnt/c` (see "The share of the home directory"). Since phase 12 `macShare` in `~/.mawconfig`
+  sets how much of it: all of it read-write (the default), all of it read-only, only chosen
+  folders, or none; with Mac programs on, a distribution still reaches every file through them
+  (below). Beyond the home directory, the guest must not
   reach: it has no other files of the Mac, except Apple's Rosetta files, read-only (see "Rosetta"),
   and no network path into the Mac other than NAT's. The only other connections it can open to the
   Mac are to the dial-back listeners on vsock, which give it nothing without a nonce that the daemon
@@ -34,11 +37,21 @@ reviews it as a whole.
   `pbpaste`, and `xdg-open`, not against the distribution itself.
 - **Since phase 12, the settings are files that a distribution can write.** `~/.mawconfig` and
   every distribution's `distro.json` are under the home directory, so a distribution whose
-  machine can write them through `/mnt/mac`, which today is every distribution, changes the
-  settings of every distribution at its next start: its memory and CPUs, its disk
-  synchronization, `localhost` forwarding, Mac programs, and Rosetta
-  ([decision record 0029](decisions/0029-settings.md); see "Settings"). The switches on the Mac
-  express the owner's choice; they are not a boundary against such a distribution.
+  machine can write them through `/mnt/mac` changes the settings of every distribution at its
+  next start: its memory and CPUs, its disk synchronization, `localhost` forwarding, Mac
+  programs, Rosetta, and `macShare` itself
+  ([decision record 0029](decisions/0029-settings.md); see "Settings").
+  - The switches hold against the guests only while no distribution can write the home
+    directory: with `macShare = readOnly` or `off` for the next starts, no running machine
+    still started with a writable share, and Mac programs off for every distribution
+    (`interop = false`, or `--set-interop false` for each). A Mac program runs as the owner and
+    reaches every file without the share, so with Mac programs on, `readOnly` and `off` limit
+    the share and nothing more.
+  - With `readWrite` they do not hold.
+  - With `folders` maw cannot guarantee them, because it cannot tell whether a shared folder
+    lets a guest run programs as the owner, such as `~/Library/LaunchAgents`, the folder that
+    holds `mawd`, or a folder of shell startup files.
+  - `maw --status` and `maw --list --verbose` say which applies (decision 12).
 - **Downloads are not trusted** until they are verified against a value that maw pins.
 
 ## Entry points
@@ -141,9 +154,40 @@ A unit test opens a pipe without close-on-exec in the test process, starts a loc
 
 ### The share of the home directory (/mnt/mac)
 
-Every distribution's machine shares the owner's home directory, read-write, through
+By default every distribution's machine shares the owner's home directory, read-write, through
 Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt/mac`
-([decision record 0021](decisions/0021-mac-share.md)).
+([decision record 0021](decisions/0021-mac-share.md)). Since phase 12, `macShare` in
+`~/.mawconfig` sets the share for every distribution from its next start
+([decision record 0029](decisions/0029-settings.md), decisions 10 to 13):
+
+- **`readOnly`** shares the home directory read-only on the Mac's side, and the guest mounts
+  it read-only. Through the share, a guest can still read everything that `readWrite` gives,
+  secrets included, but can write nothing of the Mac. With Mac programs off, it can therefore
+  change neither the settings nor `~/Library/LaunchAgents`.
+- **`off`** attaches no device and tells the guest neither the share nor the home directory's
+  path. With Mac programs off, the guest has no file of the Mac.
+- **With Mac programs on**, a distribution reaches every file of the owner through a Mac
+  program, whatever `macShare` says (see "Mac programs from Linux"). `macShare` is a boundary
+  only together with `interop = false`.
+- **`folders`** shares only the folders that `macShareFolders` names, directly in the home
+  directory, read-write. Each name is checked with `VZMultipleDirectoryShare.validateName`
+  when the file is read. Each folder is checked with `lstat`, without following a link, when
+  the file is read and again at each start immediately before the share is built; a missing
+  folder, a file, or a symbolic link refuses the start.
+  - Between that check and the moment the framework opens the folder, while the machine
+    starts, the folder could be replaced by a link.
+  - Only a process with write access to the home directory's first level can do that. That is
+    the owner's own programs, or a guest whose running machine has a writable share of the
+    whole home directory; the switches' line in `maw --status` reports such a machine.
+- **The guest's own mount is no boundary**: the device is what the Mac shares. A setting in the
+  guest that leaves `/mnt/mac` unmounted protects nothing, because guest root can mount the
+  device itself.
+- **What follows `macShare`.** The Mac paths that the daemon computes from guest paths, a Mach-O
+  file's, a Mac program's working directory, and what `open` and the browser open, lie only in
+  what the machine shares (see "Mac programs from Linux" and "The clipboard and opening, from
+  Linux"). A Mac program started by name, such as `mac cat`, takes its arguments unchanged and
+  reaches every file of the owner, so `macShare` limits a distribution's reach only together
+  with `interop = false`.
 
 - **What it gives a distribution.** Root and the distribution's default user can read and write
   everything in the home directory that the owner can, with the owner's rights on the Mac:
@@ -155,8 +199,8 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
   - the terminal app's `settings.json`.
 
   A distribution is therefore as trusted as a program the owner runs on the Mac. The owner
-  decided this for phase 07, as WSL does for `/mnt/c`; phase 12 adds a setting to turn the
-  share off.
+  decided this for phase 07, as WSL does for `/mnt/c`; since phase 12, `macShare` makes the
+  share read-only, limits it to chosen folders, or turns it off.
 - **Other users of the distribution** are held to each file's mode, against the default user as
   owner. maw's kernel patch (`Guest/kernel/patches/0001-virtiofs-owner-options.patch`) makes
   every file show the default user as its owner, and virtiofs checks modes in the guest:
@@ -171,7 +215,11 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
     mount has `nosuid` and `nodev`, and `mknod` of a device is refused.
   - Folders under macOS's privacy protection (Desktop, Documents, Downloads, and others) are
     reached only if the owner allows `mawd` when macOS asks; a refusal is `Operation not
-    permitted` in the guest. Folders that need Full Disk Access, such as `~/Library/Mail`, are
+    permitted` in the guest for a folder inside a shared home directory. A folder that
+    `macShareFolders` names is opened by the daemon, never listed, just before the share is
+    built, so that a refusal stops the start with `macShareFolderNotReadable`, which names the
+    folder and the fix; the framework would report only an invalid configuration. That opening
+    makes macOS ask if it has no answer yet, as the share's start would. Folders that need Full Disk Access, such as `~/Library/Mail`, are
     refused without a question, because `mawd` does not have it.
   - Nothing outside the home directory is shared: not `/Volumes`, `/tmp`, or another user's
     home directory.
@@ -522,7 +570,10 @@ as untrusted input:
   write long or misleading text into `mawd.log` or a terminal.
 - **What the settings can do.** Each value is checked against fixed limits: memory from 1 GiB to
   the Mac's memory less 2 GiB, CPUs up to the Mac's count, and the idle timeouts within their
-  ranges. No setting names a path, a program, or a command in this version.
+  ranges. `macShareFolders` names folders directly in the home directory, each checked as "The
+  share of the home directory" describes; no other setting names a path, a program, or a
+  command in this version. The test daemon's hidden `--mac-share-home` option, which `mawd
+  install` and `mawd serve` refuse for `dev.maw.mawd`, shares a directory of the tests' own.
 
 ### Files on the Mac
 
@@ -755,8 +806,14 @@ Since phase 09, a process in a running distribution can start a program on the M
     answered.
 - **Paths and arguments.** Arguments reach the Mac program unchanged (decision record 0025).
   Nothing that the guest sends is used as a Mac path except the working directory and the path
-  of a Mach-O file run through `binfmt_misc`, and both are computed from the daemon's own home
-  directory from a path under `/mnt/mac`, with `.`, `..`, and empty components refused.
+  of a Mach-O file run through `binfmt_misc`, and both are computed from a path under
+  `/mnt/mac`, with `.`, `..`, and empty components refused, under the share that the machine
+  started with (decision record 0029, decision 13):
+  - under `macShare = off`, no path has a Mac path;
+  - under `folders`, only a path in a shared folder has one.
+  - A Mach-O file outside them is refused with the reason.
+  - A working directory without a Mac path starts the program in the home directory, never in
+    a folder that the machine does not share.
 - **Closed standard streams.** The agent's binary opens `/dev/null` on each closed standard
   descriptor before it opens anything, as sudo does. Before that, `mac`'s connection to the agent
   took the closed number: the Mac program read that client's messages from the agent (its own
@@ -844,10 +901,13 @@ started.
   clipboard with one plain-text item. Text is at most 16 MiB in each direction and must be valid
   UTF-8; nothing is cut or reinterpreted. Clipboard text is never logged.
 - **What can be opened.** `http` and `https` URLs with a host, `mailto` URLs, and files and
-  folders whose real path lies under the owner's home directory. The daemon computes the Mac
-  path from its own home directory, resolves it with `realpath(3)`, symbolic links included,
-  checks that the result is under the home directory, and then checks the open file, not the
-  name again.
+  folders whose real path lies under what the machine shares: the home directory, or under
+  `macShare = folders` a shared folder, and nothing under `off`. The daemon computes the Mac
+  path from the machine's share, resolves it with `realpath(3)`, symbolic links included,
+  checks that the result is under the home directory and in the share, and then checks the open
+  file, not the name again. A link in a shared folder that leads out of the shared folders is
+  refused. Under `readOnly`, opening counts as reading, which the guest can do itself: the file
+  opens in a program on the Mac for the owner at the screen.
 - **What is refused, and why.** Every other URL scheme, which macOS would pass to whatever
   application claims it. Files with an execute bit or a Mach-O header, and Java archives:
   opening runs them. Application bundles and every other package: opening launches or installs

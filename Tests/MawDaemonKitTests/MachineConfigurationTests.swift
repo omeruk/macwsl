@@ -33,6 +33,83 @@ import Testing
                 + " maw.home=/Users/ayse")
     }
 
+    /// Each macShare: the device and the kernel arguments (decision 10). `off` has neither the
+    /// share nor the home directory's path.
+    @Test func sharesAsMacShareSays() {
+        func configuration(_ mode: MacShare.Mode, _ folders: [String] = []) -> VMConfiguration {
+            var settings = MawSettings()
+            settings.macShare = mode
+            settings.macShareFolders = folders
+            return VirtualMachineHandle.distributionConfiguration(
+                Self.base, disk: URL(filePath: "/d/disk.img"), metadata: Self.metadata,
+                macHome: Self.home, settings: settings, now: Date(timeIntervalSince1970: 0))
+        }
+        let readOnly = configuration(.readOnly)
+        #expect(
+            readOnly.directoryShares == [.init(url: Self.home, tag: "maw-mac", isReadOnly: true)])
+        #expect(readOnly.commandLine.hasSuffix(" maw.home=/Users/ayse maw.share.mode=readOnly"))
+        let folders = configuration(.folders, ["Projects", "src"])
+        #expect(
+            folders.directoryShares
+                == [.init(url: Self.home, tag: "maw-mac", folders: ["Projects", "src"])])
+        #expect(folders.commandLine.hasSuffix(" maw.share.mode=folders"))
+        let off = configuration(.off)
+        #expect(off.directoryShares.isEmpty)
+        #expect(off.commandLine == "console=hvc0 maw.root=/dev/vda maw.clock=0 maw.share.mode=off")
+        #expect(!configuration(.readWrite).commandLine.contains("maw.share.mode"))
+    }
+
+    /// Each folder is checked without following a link, just before the share is built.
+    @Test func checksEachFolderWithoutFollowingALink() throws {
+        let home = FileManager.default.temporaryDirectory.appending(
+            path: "maw-folders-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: home.appending(path: "src"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data().write(to: home.appending(path: "file"))
+        try FileManager.default.createSymbolicLink(
+            at: home.appending(path: "link"), withDestinationURL: home.appending(path: "src"))
+        func problem(_ name: String) -> String? {
+            VMConfiguration.folderProblem(name, at: home.appending(path: name))
+        }
+        let path = { (name: String) in home.appending(path: name).path(percentEncoded: false) }
+        #expect(problem("src") == nil)
+        #expect(problem("missing") == "\(path("missing")) does not exist")
+        #expect(problem("file") == "\(path("file")) is not a folder")
+        #expect(problem("link") == "\(path("link")) is a symbolic link; maw shares only folders")
+        #expect(problem("a/b") == "a/b is not a folder name that can be shared")
+        // A name in another case than the folder's, which a volume that ignores case finds.
+        try FileManager.default.createDirectory(
+            at: home.appending(path: "Upper"), withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: path("upper")) {
+            #expect(
+                problem("upper")
+                    == "\(path("upper")) is written upper, but the folder is named Upper")
+        }
+        // A folder that mawd may not read: the folder's permissions here, and macOS's privacy
+        // protection through its errno, as no test uses a protected folder of the owner's.
+        let closed = home.appending(path: "closed")
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: closed.path)
+        }
+        #expect(VMConfiguration.folderAccessError(at: home.appending(path: "src")) == nil)
+        #expect(
+            VMConfiguration.folderAccessError(at: closed)
+                == .macShareFolderNotReadable(path: path("closed"), deniedByMacOS: false))
+        #expect(
+            VMConfiguration.folderAccessError(errno: EPERM, path: "/Users/ayse/Desktop")
+                == .macShareFolderNotReadable(path: "/Users/ayse/Desktop", deniedByMacOS: true))
+        #expect(VMConfiguration.folderAccessError(errno: ENOENT, path: "/x") == nil)
+        // A trailing slash would make lstat follow the link.
+        #expect(
+            VMConfiguration.folderProblem(
+                "link", at: home.appending(path: "link", directoryHint: .isDirectory))
+                == "\(path("link")) is a symbolic link; maw shares only folders")
+    }
+
     /// The home directory's path reaches `mawpath` intact, spaces and non-ASCII letters
     /// included, and one too long for the kernel command line is left out.
     @Test func putsTheHomeDirectoryOnTheCommandLineForMawpath() throws {

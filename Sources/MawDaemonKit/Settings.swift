@@ -10,10 +10,6 @@
             case full, fsync
         }
 
-        public enum MacShare: String, Equatable, Sendable, CaseIterable {
-            case readWrite, readOnly, off, folders
-        }
-
         public enum IdleTimeout: Equatable, Sendable {
             case after(Duration)
             case never
@@ -28,8 +24,9 @@
         public var vmIdleTimeout = IdleTimeout.after(DaemonTimeouts.machineIdle)
         public var daemonIdleTimeout = DaemonTimeouts.daemonIdle
         public var diskSync = DiskSync.full
-        public var macShare = MacShare.readWrite
-        public var macShareFolders = ""
+        public var macShare = MawCore.MacShare.Mode.readWrite
+        /// The folders directly in the home directory that `macShare = folders` shares.
+        public var macShareFolders: [String] = []
         public var localhostForwarding = true
         public var dnsTunneling = true
         public var interop = true
@@ -41,6 +38,8 @@
         public var forMachines: MawSettings {
             var copy = self
             copy.daemonIdleTimeout = DaemonTimeouts.daemonIdle
+            // The folders count only for `folders`, and in no order.
+            copy.macShareFolders = macShare == .folders ? macShareFolders.sorted() : []
             return copy
         }
 
@@ -191,6 +190,27 @@
                     result.errors.append("\(at) \(problem)")
                 }
             }
+            // The two share settings together (decision 10), unless the folders' own line has
+            // an error already.
+            let settings = result.settings
+            let foldersFailed = lineOfKey[.macShareFolders].map { line in
+                result.errors.contains { $0.hasPrefix("\(file):\(line):") }
+            }
+            if settings.macShare == .folders, settings.macShareFolders.isEmpty,
+                foldersFailed != true, let line = lineOfKey[.macShare]
+            {
+                result.errors.append(
+                    "\(file):\(line): macShare = folders shares the folders that "
+                        + "macShareFolders names, and it names none. Name them, such as "
+                        + "macShareFolders = Projects, or choose another macShare.")
+            }
+            if settings.macShare != .folders, !settings.macShareFolders.isEmpty,
+                let line = lineOfKey[.macShareFolders]
+            {
+                result.warnings.append(
+                    "\(file):\(line): macShareFolders is ignored, because macShare is "
+                        + "\(settings.macShare.rawValue), not folders.")
+            }
             return result
         }
 
@@ -262,14 +282,13 @@
                 }
                 diskSync = sync
             case .macShare:
-                guard let share = Self.choice(value, of: MacShare.self) else {
-                    return Self.notAValue(value, key, MacShare.allCases.map(\.rawValue))
+                guard let share = Self.choice(value, of: MawCore.MacShare.Mode.self) else {
+                    return Self.notAValue(
+                        value, key, MawCore.MacShare.Mode.allCases.map(\.rawValue))
                 }
                 macShare = share
-                if share != .readWrite { return Self.notYet(key, "set it to readWrite") }
             case .macShareFolders:
-                macShareFolders = value
-                return value.isEmpty ? nil : Self.notYet(key, "leave it empty")
+                return setFolders(value)
             case .localhostForwarding, .dnsTunneling, .interop, .rosetta:
                 guard let enabled = Self.choice(value, of: Bool.self) else {
                     return Self.notAValue(value, key, ["true", "false"])
@@ -328,6 +347,35 @@
             case "false": false
             default: nil
             }
+        }
+
+        /// `macShareFolders`: names separated by commas, each a folder directly in the home
+        /// directory, as `VZMultipleDirectoryShare` accepts it, and none twice.
+        mutating func setFolders(_ value: String) -> String? {
+            var names: [String] = []
+            macShareFolders = []
+            guard !value.isEmpty else { return nil }
+            for part in value.split(separator: ",", omittingEmptySubsequences: false) {
+                let name = trimmingBlanks(part)
+                if name.isEmpty {
+                    return "macShareFolders has an empty name. Separate the names with single "
+                        + "commas, such as Projects, src."
+                }
+                if name.contains("/") {
+                    return "\(shown(name)) is not a folder directly in your home directory; "
+                        + "macShareFolders takes only those. Share the folder that holds it."
+                }
+                if name == "." || name == ".." || !VMConfiguration.isValidFolderName(name) {
+                    return "\(shown(name)) is not a folder name that can be shared. Remove it "
+                        + "from macShareFolders."
+                }
+                if names.contains(name) {
+                    return "macShareFolders names \(shown(name)) twice. Remove one."
+                }
+                names.append(name)
+            }
+            macShareFolders = names
+            return nil
         }
 
         /// A size as the file would write it: whole gibibytes as `GB`, otherwise `MB`.

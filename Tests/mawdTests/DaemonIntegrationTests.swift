@@ -222,7 +222,7 @@ struct DaemonIntegrationTests {
         let status = try await maw.run(["--status"])
         let rows = status.lines.filter { $0.hasPrefix("  \(distribution) ") }
         #expect(rows.count == 1, "\(status.output)")
-        #expect(rows.first?.hasSuffix(" 2") == true, "\(status.output)")
+        #expect(rows.first.flatMap(MawIntegration.sessions(inRow:)) == 2, "\(status.output)")
 
         #expect(await first.waitForExit(timeout: .seconds(30)).status == 0)
         #expect(await second.waitForExit(timeout: .seconds(30)).status == 0)

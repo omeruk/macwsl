@@ -554,13 +554,19 @@ struct MawIntegration: Sendable {
         return status.lines.first { $0.hasPrefix("  \(name ?? distribution) ") } ?? ""
     }
 
+    /// The SESSIONS column of a `--status` row, which SHARE follows; `nil` for no row.
+    static func sessions(inRow row: String) -> Int? {
+        let fields = row.split(separator: " ")
+        return fields.count >= 2 ? Int(fields[fields.count - 2]) : nil
+    }
+
     /// Waits until `--status` shows `count` sessions on the machine of `name`, by default the
     /// test distribution.
     func waitForSessions(
         _ count: Int, in name: String? = nil, sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
         let reached = await eventually(within: .seconds(30)) {
-            (try? await machineRow(of: name))?.hasSuffix(" \(count)") == true
+            (try? await machineRow(of: name)).flatMap(Self.sessions(inRow:)) == count
         }
         try #require(
             reached, "--status never showed \(count) sessions on \(name ?? distribution).",

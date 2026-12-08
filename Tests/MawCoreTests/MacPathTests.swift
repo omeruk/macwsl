@@ -91,4 +91,19 @@ import Testing
         }
         #expect(MacShare.home(fromCommandLine: "maw.home=%2FUsers%2Fa") == "/Users/a")
     }
+
+    /// `readWrite` has no argument, as before the setting; the last argument counts, and an
+    /// unknown value reads as `readWrite`.
+    @Test func carriesTheShareModeExceptReadWrite() {
+        #expect(MacShare.modeCommandLineArgument(.readWrite) == nil)
+        #expect(MacShare.modeCommandLineArgument(.readOnly) == "maw.share.mode=readOnly")
+        #expect(MacShare.mode(fromCommandLine: "console=hvc0 maw.share=maw-mac") == .readWrite)
+        for mode in MacShare.Mode.allCases {
+            let argument = MacShare.modeCommandLineArgument(mode) ?? ""
+            #expect(MacShare.mode(fromCommandLine: "quiet \(argument)\n") == mode)
+        }
+        #expect(
+            MacShare.mode(fromCommandLine: "maw.share.mode=off maw.share.mode=folders") == .folders)
+        #expect(MacShare.mode(fromCommandLine: "maw.share.mode=all") == .readWrite)
+    }
 }

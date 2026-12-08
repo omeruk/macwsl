@@ -54,13 +54,17 @@ struct SessionRunner {
         for warning in session.info.settingsWarnings ?? [] {
             FileHandle.standardError.write(Data("maw: warning: \(warning)\n".utf8))
         }
+        let (directory, notice) = try plan.directory(under: session.info.share)
+        if let notice {
+            FileHandle.standardError.write(Data((notice + "\n").utf8))
+        }
         let request = ExecRequest(
             program: plan.program, user: plan.user,
             locale: GuestLocale.preferred(
                 languageCode: Locale.current.language.languageCode?.identifier,
                 regionCode: Locale.current.region?.identifier),
             environment: mode.environment(host: ProcessInfo.processInfo.environment),
-            workingDirectory: plan.workingDirectory, fallsBackToHome: plan.fallsBackToHome,
+            workingDirectory: directory, fallsBackToHome: plan.fallsBackToHome,
             terminal: mode == .terminal
                 ? (Terminal.windowSize() ?? TerminalSize(rows: 24, columns: 80)) : nil)
 

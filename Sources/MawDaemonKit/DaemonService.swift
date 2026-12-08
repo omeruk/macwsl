@@ -150,9 +150,13 @@
                         // machine, also after a stop that was in progress.
                         let started = await registry.currentStart(of: machine) != startBefore
                         let warnings = started ? await startWarnings(of: machine) : nil
+                        let share = await registry.machines().first {
+                            $0.status.machine == machine
+                        }?.handle.shareState
                         reply = .sessionOpened(
                             SessionInfo(
-                                sessionID: lease.id, machine: machine, settingsWarnings: warnings))
+                                sessionID: lease.id, machine: machine, settingsWarnings: warnings,
+                                share: share))
                     case .status:
                         reply = .status(await status())
                     case .shutdown:
@@ -461,7 +465,8 @@
             }
             return DistributionList(
                 distributions: entries, defaultDistribution: store.defaultDistribution(),
-                invalidSettings: file.errors.isEmpty ? nil : settings?.displayName)
+                invalidSettings: file.errors.isEmpty ? nil : settings?.displayName,
+                switches: settings?.file == nil ? nil : await switches(file))
         }
 
         /// Runs an installation, an export, or an import on a task of its own, so that this
@@ -601,7 +606,53 @@
             }
             return SettingsStatus(
                 file: settings.displayName, warnings: file.warnings, errors: file.errors,
-                olderSettings: older.sorted { $0.rawValue < $1.rawValue })
+                olderSettings: older.sorted { $0.rawValue < $1.rawValue },
+                switches: await switches(file))
+        }
+
+        /// Whether the switches hold under `file` and the shares of the running machines
+        /// (docs/decisions/0029-settings.md, decision 12); `nil` while the file has errors.
+        func switches(_ file: SettingsFile) async -> SwitchesState? {
+            guard file.errors.isEmpty else { return nil }
+            switch file.settings.macShare {
+            case .readWrite:
+                return .doNotHold
+            case .folders:
+                let home = (settings?.shareHome ?? URL(filePath: "/")).resolvingSymlinksInPath()
+                let mawd = Bundle.main.executableURL?.resolvingSymlinksInPath().path
+                let risky = file.settings.macShareFolders.compactMap { name -> RiskyFolder? in
+                    let folder = home.appending(path: name).path
+                    if mawd?.hasPrefix(folder + "/") == true {
+                        return RiskyFolder(folder: name, holds: "the folder of mawd")
+                    }
+                    return name == "Library"
+                        ? RiskyFolder(folder: name, holds: "~/Library/LaunchAgents") : nil
+                }
+                return .notGuaranteed(risky: risky)
+            case .readOnly, .off:
+                // A Mac program runs as the owner and reaches every file without the share: a
+                // distribution with Mac programs on, now or at its next start, can change the
+                // switches whatever macShare says.
+                let running = await registry.machines()
+                let interopOn = (store?.installed() ?? []).compactMap { metadata in
+                    let started = running.first {
+                        $0.status.machine == .distribution(metadata.name)
+                    }
+                    let fallback =
+                        started?.handle.startSettings?.settings.interop ?? file.settings.interop
+                    let atNextStart = metadata.interopEnabled(byDefault: file.settings.interop)
+                    let now = metadata.interop ?? fallback
+                    return atNextStart || (started != nil && now) ? metadata.name : nil
+                }
+                if !interopOn.isEmpty { return .interopOn(interopOn) }
+                let writable = running.compactMap { running in
+                    guard case .distribution(let name) = running.status.machine,
+                        running.handle.shareState?.isWritable == true
+                    else { return nil as DistroName? }
+                    return name
+                }
+                return writable.isEmpty ? .hold : .holdFromNextStart(writable)
+            }
         }
 
         /// The warnings of the settings that `machine` started with; `nil` without any.

@@ -175,6 +175,7 @@
         var idleTimeout: MawSettings.IdleTimeout? { active.idleTimeout }
         var activity: MachineActivity? { active.activity }
         var startSettings: SettingsFile? { active.startSettings }
+        var shareState: MacShareState? { active.shareState }
 
         func openSessionConnection() async throws(MawError) -> OwnedDescriptor {
             try await active.openSessionConnection()
