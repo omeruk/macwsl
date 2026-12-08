@@ -16,7 +16,8 @@ import Testing
     static let two = DistributionList(
         distributions: [
             DistributionEntry(name: name("Ubuntu-24.04"), state: .running),
-            DistributionEntry(name: name("maw-test-work"), state: .stopped, interop: false),
+            DistributionEntry(
+                name: name("maw-test-work"), state: .stopped, interop: false, rosetta: false),
         ],
         defaultDistribution: name("Ubuntu-24.04"))
 
@@ -61,6 +62,20 @@ import Testing
 
     // MARK: With distributions installed
 
+    /// While the settings have errors, the verbose list says so under the table.
+    @Test func notesSettingsWithErrorsInTheVerboseList() {
+        var list = Self.noneRunning
+        list.invalidSettings = "~/.mawconfig"
+        let verbose = run(list, ListOptions(verbose: true)).output
+        #expect(
+            verbose.hasSuffix(
+                "\n\n~/.mawconfig is not valid, so no distribution can start; maw --status says "
+                    + "why.\nINTEROP and ROSETTA show the defaults, or a distribution's own "
+                    + "switch.\n"))
+        expectWithinEightyColumns(verbose)
+        #expect(run(list, ListOptions()).output == run(Self.noneRunning, ListOptions()).output)
+    }
+
     @Test func listsTheNamesWithTheDefaultMarked() {
         let result = run(Self.two, ListOptions())
         #expect(
@@ -82,9 +97,9 @@ import Testing
             result.output == """
                 The installed distributions. * marks the default, which maw opens without -d.
 
-                    NAME           STATE    INTEROP
-                  * Ubuntu-24.04   Running  on
-                    maw-test-work  Stopped  off
+                    NAME           STATE    INTEROP  ROSETTA
+                  * Ubuntu-24.04   Running  on       on
+                    maw-test-work  Stopped  off      off
 
                 """)
         #expect(result.status == 0)
@@ -96,11 +111,11 @@ import Testing
             run(Self.everyState, ListOptions(verbose: true)).output == """
                 The installed distributions. * marks the default, which maw opens without -d.
 
-                    NAME        STATE     INTEROP
-                    a-running   Running   on
-                    b-starting  Starting  on
-                  * c-stopped   Stopped   on
-                    d-stopping  Stopping  on
+                    NAME        STATE     INTEROP  ROSETTA
+                    a-running   Running   on       on
+                    b-starting  Starting  on       on
+                  * c-stopped   Stopped   on       on
+                    d-stopping  Stopping  on       on
 
                 """)
     }
@@ -123,8 +138,8 @@ import Testing
                 """
                 The running distributions. * marks the default, which maw opens without -d.
 
-                    NAME          STATE    INTEROP
-                  * Ubuntu-24.04  Running  on
+                    NAME          STATE    INTEROP  ROSETTA
+                  * Ubuntu-24.04  Running  on       on
 
                 """, 0
             ))
@@ -150,8 +165,8 @@ import Testing
     }
 
     /// The longest name that maw accepts still fits in 80 columns without `--verbose`. With
-    /// it, the state and the interop switch fit in 80 columns for names of up to 55
-    /// characters, and the longest name takes 87 (docs/known-limitations.md).
+    /// it, the state and both switches fit in 80 columns for names of up to 46 characters,
+    /// and the longest name takes 96 (docs/known-limitations.md).
     @Test func fitsTheLongestNameInEightyColumns() {
         let longest = Self.name(String(repeating: "n", count: DistroName.maximumLength))
         let list = DistributionList(
@@ -160,8 +175,8 @@ import Testing
         for options in [ListOptions(), ListOptions(running: true)] {
             expectWithinEightyColumns(run(list, options).output)
         }
-        expectWithinEightyColumns(run(list, ListOptions(verbose: true)).output, columns: 87)
-        let long = Self.name(String(repeating: "n", count: 55))
+        expectWithinEightyColumns(run(list, ListOptions(verbose: true)).output, columns: 96)
+        let long = Self.name(String(repeating: "n", count: 46))
         expectWithinEightyColumns(
             run(
                 DistributionList(

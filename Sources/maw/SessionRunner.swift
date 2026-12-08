@@ -49,6 +49,11 @@ struct SessionRunner {
         defer { client.close() }
         let events = EventRelay(client.events)
         let session = try await client.openSession(on: plan.machine)
+        // The settings' warnings, when this command started the machine
+        // (docs/decisions/0029-settings.md, decision 4).
+        for warning in session.info.settingsWarnings ?? [] {
+            FileHandle.standardError.write(Data("maw: warning: \(warning)\n".utf8))
+        }
         let request = ExecRequest(
             program: plan.program, user: plan.user,
             locale: GuestLocale.preferred(

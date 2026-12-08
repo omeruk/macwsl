@@ -358,8 +358,10 @@ belong to pull request B and are recorded in decision record 0026.
 
 13. **The switch.** `maw --manage <Distro> --set-interop <true|false>`, after WSL's `wsl
     --manage <Distro> --set-sparse`, stores `interop` in `distro.json` (absent means on,
-    decision 1; the schema version stays 2). It works on a stopped distribution without
-    starting its machine. A change applies at once to new requests, ends every running Mac
+    decision 1; the schema version stays 2). Since phase 12, absent means `interop` in
+    `~/.mawconfig`, `true` by default, and `--set-interop true` stores `true`, so that the
+    distribution keeps it whatever the file says ([0029](0029-settings.md), decisions 5 and 6).
+    It works on a stopped distribution without starting its machine. A change applies at once to new requests, ends every running Mac
     program of that distribution, and needs no restart. `maw --list --verbose` shows an
     `INTEROP` column.
 

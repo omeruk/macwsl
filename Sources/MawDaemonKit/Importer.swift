@@ -239,9 +239,10 @@
                 name: name, importedFrom: .init(archive: request.archive), createdAt: Date(),
                 defaultUser: choice.user, diskSize: Installer.diskSize.bytes,
                 macAddress: makeMACAddress())
-            // Written before the registration, so that the import's first start runs without
-            // interop (docs/decisions/0025-mac-commands.md).
-            if !request.interop { metadata.interop = false }
+            // Written before the registration, so that the import's first start already follows
+            // the switches that were given (docs/decisions/0025-mac-commands.md).
+            if let interop = request.interop { metadata.interop = interop }
+            if let rosetta = request.rosetta { metadata.rosetta = rosetta }
             return (metadata, choice, bytes)
         }
 

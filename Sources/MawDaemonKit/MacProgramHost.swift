@@ -34,6 +34,8 @@
             /// The clipboard, the opener, and the session for the built-in requests; without
             /// them, as for a test daemon without its test options, those requests are refused.
             public var services: MacServices?
+            /// Counts the running programs and requests, which keep the machine running.
+            public var activity: MachineActivity?
 
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
@@ -41,8 +43,9 @@
                 isEnabled: @escaping @Sendable () -> Bool, programGuard: MacProgramGuardLink,
                 reopenDelay: Duration = .seconds(1), outputGrace: Duration = .milliseconds(250),
                 endGrace: Duration = .seconds(2), limits: InteropPolicy.Limits = .init(),
-                services: MacServices? = nil
+                services: MacServices? = nil, activity: MachineActivity? = nil
             ) {
+                self.activity = activity
                 self.services = services
                 self.openChannel = openChannel
                 self.gate = gate
@@ -89,9 +92,13 @@
         private var logWindow = LogWindow()
         /// Counts the switch's turns off; see `switchedOff()`.
         private var switchGeneration = 0
-        private var programs: [UInt32: Program] = [:]
+        private var programs: [UInt32: Program] = [:] {
+            didSet { environment.activity?.add(programs.count - oldValue.count) }
+        }
         /// The clipboard and open requests in progress.
-        private var builtIns: [UInt32: BuiltIn] = [:]
+        private var builtIns: [UInt32: BuiltIn] = [:] {
+            didSet { environment.activity?.add(builtIns.count - oldValue.count) }
+        }
         private var link: ChannelLink?
         private var channelTask: Task<Void, Never>?
         private var isStopped = false

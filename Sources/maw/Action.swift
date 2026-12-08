@@ -15,13 +15,17 @@ enum Action: Equatable, Sendable {
     case terminate(DistroName)
     /// `--manage <distro> --set-interop <true|false>`: the switch for running Mac programs.
     case setInterop(DistroName, enabled: Bool)
+    /// `--manage <distro> --set-rosetta <true|false>`: the switch for Rosetta.
+    case setRosetta(DistroName, enabled: Bool)
     case shutdown
     /// `--export <distro> <file> [--format <format>]`, with the format that `--format` or
     /// the file's name chooses (`ArchiveFormat.format(given:file:)`).
     case export(DistroName, file: String, format: ArchiveFormat)
-    /// `--import <distro> <file> [-u <user>] [--set-interop false]`. `user` is the default
-    /// user, which must exist in the archive; `interop` is false with `--set-interop false`.
-    case importDistro(DistroName, file: String, user: String?, interop: Bool = true)
+    /// `--import <distro> <file> [-u <user>] [--set-interop false] [--set-rosetta false]`.
+    /// `user` is the default user, which must exist in the archive; `interop` and `rosetta`
+    /// are the values of `--set-interop` and `--set-rosetta`, or `nil` without them.
+    case importDistro(
+        DistroName, file: String, user: String?, interop: Bool? = nil, rosetta: Bool? = nil)
     /// `--unregister <distro> [--yes]`. `yes` skips the question.
     case unregister(DistroName, yes: Bool)
     case status
@@ -38,6 +42,7 @@ enum Action: Equatable, Sendable {
         case .setDefault: "--set-default"
         case .terminate: "--terminate"
         case .setInterop: "--manage --set-interop"
+        case .setRosetta: "--manage --set-rosetta"
         case .shutdown: "--shutdown"
         case .export: "--export"
         case .importDistro: "--import"

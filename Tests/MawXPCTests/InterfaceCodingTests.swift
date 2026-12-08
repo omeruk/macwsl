@@ -176,11 +176,58 @@ import XPC
         #expect(try InterfaceCoding.decode(DaemonEvent.self, from: message, as: .client) == event)
     }
 
-    /// Version 11 adds `DaemonStatus.rosetta` (docs/decisions/0028-rosetta.md); version 10
-    /// added `setInterop`, `interopSet`, each distribution's `interop`, and the import's
-    /// `interop` (docs/decisions/0025-mac-commands.md).
-    @Test func isInterfaceVersion11() {
-        #expect(DaemonInterface.version == 11)
+    /// Version 12 adds `setRosetta`, `rosettaSet`, each distribution's and the import's
+    /// `rosetta`, `DaemonStatus.settings`, `SessionInfo.settingsWarnings`, and
+    /// `PortForwarding.off` (docs/decisions/0029-settings.md); version 11 added
+    /// `DaemonStatus.rosetta` (docs/decisions/0028-rosetta.md).
+    @Test func isInterfaceVersion12() {
+        #expect(DaemonInterface.version == 12)
+    }
+
+    @Test func carriesTheSettingsAndTheRosettaSwitch() throws {
+        let name = try DistroName("Ubuntu-24.04")
+        let requests: [DaemonRequest] = [
+            .setRosetta(name, enabled: false),
+            .import(
+                ImportRequest(
+                    name: try DistroName("Copy"), user: nil, archive: "-", interop: false,
+                    rosetta: false)),
+        ]
+        for request in requests {
+            let data = try JSONEncoder().encode(request)
+            #expect(try JSONDecoder().decode(DaemonRequest.self, from: data) == request)
+        }
+        #expect(requests[0].displayName == "switching Rosetta on or off")
+        let settings = SettingsStatus(
+            file: "~/.mawconfig", warnings: ["~/.mawconfig:2: a warning."],
+            errors: ["~/.mawconfig:3: an error."], olderSettings: [name])
+        let replies: [DaemonReply] = [
+            .rosettaSet(name, enabled: true),
+            .sessionOpened(
+                SessionInfo(
+                    sessionID: 3, machine: .distribution(name),
+                    settingsWarnings: ["~/.mawconfig:2: a warning."])),
+            .status(
+                DaemonStatus(
+                    daemon: Self.info, uptimeMilliseconds: 1, canRunVirtualMachines: true,
+                    machines: [], settings: settings)),
+            .distributions(
+                DistributionList(
+                    distributions: [
+                        DistributionEntry(
+                            name: name, state: .running, interop: true, rosetta: false)
+                    ], defaultDistribution: name)),
+        ]
+        for reply in replies {
+            let message = try InterfaceCoding.encode(reply)
+            #expect(
+                try InterfaceCoding.decode(DaemonReply.self, from: message, as: .client) == reply)
+        }
+        let off = try JSONEncoder().encode(PortForwarding.turnedOff)
+        #expect(String(decoding: off, as: UTF8.self).contains(#""off":true"#))
+        #expect(try JSONDecoder().decode(PortForwarding.self, from: off) == .turnedOff)
+        let on = try JSONEncoder().encode(PortForwarding(forwarded: [8000]))
+        #expect(!String(decoding: on, as: UTF8.self).contains("off"))
     }
 
     /// A status without `rosetta`, as an older daemon's, decodes with `nil`.

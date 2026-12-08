@@ -422,6 +422,10 @@ file ./some-x86_64-program   # ELF 64-bit LSB executable, x86-64
 - `setuid` and `setgid` x86_64 programs run with their caller's rights, not their own.
 - A dynamic x86_64 program needs its x86_64 libraries in the distribution, which maw does not
   provide.
+- `maw --manage <name> --set-rosetta false` switches Rosetta off for one distribution, and
+  `rosetta = false` in `~/.mawconfig` for every one without a switch of its own (see
+  "Settings"), from each machine's next start. x86_64 programs then fail with `Exec format
+  error`.
 
 [docs/decisions/0028-rosetta.md](docs/decisions/0028-rosetta.md) describes the design, and
 [docs/security.md](docs/security.md), "Rosetta", what it allows.
@@ -540,6 +544,55 @@ mawd uninstall
 Logs are in `~/Library/Logs/maw`: `mawd.log` for the daemon, `<distribution>.log` for each
 distribution's console, including how each shutdown went, `install/<distribution>.log` for
 its installation or import, and `export/<distribution>.log` for its last export. [`docs/daemon.md`](docs/daemon.md) describes the daemon in detail.
+
+### Settings
+
+`~/.mawconfig` holds the settings for every distribution, in the format of WSL's `.wslconfig`:
+one `[maw]` section of `key = value` lines; a line that begins with `#` or `;` is a comment.
+maw never writes the file; without it, every default applies.
+
+```ini
+[maw]
+# Each machine's memory and CPUs.
+memory = 8GB
+processors = 4
+# Stop a machine 5 minutes after it was last used.
+vmIdleTimeout = 5m
+```
+
+| Setting | Default | Values |
+|---------|---------|--------|
+| `memory` | half of the Mac's memory | 1GB to the Mac's memory less 2 GB |
+| `processors` | every CPU of the Mac | 1 to the Mac's CPU count |
+| `vmIdleTimeout` | `60s` | `1s` to `24h`, or `never` |
+| `daemonIdleTimeout` | `300s` | `30s` to `1h`: when the daemon exits with nothing to do |
+| `diskSync` | `full` | `full`, or `fsync`, which is faster but may lose a flush in a crash or power loss of the Mac |
+| `localhostForwarding` | `true` | `false` forwards no port to the Mac |
+| `interop` | `true` | `false` switches Mac programs off |
+| `rosetta` | `true` | `false` switches Rosetta off |
+| `macShare`, `macShareFolders`, `swap`, `dnsTunneling` | `readWrite`, empty, `0`, `true` | read, but only the default for now |
+
+Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take `ms`, `s`,
+`m`, or `h`, and a plain number is milliseconds. Keys and `true` and `false` may be in any case.
+
+- **When a setting applies.** At each machine's next start; `daemonIdleTimeout` from the
+  daemon's next idle period. `maw --status` names each running distribution that started with
+  other settings; `maw --terminate <name>` applies the new ones at its next start.
+- **Mistakes.** A value that is invalid, or outside its limits, stops every distribution from
+  starting, with a message that names the line and the fix: maw never falls back to a default
+  that gives a machine more than you chose. An unknown key, a key outside `[maw]` (such as
+  `[wsl2]`), and a key given twice (the last one counts) are warnings, which `maw --status` and
+  the command that starts a machine print.
+- **A distribution's own switch wins.** `maw --manage <name> --set-interop` and `--set-rosetta`,
+  also with `--import`, store `true` or `false` for that distribution, whatever `~/.mawconfig`
+  says; `maw --list --verbose` shows the values in effect.
+- **What keeps a machine running.** A session, an open connection to a forwarded port, or a
+  running Mac program, clipboard, or open request. A server that only listens does not, and the
+  time while the Mac sleeps does not count.
+- The settings, like every `distro.json`, are files in your home directory, so a distribution
+  that can write `/mnt/mac` can change them ([docs/security.md](docs/security.md)).
+
+[docs/decisions/0029-settings.md](docs/decisions/0029-settings.md) describes the design.
 
 ## Booting the guest on your Mac
 

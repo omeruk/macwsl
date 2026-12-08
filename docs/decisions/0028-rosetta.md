@@ -100,8 +100,9 @@ distribution only. The x86_64 programs were the hand-written fixtures of
 1. **The share.** Every distribution machine whose Mac has Rosetta gets
    `VZLinuxRosettaDirectoryShare` on a virtiofs device with the tag `maw-rosetta`, without
    caching options. The provisioning machine of an installation, an export, or an import, and
-   the initramfs machine of `mawd debug-boot`, never get it. There is no switch per distribution
-   in this phase (phase 12, with `.mawconfig` and `/etc/maw.conf`).
+   the initramfs machine of `mawd debug-boot`, never get it. Since phase 12, `maw --manage
+   <name> --set-rosetta false` or `rosetta = false` in `~/.mawconfig` turns the share and its
+   arguments off for a distribution ([0029](0029-settings.md), decision 6).
 2. **Availability.** The daemon asks `availability` at each start of a distribution's machine and
    at each status request, never from a cached answer, through a protocol (`RosettaPlatform`)
    that also says whether the Mac is macOS 27 or later.
@@ -152,7 +153,7 @@ distribution only. The x86_64 programs were the hand-written fixtures of
    line. The status reply's new field makes the daemon interface version 11.
 8. **No cache.** The abstract-socket mode is rejected: any guest user can take the name, and
    root's runtime connects to whoever holds it. The Unix-socket mode gives no user but root a
-   cache. `docs/known-limitations.md` records the cache under phase 12.
+   cache. `docs/known-limitations.md` records the cache under phase 12b.
 9. **Hidden options of `mawd serve`**, which `mawd install` neither accepts nor writes:
    `--without-rosetta` (no share and no Rosetta argument, the measurements' baseline),
    `--rosetta-not-installed` (machines start as if `availability` were `notInstalled`, so the

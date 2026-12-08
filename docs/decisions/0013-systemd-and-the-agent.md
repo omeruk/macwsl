@@ -43,14 +43,16 @@ distribution when maw updates it.
 4. **Shutdown.** The agent sends PID 1 SIGRTMIN+4, which starts `poweroff.target`. systemd is
    built against glibc, whose SIGRTMIN is 34; the agent is linked against musl, whose SIGRTMIN
    is 35, so the signal number, 38, is spelled out (`InitSystem.powerOffSignal`).
-5. **Resources**, until phase 12 makes them configurable: every CPU of the Mac and half of its
-   memory, as WSL gives its virtual machine. The configuration includes a memory balloon device,
-   but nothing drives it yet, so memory that the guest has used is not returned to macOS until
-   the machine stops. Phase 12 adds the balloon's control.
+5. **Resources**, by default: every CPU of the Mac and half of its memory, as WSL gives its
+   virtual machine. Since phase 12, `processors` and `memory` in `~/.mawconfig` set them
+   ([0029](0029-settings.md)). The configuration includes a memory balloon device, but nothing
+   drives it yet, so memory that the guest has used is not returned to macOS until the machine
+   stops; `docs/known-limitations.md` records the balloon's control under phase 12b.
 6. **Disk.** Virtualization.framework chooses the caching mode (`.automatic`). The
    synchronization mode is `.full`: every flush from the guest issues `F_FULLFSYNC`, so that
    data the guest has flushed survives a crash or a power loss of the Mac. The measurements
-   below record the cost and the choice.
+   below record the cost and the choice. Since phase 12, `diskSync = fsync` in `~/.mawconfig`
+   chooses `.fsync` instead ([0029](0029-settings.md)).
 7. **`systemd-timesyncd` stops before `systemd-resolved`.** Next to the agent's unit, `/init`
    writes the runtime drop-in
    `/run/systemd/system/systemd-timesyncd.service.d/maw-order.conf`, with

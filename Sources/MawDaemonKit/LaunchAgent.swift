@@ -19,11 +19,14 @@
         /// Another image cache, for the integration tests. `nil` is
         /// `~/Library/Caches/maw/images`.
         public var imageCacheDirectory: URL?
+        /// The settings file of a test daemon (docs/decisions/0029-settings.md, decision 9).
+        public var settingsFile: URL?
 
         public init(
             label: String = DaemonInterface.defaultLabel, program: String,
             logDirectory: URL = MawPaths().logsDirectory, machineIdleTimeout: Int? = nil,
-            daemonIdleTimeout: Int? = nil, imageCacheDirectory: URL? = nil
+            daemonIdleTimeout: Int? = nil, imageCacheDirectory: URL? = nil,
+            settingsFile: URL? = nil
         ) {
             self.label = label
             self.program = program
@@ -31,6 +34,7 @@
             self.machineIdleTimeout = machineIdleTimeout
             self.daemonIdleTimeout = daemonIdleTimeout
             self.imageCacheDirectory = imageCacheDirectory
+            self.settingsFile = settingsFile
         }
 
         /// `mawd serve`, with the options that differ from the defaults.
@@ -52,6 +56,9 @@
                 arguments += [
                     "--image-cache-directory", imageCacheDirectory.path(percentEncoded: false),
                 ]
+            }
+            if let settingsFile {
+                arguments += ["--settings-file", settingsFile.path(percentEncoded: false)]
             }
             return arguments
         }

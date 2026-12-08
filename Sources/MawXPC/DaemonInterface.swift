@@ -8,7 +8,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 11
+        public static let version: UInt32 = 12
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -64,6 +64,10 @@
         /// (docs/decisions/0025-mac-commands.md). It starts no machine; turning it off ends the
         /// distribution's running Mac programs. The reply carries the stored spelling.
         case setInterop(DistroName, enabled: Bool)
+        /// Turns Rosetta on or off for the installed distribution `name` names, as `setInterop`
+        /// does for Mac programs (docs/decisions/0029-settings.md, decision 6). It applies from
+        /// the machine's next start. Interface version 12.
+        case setRosetta(DistroName, enabled: Bool)
         /// Stops the machine of the installed distribution `name` names, matched without
         /// regard to case, and ends its sessions. Replied to once the machine has stopped. A
         /// machine that is starting finishes its start first.
@@ -110,6 +114,7 @@
             case .listDistributions: "listing the distributions"
             case .setDefault: "setting the default distribution"
             case .setInterop: "switching Mac programs on or off"
+            case .setRosetta: "switching Rosetta on or off"
             case .terminate: "terminating the distribution"
             case .watchDistributions: "watching the distributions"
             case .checkUnregister: "checking the removal"
@@ -282,6 +287,8 @@
         case defaultSet(DistroName)
         /// The reply to `setInterop`, with the stored spelling of the name and the new state.
         case interopSet(DistroName, enabled: Bool)
+        /// The reply to `setRosetta`, with the stored spelling of the name and the new state.
+        case rosettaSet(DistroName, enabled: Bool)
         /// The reply to `terminate`, once the machine has stopped.
         case terminated(TerminateSummary)
         /// The reply to `watchDistributions`.
@@ -323,10 +330,14 @@
     public struct SessionInfo: Codable, Equatable, Sendable {
         public var sessionID: UInt64
         public var machine: MachineID
+        /// The warnings of `~/.mawconfig` when this request started the machine, for the
+        /// client's standard error; `nil` otherwise. Interface version 12.
+        public var settingsWarnings: [String]?
 
-        public init(sessionID: UInt64, machine: MachineID) {
+        public init(sessionID: UInt64, machine: MachineID, settingsWarnings: [String]? = nil) {
             self.sessionID = sessionID
             self.machine = machine
+            self.settingsWarnings = settingsWarnings
         }
     }
 
@@ -353,16 +364,45 @@
         /// Rosetta's state, asked for this reply (docs/decisions/0028-rosetta.md, decision 7);
         /// `nil` from a daemon that does not report it. Interface version 11.
         public var rosetta: RosettaStatus?
+        /// The global settings as read for this reply; `nil` from a daemon that reads none.
+        /// Interface version 12.
+        public var settings: SettingsStatus?
 
         public init(
             daemon: DaemonInfo, uptimeMilliseconds: UInt64, canRunVirtualMachines: Bool,
-            machines: [MachineStatus], rosetta: RosettaStatus? = nil
+            machines: [MachineStatus], rosetta: RosettaStatus? = nil,
+            settings: SettingsStatus? = nil
         ) {
             self.daemon = daemon
             self.uptimeMilliseconds = uptimeMilliseconds
             self.canRunVirtualMachines = canRunVirtualMachines
             self.machines = machines
             self.rosetta = rosetta
+            self.settings = settings
+        }
+    }
+
+    /// `~/.mawconfig` as the daemon read it for a status reply (docs/decisions/0029-settings.md,
+    /// decision 4).
+    public struct SettingsStatus: Codable, Equatable, Sendable {
+        /// How the messages name the file, such as `~/.mawconfig`.
+        public var file: String
+        /// Each a complete line that names the file's line.
+        public var warnings: [String]
+        /// Each a complete line; while there is one, no distribution's machine starts.
+        public var errors: [String]
+        /// The running distributions whose machine started with settings that differ from the
+        /// file's now, in name order.
+        public var olderSettings: [DistroName]
+
+        public init(
+            file: String, warnings: [String] = [], errors: [String] = [],
+            olderSettings: [DistroName] = []
+        ) {
+            self.file = file
+            self.warnings = warnings
+            self.errors = errors
+            self.olderSettings = olderSettings
         }
     }
 
@@ -437,23 +477,37 @@
         /// installed, otherwise the first installed distribution by name; `nil` with nothing
         /// installed.
         public var defaultDistribution: DistroName?
+        /// How messages name the settings file when it has errors, so that no distribution can
+        /// start and each entry's switches are maw's defaults where it has none of its own;
+        /// `nil` otherwise. Interface version 12.
+        public var invalidSettings: String?
 
-        public init(distributions: [DistributionEntry], defaultDistribution: DistroName?) {
+        public init(
+            distributions: [DistributionEntry], defaultDistribution: DistroName?,
+            invalidSettings: String? = nil
+        ) {
             self.distributions = distributions
             self.defaultDistribution = defaultDistribution
+            self.invalidSettings = invalidSettings
         }
     }
 
     public struct DistributionEntry: Codable, Equatable, Sendable {
         public var name: DistroName
         public var state: DistributionState
-        /// Whether the distribution may run Mac programs: its switch on the Mac.
+        /// Whether the distribution may run Mac programs: its switch on the Mac, or
+        /// `~/.mawconfig`'s `interop` where it has none.
         public var interop: Bool
+        /// Whether the distribution's machine gets Rosetta, in the same way. Interface version 12.
+        public var rosetta: Bool
 
-        public init(name: DistroName, state: DistributionState, interop: Bool = true) {
+        public init(
+            name: DistroName, state: DistributionState, interop: Bool = true, rosetta: Bool = true
+        ) {
             self.name = name
             self.state = state
             self.interop = interop
+            self.rosetta = rosetta
         }
     }
 
@@ -592,11 +646,18 @@
         public var forwarded: [UInt16]
         /// In port order.
         public var notForwarded: [NotForwarded]
+        /// `true` when `localhostForwarding = false` turned the distribution's forwarding off
+        /// at its machine's start; absent otherwise. Interface version 12.
+        public var off: Bool?
 
-        public init(forwarded: [UInt16] = [], notForwarded: [NotForwarded] = []) {
+        public init(forwarded: [UInt16] = [], notForwarded: [NotForwarded] = [], off: Bool? = nil) {
             self.forwarded = forwarded
             self.notForwarded = notForwarded
+            self.off = off
         }
+
+        /// Forwarding turned off by `localhostForwarding = false`.
+        public static let turnedOff = PortForwarding(off: true)
     }
 
     /// The reply to `unregister`.
@@ -660,16 +721,24 @@
         /// file that the client opened, or `DistroMetadata.ImportOrigin.standardInput`. The
         /// daemon records it and never opens it.
         public var archive: String
-        /// Whether the new distribution may run Mac programs. `false`, from `--set-interop
-        /// false`, is written into `distro.json` at the registration, so that the import's own
-        /// first start already runs without interop (docs/decisions/0025-mac-commands.md).
-        public var interop: Bool
+        /// Whether the new distribution may run Mac programs, from `--set-interop`, or `nil` to
+        /// follow the settings. A value is written into `distro.json` at the registration, so
+        /// that the import's own first start already follows it
+        /// (docs/decisions/0025-mac-commands.md). Optional since interface version 12.
+        public var interop: Bool?
+        /// Whether the new distribution gets Rosetta, from `--set-rosetta`, or `nil` to follow
+        /// the settings; written in the same way. Interface version 12.
+        public var rosetta: Bool?
 
-        public init(name: DistroName, user: String?, archive: String, interop: Bool = true) {
+        public init(
+            name: DistroName, user: String?, archive: String, interop: Bool? = nil,
+            rosetta: Bool? = nil
+        ) {
             self.name = name
             self.user = user
             self.archive = archive
             self.interop = interop
+            self.rosetta = rosetta
         }
 
         /// Whether `archive` is one the daemon records: standard input, or an absolute path of

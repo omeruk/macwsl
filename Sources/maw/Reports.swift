@@ -28,6 +28,10 @@ enum Reports {
         if let rosetta = status.rosetta {
             lines.append(rosetta.line)
         }
+        // docs/decisions/0029-settings.md, decision 4.
+        if let settings = status.settings {
+            lines += Self.settings(settings)
+        }
         lines.append("")
         if status.machines.isEmpty {
             lines.append("No virtual machine is running.")
@@ -47,6 +51,30 @@ enum Reports {
             lines += table(rows).map { "  " + $0 }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The lines of `maw --status` about `~/.mawconfig`: its errors, its warnings, and the
+    /// running distributions that started with other settings; nothing when all is well.
+    static func settings(_ settings: SettingsStatus) -> [String] {
+        var lines: [String] = []
+        if !settings.errors.isEmpty {
+            // The same count as the error that a refused start prints (MawError.invalidSettings).
+            let count = settings.errors.count
+            lines.append(
+                "error: \(settings.file) has \(count == 1 ? "an error" : "\(count) errors"), so no "
+                    + "distribution can start until \(count == 1 ? "it is" : "they are") fixed:")
+            lines += settings.errors.map { "  " + $0 }
+        }
+        if !settings.warnings.isEmpty {
+            lines.append("warning: \(settings.file) has lines that maw ignores:")
+            lines += settings.warnings.map { "  " + $0 }
+        }
+        for name in settings.olderSettings {
+            lines.append(
+                "\(name) runs with earlier settings than \(settings.file) holds now; "
+                    + "maw --terminate \(name) applies them at its next start.")
+        }
+        return lines
     }
 
     /// `maw --list --online`:
@@ -84,12 +112,13 @@ enum Reports {
     /// ```
     /// The installed distributions. * marks the default, which maw opens without -d.
     ///
-    ///     NAME           STATE     INTEROP
-    ///   * Ubuntu-24.04   Running   on
-    ///     maw-test-work  Stopped   off
+    ///     NAME           STATE     INTEROP  ROSETTA
+    ///   * Ubuntu-24.04   Running   on       on
+    ///     maw-test-work  Stopped   off      off
     /// ```
     ///
-    /// `STATE` and `INTEROP`, the switch for running Mac programs, appear with `verbose`. `running` keeps the distributions whose machine is not
+    /// `STATE`, `INTEROP`, and `ROSETTA` appear with `verbose`: the switches in effect from the
+    /// next start, the distribution's own or `~/.mawconfig`'s. `running` keeps the distributions whose machine is not
     /// stopped, and says so in one line when there is none. `quiet` prints the names only, one
     /// per line, and nothing when there is none.
     ///
@@ -109,11 +138,16 @@ enum Reports {
         if shown.isEmpty {
             return noDistributionRunning
         }
-        let header = [options.verbose ? ["  NAME", "STATE", "INTEROP"] : ["  NAME"]]
+        let header = [
+            options.verbose ? ["  NAME", "STATE", "INTEROP", "ROSETTA"] : ["  NAME"]
+        ]
         let rows = shown.map { entry in
             let name = (entry.name == list.defaultDistribution ? "* " : "  ") + entry.name.rawValue
             return options.verbose
-                ? [name, entry.state.rawValue.capitalized, entry.interop ? "on" : "off"] : [name]
+                ? [
+                    name, entry.state.rawValue.capitalized, entry.interop ? "on" : "off",
+                    entry.rosetta ? "on" : "off",
+                ] : [name]
         }
         let lines =
             [
@@ -121,7 +155,14 @@ enum Reports {
                     + "default, which maw opens without -d.",
                 "",
             ] + table(header + rows).map { "  " + $0 }
-        return lines.joined(separator: "\n") + "\n"
+        let note = list.invalidSettings.map { file in
+            [
+                "",
+                "\(file) is not valid, so no distribution can start; maw --status says why.",
+                "INTEROP and ROSETTA show the defaults, or a distribution's own switch.",
+            ]
+        }
+        return (lines + (options.verbose ? note ?? [] : [])).joined(separator: "\n") + "\n"
     }
 
     /// `maw --list --running` when every installed distribution is stopped.

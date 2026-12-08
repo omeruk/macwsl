@@ -120,4 +120,26 @@ import Testing
         #expect(failure("install", "--opener-record", "/tmp/r") != nil)
         #expect(failure("install", "--session-state-file", "/tmp/s") != nil)
     }
+
+    /// `--settings-file` is for a test daemon only: `dev.maw.mawd` refuses it, whether its
+    /// label is given or left at its default (docs/decisions/0029-settings.md, decision 9).
+    @Test func refusesASettingsFileForMawsOwnLabel() throws {
+        let refusal =
+            "--settings-file is only for a test daemon under its own --label; dev.maw.mawd "
+            + "always reads ~/.mawconfig."
+        for command in ["serve", "install"] {
+            #expect(failure(command, "--settings-file", "/tmp/s") == refusal)
+            #expect(
+                failure(command, "--label", "dev.maw.mawd", "--settings-file", "/tmp/s") == refusal)
+            #expect(
+                failure(
+                    command, "--label", "dev.maw.mawd.integration-test", "--settings-file",
+                    "/tmp/s") == nil)
+        }
+        let serve = try #require(
+            try Mawd.parseAsRoot([
+                "serve", "--label", "dev.maw.mawd.integration-test", "--settings-file", "s",
+            ]) as? Serve)
+        #expect(serve.settings.settingsFileURL?.path(percentEncoded: false).hasPrefix("/") == true)
+    }
 }

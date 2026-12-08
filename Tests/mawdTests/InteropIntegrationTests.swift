@@ -397,7 +397,8 @@ struct InteropIntegrationTests {
             #expect(refused.standardError.contains("switched off"), "\(text(refused))")
             let list = try await maw.run(["--list", "--verbose"])
             let row = list.lines.first { $0.contains(" \(maw.distribution) ") }
-            #expect(row?.hasSuffix("off") == true, "\(list.output)")
+            // NAME, STATE, INTEROP, and ROSETTA.
+            #expect(row?.split(separator: " ").suffix(2).first == "off", "\(list.output)")
         }
         let again = try await maw.guestShell("mac /usr/bin/true; echo \"status=$?\"")
         #expect(lines(again).last == "status=0", "\(text(again))")

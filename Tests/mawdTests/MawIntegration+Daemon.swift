@@ -9,12 +9,13 @@ import Testing
 extension MawIntegration {
     /// Registers the test daemon again with `mawd serve` options that `mawd install` does not
     /// accept: the plist that `mawd install` would write, with `options` added. The daemon
-    /// restarts.
-    func registerDaemon(_ options: [String]) async throws {
+    /// restarts. Without `machineIdleTimeout`, the settings file's `vmIdleTimeout` applies.
+    func registerDaemon(_ options: [String], machineIdleTimeout: Int?? = .none) async throws {
         let mawd = try #require(Self.environment["MAWD_PATH"])
         let agent = LaunchAgent(
             label: label, program: mawd, logDirectory: logDirectory,
-            machineIdleTimeout: machineIdleTimeout, imageCacheDirectory: imageCache)
+            machineIdleTimeout: machineIdleTimeout ?? self.machineIdleTimeout,
+            imageCacheDirectory: imageCache, settingsFile: settingsFile)
         var list = agent.propertyList
         // Always with the test pasteboard, the recording opener, and the session file, so that
         // no registration of the test daemon reaches the owner's clipboard or opens anything
@@ -27,6 +28,10 @@ extension MawIntegration {
         try await Launchctl.waitUntilRemoved(label)
         try Launchctl.bootstrap(plist)
     }
+
+    /// The test daemon's settings file, in place of `~/.mawconfig`, in the run's log directory
+    /// (docs/decisions/0029-settings.md, decision 9).
+    var settingsFile: URL { logDirectory.appending(path: "settings") }
 
     /// The test daemon's pasteboard, of a name of this run's own.
     var pasteboardName: String { "dev.maw.integration-test.\(prefix)" }
@@ -51,7 +56,8 @@ extension MawIntegration {
             "install", "--label", label, "--log-directory",
             logDirectory.path(percentEncoded: false), "--machine-idle-timeout",
             String(machineIdleTimeout), "--image-cache-directory",
-            imageCache.path(percentEncoded: false),
+            imageCache.path(percentEncoded: false), "--settings-file",
+            settingsFile.path(percentEncoded: false),
         ]
         try install.run()
         install.waitUntilExit()

@@ -82,6 +82,21 @@ import Testing
         #expect(metadata.installedBy == "0.1.0")
     }
 
+    @Test func readsAbsentSwitchesAsTheSettingsValue() throws {
+        var metadata = try DistroMetadata.decode(Data(Self.schema1.utf8))
+        #expect(metadata.interop == nil && metadata.rosetta == nil)
+        #expect(metadata.interopEnabled(byDefault: true))
+        #expect(!metadata.interopEnabled(byDefault: false))
+        #expect(!metadata.rosettaEnabled(byDefault: false))
+        metadata.interop = true
+        metadata.rosetta = false
+        #expect(metadata.interopEnabled(byDefault: false))
+        #expect(!metadata.rosettaEnabled(byDefault: true))
+        let text = String(decoding: try metadata.encoded(), as: UTF8.self)
+        #expect(text.contains("\"interop\" : true") && text.contains("\"rosetta\" : false"))
+        #expect(try DistroMetadata.decode(try metadata.encoded()) == metadata)
+    }
+
     /// What a build that knows only schema 1 does with schema 2 files, through a copy of its
     /// `DistroMetadata` (8fb7438, `Sources/MawCore/DistroMetadata.swift`): it reads a catalog
     /// installation's file, which has every key it requires, and cannot read an import's, so

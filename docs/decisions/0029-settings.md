@@ -1,0 +1,160 @@
+# 0029: Global settings in `~/.mawconfig`
+
+- Status: Accepted
+- Date: 2026-12-07
+
+## Context
+
+Until phase 12 every setting of maw was fixed in code. A distribution's machine got every CPU of
+the Mac and half of its memory ([0013](0013-systemd-and-the-agent.md), item 5), `.full` disk
+synchronization (item 6), the owner's home directory read-write at `/mnt/mac`
+([0021](0021-mac-share.md)), `localhost` forwarding ([0023](0023-localhost-forwarding.md)), DNS
+through the Mac ([0024](0024-dns-through-the-mac.md)), Mac programs
+([0025](0025-mac-commands.md)), and Rosetta ([0028](0028-rosetta.md)). A machine stopped 60
+seconds after its last session, and the daemon exited 300 seconds after its last client and
+machine. `CLAUDE.md`, "On-disk layout (host)", already named `~/.mawconfig` for global settings,
+"like `.wslconfig`".
+
+Phase 12 (`prompts/12-configuration-and-lifecycle.md`) is delivered in four pull requests: A,
+the settings; B, the Mac share; C, the guest's settings and the boot; D, sleep and wake. This
+record holds the decisions that A and B use; C and D record theirs in
+`docs/decisions/0030-guest-settings-and-lifecycle.md`.
+
+The owner decided before the work began: the files keep the roles that `CLAUDE.md` gives them,
+and the phase adds no file on the Mac; no automated test puts the Mac to sleep; nothing is
+installed on the owner's Mac for VS Code; official measurements are the owner's; and the
+terminal app does not edit `~/.mawconfig`.
+
+## What the platform does
+
+Part 1 of the phase measured, on a Mac with 8 CPUs and 16 GiB of memory (macOS 27.0.1), in the
+debug build:
+
+- **Limits.** `VZVirtualMachineConfiguration` allows 1 to 64 CPUs and 4 MiB to 16 GiB of
+  memory, that is, up to the Mac's whole memory. The limit "the Mac's memory less 2 GiB" is
+  therefore the tighter one.
+- **Reading the file.** Reading and parsing a file that sets every setting took 0.3 to 0.6 ms per
+  start; the first parse after a daemon start took 0.96 to 2.14 ms. A cold start to a prompt with
+  a file at its defaults did not differ from one without a file beyond the noise of five runs
+  (+9 ms at a load average of 4.1; +103 ms at 8.8, which the parse cannot explain).
+- **Idle time asleep.** In the owner's sleep procedure, a machine that had been idle for a few
+  seconds before an Apple-menu sleep was stopped "because it was idle" during the first dark
+  wake, 2 minutes 21 seconds later, while the Mac was still asleep: the registry's timer ran on
+  `ContinuousClock`, which counts time asleep.
+
+## Decision
+
+1. **The format** is `.wslconfig`'s: one section, `[maw]`, of `key = value` lines; a line that
+   begins with `#` or `;` is a comment, and a `#` after a value is part of it; keys are compared without regard to case; LF and CRLF line endings are
+   read; booleans are `true` and `false`, without regard to case; a value may be enclosed in
+   double quotes. Where a setting means what a `.wslconfig` setting means, it takes that name.
+
+2. **The settings**, their defaults, and their limits. Every default keeps the behavior of
+   phase 11.
+
+   | Setting | Default | Limits | Takes effect |
+   |---------|---------|--------|--------------|
+   | `memory` | half of the Mac's memory | 1 GiB to the Mac's memory less 2 GiB, within the framework's limits | the machine's next start |
+   | `processors` | every CPU of the Mac | 1 to the Mac's CPU count, within the framework's limits | the machine's next start |
+   | `swap` | `0` | `0` until pull request C | the machine's next start |
+   | `vmIdleTimeout` | 60 seconds | 1 second to 24 hours, or `never` | the machine's next start |
+   | `daemonIdleTimeout` | 300 seconds | 30 seconds to 1 hour | the daemon's next idle period |
+   | `diskSync` | `full` | `full` or `fsync` | the machine's next start |
+   | `macShare` | `readWrite` | `readWrite` until pull request B | the machine's next start |
+   | `macShareFolders` | empty | empty until pull request B | the machine's next start |
+   | `localhostForwarding` | `true` | `true` or `false` | the machine's next start |
+   | `dnsTunneling` | `true` | `true` until pull request C | the machine's next start |
+   | `interop` | `true` | `true` or `false`; a distribution's own switch wins | the machine's next start |
+   | `rosetta` | `true` | `true` or `false`; a distribution's own switch wins | the machine's next start |
+
+   Sizes are a number with a unit, `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024 as
+   `.wslconfig` reads them; a number without a unit is bytes. `vmIdleTimeout` and
+   `daemonIdleTimeout` are in milliseconds, as `.wslconfig`'s `vmIdleTimeout` is, or a number with
+   `ms`, `s`, `m`, or `h`. A value outside its limits is an error; it is never clamped.
+
+3. **Errors and warnings.** An unknown key, a key outside `[maw]` (`[wsl2]` included), and a key
+   given twice (the last one counts) are warnings. An invalid value is an error, and so is a
+   setting that this build of maw cannot apply yet, set to anything but its default. A file that
+   is not a regular file, is larger than 64 KiB, or is not valid UTF-8 is an error as well. A
+   missing file is no error: every default applies.
+
+   An error refuses every distribution machine's start until it is fixed, so that a mistake never
+   gives a machine more than the owner chose. `maw --install` and `maw --import` check the file
+   before they begin. The provisioning machine of an installation, an export, or an import
+   ignores every setting.
+
+   Every message names the file as `~/.mawconfig`, the line, the key, what is wrong, and the fix,
+   such as `~/.mawconfig:7: "12XB" is not a size. Write a number with B, KB, MB, GB, or TB, such
+   as 8GB.` No message repeats a key or a value longer than 40 characters; it says how long it is
+   instead, and control characters are escaped.
+
+4. **When the file is read.** The daemon reads `~/.mawconfig` at each machine start, and applies
+   the machine settings that it read to that machine until it stops; at each status request, for
+   the warnings and the comparison below; and each time it becomes idle, for
+   `daemonIdleTimeout`. No session reads it, and nothing watches it. Warnings go to `mawd.log`, to
+   standard error of the `maw` command whose request started the machine, and to `maw --status`,
+   which also names each running machine that was started with settings that differ from the
+   file's now, with `maw --terminate <name>` as the fix.
+
+   The file is opened with `O_NONBLOCK`, so that a FIFO in its place is an error, not a hang, and
+   the checks apply to the file that was opened (`fstat`): it may be a symbolic link to a regular
+   file, as dotfiles often are.
+
+5. **The order of precedence**, from lowest to highest: the built-in defaults; `~/.mawconfig`; a
+   distribution's switch in `distro.json` (`interop` and `rosetta`), where an absent field means
+   `~/.mawconfig`'s value; and, for the test daemon only, the hidden options of `mawd serve`
+   (`--without-forwarding`, `--without-interop`, `--without-rosetta`, `--machine-idle-timeout`,
+   `--daemon-idle-timeout`, and the others). Pull request C adds `/etc/maw.conf`, which can only
+   turn a feature off.
+
+6. **Rosetta's switch per distribution.** `maw --manage <distro> --set-rosetta <true|false>`
+   stores `rosetta` in `distro.json`, and `maw --import` takes `--set-rosetta false`, alone or
+   with `--set-interop false`. `--set-interop true` and `--set-rosetta true` store an explicit
+   `true`, so that the distribution keeps it whatever `~/.mawconfig` says. A switched-off
+   distribution's machine gets neither Rosetta's share nor any Rosetta argument, so an x86_64
+   program fails with `Exec format error`, as with guest files older than phase 10. `maw --list
+   --verbose` shows the value in effect.
+
+7. **Idle shutdown.** `vmIdleTimeout` may be `never`. A machine keeps running while it has a
+   session, an open forwarded connection, or a running Mac program, clipboard, or open request;
+   a forwarded listener alone does not keep it running. The machine's and the daemon's idle
+   timers run on `SuspendingClock`, which does not count time asleep, so that a user who opens
+   the lid finds what was running before. Uptimes stay on `ContinuousClock`, as before, and
+   count time asleep. The daemon logs why a machine stopped, as before.
+   What the timers do between the Mac's `willSleep` and `didWake` is pull request D's, in
+   `docs/decisions/0030-guest-settings-and-lifecycle.md`.
+
+8. **`localhostForwarding = false`**: the daemon opens no forwarding channel for that machine and
+   binds nothing on the Mac, and the distributions screen shows forwarding as off.
+
+9. **The test daemon's settings file.** `mawd install` and `mawd serve` accept a hidden option,
+   `--settings-file <path>`, which `scripts/integration-test.sh` gives the test daemon with a file
+   in the run's own log directory. Both refuse it when the label is `dev.maw.mawd`, given or left
+   at its default, and a daemon under any other label reads only that file, never
+   `~/.mawconfig`. No test reads, writes, or creates the owner's `~/.mawconfig`.
+
+## Consequences
+
+- `~/.mawconfig` and every `distro.json` are under the home directory. A distribution whose
+  machine can write them through `/mnt/mac` changes the settings of every distribution at its
+  next start ([docs/security.md](../security.md), "Trust model").
+- `diskSync = fsync` gives up `F_FULLFSYNC`: a flush that the guest made may be lost in a crash
+  or a power loss of the Mac ([0013](0013-systemd-and-the-agent.md), item 6).
+- A change of the file reaches a running machine only at its next start; `maw --status` names the
+  machines that run with older settings.
+- An invalid file stops every distribution from starting, including the default one that the
+  terminal app opens. The message names the line and the fix.
+
+## Alternatives considered
+
+- **`[wsl2]` as the section**, so that a copied `.wslconfig` is read: a file copied from Windows
+  would be mistaken for one written for maw, and its other settings would become warnings.
+- **maw's own sections** (`[machine]`, `[network]`): less familiar to a user who knows WSL.
+- **A setting that the build cannot apply, or an invalid value, falling back to its default**: a
+  `macShare` that fell back would share the whole home directory read-write.
+- **Sessions only keep a machine running**, as before: the stop would cut an open connection or a
+  running Mac program.
+- **Any forwarded listener keeps a machine running**: a distribution that runs a server would
+  never stop.
+- **The parser in `MawCore`**, beside `MawConf`: `MawCore` is a Guest workflow path, so every
+  change of the parser would rebuild the guest files.

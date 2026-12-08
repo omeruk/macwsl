@@ -22,24 +22,13 @@ from `main`.
 
 ## Phase 12: Configuration and lifecycle
 
-- **Rosetta cannot be switched off, for one distribution or for all.**
-  - **Seen:** Every distribution's machine whose Mac has Rosetta gets its share and entry. There
-    is no switch per distribution, no global default in `.mawconfig`, and no preference in
-    `/etc/maw.conf`; guest root can remove or mask the entry
-    (`/etc/binfmt.d/maw-rosetta.conf`), which holds only for that distribution.
-  - **Evidence:** [Decision record 0028](decisions/0028-rosetta.md), decision 1.
-  - **Phase:** 12, with the other `.mawconfig` and `/etc/maw.conf` settings.
-- **Rosetta's translation cache is not used.**
-  - **Seen:** The share has no caching options, so Rosetta translates each x86_64 program again
-    at each start. The abstract-socket mode is rejected, because any guest user can take its
-    name and a root process's runtime connects to whoever holds it; the Unix-socket mode gives no
-    user but root a cache. The fixture of Part 1 ran no faster with the cache; a gain would need
-    a larger x86_64 program to measure.
-  - **Evidence:** [Decision record 0028](decisions/0028-rosetta.md), "What the platform does",
-    and decision 8.
-  - **Phase:** 12, a cache with a socket that only its own server can hold, measured on a larger
-    program.
-
+- **Rosetta cannot be switched off from inside a distribution.**
+  - **Seen:** Since phase 12's pull request A, Rosetta can be switched off on the Mac, for one
+    distribution (`maw --manage <name> --set-rosetta false`) or for all (`rosetta = false` in
+    `~/.mawconfig`). `/etc/maw.conf` has no preference yet; guest root can remove or mask the
+    entry (`/etc/binfmt.d/maw-rosetta.conf`), which holds only for that distribution.
+  - **Evidence:** [Decision record 0029](decisions/0029-settings.md), decision 6.
+  - **Phase:** 12, pull request C, with `/etc/maw.conf`.
 - **The switch on the Mac does not hold against the guest.**
   - **Seen:** The daemon reads each distribution's switch for Mac programs from its
     `distro.json`, which guest root and the default user can write through `/mnt/mac`, so they
@@ -57,32 +46,6 @@ from `main`.
     `prompts/07-file-sharing-and-paths.md`, "The owner's decisions", item 3.
   - **Phase:** 12, a `.mawconfig` setting.
 
-- **A copy within the share loses a hole in the middle of a file.**
-  - **Seen:** `cp` from `/mnt/mac` into `/mnt/mac` of a file with a hole in its middle, 8 MiB
-    and 64 KiB long with 256 blocks of 512 bytes on the Mac, wrote a copy of 16,512 blocks. Its
-    bytes are intact. A hole at the end was kept, and copies to the guest's disk keep both.
-  - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md),
-    "Consequences". `cp --debug` reported `copy offload: yes`, so the copy went through
-    `copy_file_range(2)` within the share; whether Apple's server or the kernel's fallback
-    fills the hole is not established.
-  - **Phase:** 12.
-
-- **No setting for `.fsync` disk synchronization.**
-  - **Seen:** Every distribution uses `.full` synchronization. A user who prefers speed cannot
-    choose `.fsync`; see "Accepted trade-offs" for the default.
-  - **Evidence:** [Decision record 0013](decisions/0013-systemd-and-the-agent.md), item 6,
-    "Disk", and "Measurements"; `docs/ROADMAP.md`, row 12.
-  - **Phase:** 12, a `.mawconfig` setting.
-- **The memory balloon is not driven.**
-  - **Seen:** Memory that the guest has used stays with the machine's process until the
-    machine stops.
-  - **Evidence:** The balloon device is configured
-    (`Sources/MawVirtualization/VMConfiguration+Virtualization.swift:51`), but no code sets its
-    target size. [Decision record 0013](decisions/0013-systemd-and-the-agent.md), item 5.
-  - **Phase:** 12.
-  - **Related:** The distribution figures' host memory, the footprint of the machine's process,
-    does not fall when the guest frees memory, while MEMORY, from the guest, does. [Decision
-    record 0020](decisions/0020-distribution-figures.md), "Evidence".
 - **The distribution figures name the default user from `distro.json` only.**
   - **Seen:** `watchDistributions` reports the user that the installation recorded, even when
     `/etc/maw.conf` in the distribution names another.
@@ -90,12 +53,6 @@ from `main`.
     (`Sources/MawDaemonKit/FigureSampler.swift`).
   - **Phase:** 12, which reads `/etc/maw.conf`'s setting.
 
-- **`localhost` forwarding cannot be turned off.**
-  - **Seen:** Every running distribution forwards its listening TCP ports to the Mac's
-    loopback addresses. No setting turns it off, for all distributions or for one.
-  - **Evidence:** [Decision record 0023](decisions/0023-localhost-forwarding.md);
-    `prompts/08-networking.md`, "Out of scope".
-  - **Phase:** 12, a `.mawconfig` setting.
 - **DNS through the Mac cannot be turned off.**
   - **Seen:** Every distribution's DNS queries are answered by the Mac's resolver through the
     agent. No setting returns a distribution to the NAT network's server, for all
@@ -103,15 +60,6 @@ from `main`.
   - **Evidence:** [Decision record 0024](decisions/0024-dns-through-the-mac.md);
     `prompts/08-networking.md`, "The owner's decisions", item 3.
   - **Phase:** 12, a `.mawconfig` setting.
-- **A forwarded connection does not keep a machine running.**
-  - **Seen:** The machine's idle stop counts sessions only. A server started with `nohup` or
-    as a systemd service, whose session has ended, is forwarded only until the machine stops,
-    60 seconds after its last session, even while a Mac program is connected to it; the
-    connection then ends.
-  - **Evidence:** `MachineRegistry.scheduleIdleStopIfUnused` counts the daemon's leases;
-    `prompts/08-networking.md`, "Out of scope".
-  - **Phase:** 12, with idle shutdown.
-
 - **A file that a session writes in `/tmp` early in a boot is deleted.**
   - **Seen:** Sessions do not wait for the boot, and the agent accepts them about 0.3 s into
     it. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
@@ -126,22 +74,18 @@ from `main`.
   - **Phase:** 12. Holding sessions until `systemd-tmpfiles-setup.service` has finished would
     resolve it at a cost to the time to a prompt that has not been measured.
 
-- **Mac programs cannot be switched off for every distribution, nor from inside one.**
-  - **Seen:** The switch is per distribution, on the Mac (`maw --manage <name> --set-interop`).
-    There is no global default in `.mawconfig` and no `[interop] enabled` in `/etc/maw.conf`.
-  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 2.
-  - **Phase:** 12.
+- **Mac programs cannot be switched off from inside a distribution.**
+  - **Seen:** Since phase 12's pull request A, Mac programs can be switched off on the Mac, for
+    one distribution (`maw --manage <name> --set-interop false`) or for all (`interop = false`
+    in `~/.mawconfig`). `/etc/maw.conf` has no `[interop] enabled` yet.
+  - **Evidence:** [Decision record 0029](decisions/0029-settings.md), decisions 5 and 6.
+  - **Phase:** 12, pull request C, with `/etc/maw.conf`.
 - **What a request to run a Mac program sees while the Mac sleeps is not measured.**
   - **Seen:** Nothing handles sleep. A request made just before the Mac sleeps is expected to
     wait until it wakes, and a running Mac program to go on afterwards; neither was measured.
   - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "The security model",
     item 8.
   - **Phase:** 12.
-- **A running Mac program does not keep its machine running.**
-  - **Seen:** The idle stop counts sessions only. A Mac program started by a service whose
-    session has ended ends when the machine stops, 60 seconds after its last session.
-  - **Evidence:** `MachineRegistry.scheduleIdleStopIfUnused` counts the daemon's leases.
-  - **Phase:** 12, with idle shutdown.
 - **A Mach-O or x86_64 file run right after a cold boot fails with `Exec format error`.**
   - **Seen:** Sessions do not wait for the boot. The distribution's systemd-binfmt registers
     the `binfmt_misc` entries for Mach-O files from `/run/binfmt.d` about 200 ms after the agent
@@ -172,6 +116,40 @@ from `main`.
   - **Phase:** 12, with `/etc/maw.conf`.
 
 ## Phase 12b: Hardening
+
+- **Rosetta's translation cache is not used.**
+  - **Seen:** The share has no caching options, so Rosetta translates each x86_64 program again
+    at each start. The abstract-socket mode is rejected, because any guest user can take its
+    name and a root process's runtime connects to whoever holds it; the Unix-socket mode gives no
+    user but root a cache. The fixture of Part 1 ran no faster with the cache; a gain would need
+    a larger x86_64 program to measure.
+  - **Evidence:** [Decision record 0028](decisions/0028-rosetta.md), "What the platform does",
+    and decision 8.
+  - **Phase:** 12b, a cache with a socket that only its own server can hold, measured on a
+    larger program. Moved from phase 12 by the owner's answer 14 to phase 12's questions. A
+    cache needs a design and a measurement of its own, and no setting depends on it.
+- **A copy within the share loses a hole in the middle of a file.**
+  - **Seen:** `cp` from `/mnt/mac` into `/mnt/mac` of a file with a hole in its middle, 8 MiB
+    and 64 KiB long with 256 blocks of 512 bytes on the Mac, wrote a copy of 16,512 blocks. Its
+    bytes are intact. A hole at the end was kept, and copies to the guest's disk keep both.
+  - **Evidence:** [Decision record 0027](decisions/0027-compressed-files-on-the-share.md),
+    "Consequences". `cp --debug` reported `copy offload: yes`, so the copy went through
+    `copy_file_range(2)` within the share; whether Apple's server or the kernel's fallback
+    fills the hole is not established.
+  - **Phase:** 12b. Moved from phase 12 by the owner's answer 14 to phase 12's questions. It
+    needs a finding of which side fills the hole, and no setting depends on it.
+- **The memory balloon is not driven.**
+  - **Seen:** Memory that the guest has used stays with the machine's process until the
+    machine stops.
+  - **Evidence:** The balloon device is configured
+    (`Sources/MawVirtualization/VMConfiguration+Virtualization.swift:51`), but no code sets its
+    target size. [Decision record 0013](decisions/0013-systemd-and-the-agent.md), item 5.
+  - **Phase:** 12b. Moved from phase 12 by the owner's answer 14 to phase 12's questions.
+    `memory` limits the machine from phase 12 on, and driving the balloon needs a policy and a
+    measurement of its own.
+  - **Related:** The distribution figures' host memory, the footprint of the machine's process,
+    does not fall when the guest frees memory, while MEMORY, from the guest, does. [Decision
+    record 0020](decisions/0020-distribution-figures.md), "Evidence".
 
 - **The screen lock is read partly from an undocumented key.**
   - **Seen:** Clipboard and open requests are refused while the screen is locked, by the
@@ -361,9 +339,10 @@ from `main`.
     `Tests/MawCoreTests/ImportErrorTests.swift`).
   - **Phase:** 12b. Proposed: `CommandFailure` wraps its output at spaces to the terminal's
     width when standard error is a terminal, and leaves it unchanged otherwise.
-  - `maw --list --verbose` adds the `INTEROP` column in phase 09 A: the table fits in 80
-    columns for names of up to 55 characters, and takes 87 for the longest name that maw
-    accepts, 64 characters (`InstalledListTests.fitsTheLongestNameInEightyColumns`).
+  - `maw --list --verbose` adds the `INTEROP` column in phase 09 A and the `ROSETTA` column in
+    phase 12 A: the table fits in 80 columns for names of up to 46 characters, and takes 96 for
+    the longest name that maw accepts, 64 characters
+    (`InstalledListTests.fitsTheLongestNameInEightyColumns`).
 - **CR-3: A resumed download does not check `Content-Range`.**
   - **Seen:** A `206` response is appended at the end of the partial file whatever range it
     carries. A server that ignores the requested start, which RFC 9110 forbids, shifts the

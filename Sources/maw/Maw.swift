@@ -24,9 +24,10 @@ struct Maw: AsyncParsableCommand {
             maw --set-default <distro>
             maw --terminate <distro>
             maw --manage <distro> --set-interop <true|false>
+            maw --manage <distro> --set-rosetta <true|false>
             maw --shutdown
             maw --export <distro> <file> [--format tar | tar.gz | tar.xz]
-            maw --import <distro> <file> [-u <user>] [--set-interop false]
+            maw --import <distro> <file> [-u <user>] [--set-interop false] [--set-rosetta false]
             maw --unregister <distro> [--yes]
             maw --status
             maw --version
@@ -69,7 +70,14 @@ struct Maw: AsyncParsableCommand {
             --manage <distro> --set-interop false turns this off for that distribution, without \
             starting it, and ends its running Mac programs. Import an archive whose source you \
             do not trust with --set-interop false, so that its first start already runs \
-            without it.
+            without it. --set-rosetta false turns Rosetta off for a distribution in the same \
+            way, from its next start.
+
+            ~/.mawconfig holds the settings for every distribution, such as memory, \
+            processors, and vmIdleTimeout, as .wslconfig does; a distribution's own switch \
+            wins over its interop and rosetta. A change applies from a machine's next start, \
+            and maw --status names the running ones that still use the earlier settings. \
+            README.md, "Settings", lists them.
 
             Examples:
               maw --install Ubuntu-24.04          Install Ubuntu 24.04.
@@ -148,6 +156,10 @@ struct Maw: AsyncParsableCommand {
             try await Self.terminate(name)
         case .setInterop(let name, let enabled):
             try await Self.setInterop(name, enabled: enabled)
+        case .setRosetta(let name, let enabled):
+            let client = try await DaemonClient.connect()
+            defer { client.close() }
+            try await client.setRosetta(name, enabled: enabled)
         case .unregister(let name, let yes):
             try await UnregisterCommand(name: name, yes: yes).run()
         case .export(let name, let file, let format):
@@ -155,9 +167,9 @@ struct Maw: AsyncParsableCommand {
             if status != 0 {
                 throw ExitCode(status)
             }
-        case .importDistro(let name, let file, let user, let interop):
+        case .importDistro(let name, let file, let user, let interop, let rosetta):
             let status = try await ImportCommand(
-                name: name, file: file, user: user, interop: interop
+                name: name, file: file, user: user, interop: interop, rosetta: rosetta
             ).run()
             if status != 0 {
                 throw ExitCode(status)
@@ -384,7 +396,8 @@ struct ManagingOptions: ParsableArguments {
         name: CLIOption.manage.names,
         parsing: .unconditional,
         help: ArgumentHelp(
-            "Change a setting of <distro>, as --set-interop names it.", valueName: "distro"),
+            "Change a setting of <distro>, as --set-interop or --set-rosetta names it.",
+            valueName: "distro"),
         transform: { try DistroName($0) })
     var manage: DistroName?
 
@@ -396,6 +409,16 @@ struct ManagingOptions: ParsableArguments {
             discussion: "true or false. Without it, a distribution may.",
             valueName: "true|false"))
     var setInterop: String?
+
+    @Option(
+        name: CLIOption.setRosetta.names,
+        parsing: .unconditional,
+        help: ArgumentHelp(
+            "With --manage or --import: whether the distribution's x86_64 programs run with "
+                + "Rosetta.",
+            discussion: "true or false. Without it, ~/.mawconfig's rosetta decides.",
+            valueName: "true|false"))
+    var setRosetta: String?
 
     @Flag(name: CLIOption.shutdown.names, help: "Stop every running distribution.")
     var shutdown = false

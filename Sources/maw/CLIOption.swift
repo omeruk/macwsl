@@ -66,6 +66,7 @@ extension CLIOption {
     // `--manage <distro> --set-interop <true|false>`, after `wsl --manage <distro> --set-sparse`.
     static let manage = CLIOption(long: "manage", role: .action, takesValue: true)
     static let setInterop = CLIOption(long: "set-interop", role: .modifier, takesValue: true)
+    static let setRosetta = CLIOption(long: "set-rosetta", role: .modifier, takesValue: true)
     static let shutdown = CLIOption(long: "shutdown", role: .action)
     static let export = CLIOption(long: "export", role: .action, takesValue: true)
     static let `import` = CLIOption(long: "import", role: .action, takesValue: true)
@@ -87,7 +88,7 @@ extension CLIOption {
     static let all: [CLIOption] = [
         distribution, user, cd, exec,
         install, name, list, verbose, online, running, quiet, setDefault, terminate, manage,
-        setInterop, shutdown,
+        setInterop, setRosetta, shutdown,
         export, `import`, unregister, format, yes,
         status, version, help, generateCompletionScript,
     ]

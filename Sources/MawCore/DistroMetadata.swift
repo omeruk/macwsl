@@ -50,12 +50,19 @@ public struct DistroMetadata: Codable, Equatable, Sendable {
     /// The maw version that installed or imported it.
     public var installedBy: String
     /// The switch on the Mac for running Mac programs from the distribution
-    /// (docs/decisions/0025-mac-commands.md): absent means on, so that installed and imported
-    /// distributions are on without any action; `false` is off.
+    /// (docs/decisions/0025-mac-commands.md). Absent means `~/.mawconfig`'s `interop`, which is
+    /// on unless the owner set it otherwise (docs/decisions/0029-settings.md, decision 5).
     public var interop: Bool?
+    /// The switch on the Mac for Rosetta (docs/decisions/0029-settings.md, decision 6). Absent
+    /// means `~/.mawconfig`'s `rosetta`.
+    public var rosetta: Bool?
 
-    /// Whether the distribution may run Mac programs.
-    public var interopEnabled: Bool { interop ?? true }
+    /// Whether the distribution may run Mac programs, with `byDefault` as `~/.mawconfig`'s value.
+    public func interopEnabled(byDefault: Bool) -> Bool { interop ?? byDefault }
+
+    /// Whether the distribution's machine gets Rosetta, with `byDefault` as `~/.mawconfig`'s
+    /// value.
+    public func rosettaEnabled(byDefault: Bool) -> Bool { rosetta ?? byDefault }
 
     /// A distribution installed from the catalog.
     public init(

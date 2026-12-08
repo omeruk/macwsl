@@ -25,12 +25,20 @@ reviews it as a whole.
   the default user of a running distribution can start any program that the owner can run,
   through `mac` or a Mach-O file under `/mnt/mac`, not only through files that they write under
   `/mnt/mac` for later (see "Mac programs from Linux"). Interop is on for every distribution,
-  installed and imported alike, and only the switch on the Mac, `maw --manage <name>
-  --set-interop false`, turns it off. It is not a boundary against guest root or the default
-  user, who can write `distro.json` through `/mnt/mac`. The same switch governs the Mac's
+  installed and imported alike, unless the owner turns it off for every distribution with
+  `interop = false` in `~/.mawconfig` or for one with `maw --manage <name> --set-interop
+  false`. Neither is a boundary against guest root or the default user, who can write
+  `~/.mawconfig` and `distro.json` through `/mnt/mac`. The same switch governs the Mac's
   clipboard, which such a distribution reads and writes, and the opening of URLs and files on
   the Mac (see "The clipboard and opening, from Linux"); their limits hold for `pbcopy`,
   `pbpaste`, and `xdg-open`, not against the distribution itself.
+- **Since phase 12, the settings are files that a distribution can write.** `~/.mawconfig` and
+  every distribution's `distro.json` are under the home directory, so a distribution whose
+  machine can write them through `/mnt/mac`, which today is every distribution, changes the
+  settings of every distribution at its next start: its memory and CPUs, its disk
+  synchronization, `localhost` forwarding, Mac programs, and Rosetta
+  ([decision record 0029](decisions/0029-settings.md); see "Settings"). The switches on the Mac
+  express the owner's choice; they are not a boundary against such a distribution.
 - **Downloads are not trusted** until they are verified against a value that maw pins.
 
 ## Entry points
@@ -492,7 +500,33 @@ From phase 05 each distribution has a virtio network device with
 - Since phase 08, the guest's DNS no longer uses the NAT network's server at `192.168.64.1`:
   see "DNS through the Mac".
 
+### Settings
+
+Since phase 12 the daemon reads `~/.mawconfig`, the owner's global settings
+([decision record 0029](decisions/0029-settings.md)). A distribution that can write the home
+directory through `/mnt/mac` can write this file too (see "Trust model"), so the daemon reads it
+as untrusted input:
+
+- **What it reads.** The file is opened with `O_NONBLOCK`, so that a FIFO in its place is an
+  error, not a hang, and is read only if the file that was opened is a regular file of at most
+  64 KiB and valid UTF-8; it may be a symbolic link to one. A missing file means the defaults.
+  No session and no other process reads it; the test daemon reads only a file that its hidden
+  option names, never `~/.mawconfig`, and `mawd install` and `mawd serve` refuse that option for
+  `dev.maw.mawd`.
+- **An invalid value refuses machine starts** rather than falling back to a default, so that a
+  mistake never gives a machine more than the owner chose; so does a setting that this version
+  of maw cannot apply yet, set to anything but its default. The message names the line and the
+  fix. The provisioning machine of an installation, an export, or an import ignores the file.
+- **What reaches a log.** Warnings and errors name the line and the key, but never repeat a key
+  or a value longer than 40 characters, and escape control characters, so that the file cannot
+  write long or misleading text into `mawd.log` or a terminal.
+- **What the settings can do.** Each value is checked against fixed limits: memory from 1 GiB to
+  the Mac's memory less 2 GiB, CPUs up to the Mac's count, and the idle timeouts within their
+  ranges. No setting names a path, a program, or a command in this version.
+
 ### Files on the Mac
+
+- `~/.mawconfig` is written only by the owner, never by maw. maw only reads it (see "Settings").
 
 - Disk images are created with mode 600: they contain the distribution's files, including its
   password hashes.
@@ -542,7 +576,10 @@ message of its own failed start.
 
 Since phase 08, each TCP port on which a running distribution listens, on `0.0.0.0`, `::`,
 `127.0.0.1`, or `::1`, is reachable on the Mac's `127.0.0.1` and `::1`
-([decision record 0023](decisions/0023-localhost-forwarding.md), docs/daemon.md).
+([decision record 0023](decisions/0023-localhost-forwarding.md), docs/daemon.md). Since phase
+12, `localhostForwarding = false` in `~/.mawconfig` turns it off: a machine started with it has no
+forwarding channel, and the daemon binds nothing on the Mac for it
+([decision record 0029](decisions/0029-settings.md)).
 
 - **Who can connect.** Any program on the Mac, including other users' programs, can connect to
   a forwarded port on the loopback addresses, as with WSL. A server in the guest that is meant
@@ -854,7 +891,9 @@ started.
 
 Every distribution machine whose Mac has Rosetta gets Apple's Rosetta through
 `VZLinuxRosettaDirectoryShare`, and x86_64 Linux programs run through it
-([0028](decisions/0028-rosetta.md)).
+([0028](decisions/0028-rosetta.md)). Since phase 12, `rosetta = false` in `~/.mawconfig` or `maw
+--manage <name> --set-rosetta false` turns it off: the machine then gets neither the share nor
+any Rosetta argument ([decision record 0029](decisions/0029-settings.md)).
 
 - **The share.** A second virtiofs device that Virtualization.framework serves, under the tag
   `maw-rosetta`. It holds Apple's two files, `rosetta` and `rosettad`. The initramfs mounts it

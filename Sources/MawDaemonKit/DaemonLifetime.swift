@@ -3,9 +3,10 @@
     /// active machine. launchd starts it again on the next connection, so an idle daemon
     /// costs nothing.
     public actor DaemonLifetime<C: Clock> where C.Duration == Duration {
-        private let clock: C
-        private let idleTimeout: Duration
-        private let onIdle: @Sendable () -> Void
+        /// Sleeps for the timer, on `idleClock` if one was given.
+        private let sleepWhileIdle: @Sendable (Duration) async throws -> Void
+        private let idleTimeout: @Sendable () -> Duration
+        private let onIdle: @Sendable (Duration) -> Void
         private var clients = 0
         private var machinesActive = false
         private var timer: Task<Void, Never>?
@@ -16,8 +17,23 @@
             clock: C, idleTimeout: Duration = DaemonTimeouts.daemonIdle,
             onIdle: @escaping @Sendable () -> Void
         ) {
-            self.clock = clock
-            self.idleTimeout = idleTimeout
+            self.init(clock: clock, readIdleTimeout: { idleTimeout }, onIdle: { _ in onIdle() })
+        }
+
+        /// `readIdleTimeout` is asked each time the daemon becomes idle, so that a change of
+        /// `daemonIdleTimeout` applies from the next idle period; `onIdle` runs once, with the
+        /// timeout that expired. `idleClock`, if given, runs the timer in place of `clock`.
+        public init(
+            clock: C, idleClock: (any Clock<Duration>)? = nil,
+            readIdleTimeout: @escaping @Sendable () -> Duration,
+            onIdle: @escaping @Sendable (Duration) -> Void
+        ) {
+            if let idleClock {
+                sleepWhileIdle = { @Sendable in try await idleClock.sleep(for: $0) }
+            } else {
+                sleepWhileIdle = { @Sendable in try await clock.sleep(for: $0) }
+            }
+            self.idleTimeout = readIdleTimeout
             self.onIdle = onIdle
         }
 
@@ -54,21 +70,21 @@
                 return
             }
             guard timer == nil else { return }
-            let timeout = idleTimeout
-            timer = Task { [clock] in
+            let timeout = idleTimeout()
+            timer = Task { [sleepWhileIdle] in
                 do {
-                    try await clock.sleep(for: timeout)
+                    try await sleepWhileIdle(timeout)
                 } catch {
                     return
                 }
-                expire()
+                expire(after: timeout)
             }
         }
 
-        private func expire() {
+        private func expire(after timeout: Duration) {
             guard isIdle, !hasExpired else { return }
             hasExpired = true
-            onIdle()
+            onIdle(timeout)
         }
     }
 #endif

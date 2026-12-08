@@ -196,11 +196,26 @@ struct Serve: AsyncParsableCommand {
         }
         defer { withExtendedLifetime(lockMonitor) {} }
 
-        let clock = ContinuousClock()
-        let lifetime = DaemonLifetime(clock: clock, idleTimeout: settings.daemonIdleDuration) {
-            log.notice("no client and no machine for \(settings.daemonIdleDuration); exiting")
-            Darwin.exit(0)
+        // The settings (docs/decisions/0029-settings.md): ~/.mawconfig for dev.maw.mawd, and
+        // only the file of --settings-file for any other label.
+        let settingsReader = SettingsReader.forDaemon(
+            label: label, settingsFile: settings.settingsFileURL, paths: paths)
+        if let file = settingsReader.file {
+            log.notice("reading the settings from \(file.path(percentEncoded: false))")
         }
+        // Uptimes count time asleep; the idle timers do not (decision 7).
+        let clock = ContinuousClock()
+        let idleClock = SuspendingClock()
+        let lifetime = DaemonLifetime(
+            clock: clock, idleClock: idleClock,
+            readIdleTimeout: { [settings] in
+                settings.daemonIdleTimeout.map { .seconds($0) }
+                    ?? settingsReader.read().settings.daemonIdleTimeout
+            },
+            onIdle: { timeout in
+                log.notice("no client and no machine for \(timeout); exiting")
+                Darwin.exit(0)
+            })
         // The registry reports activity changes in order through this stream, so that the
         // lifetime never sees them out of order.
         let (activity, activityContinuation) = AsyncStream.makeStream(of: Bool.self)
@@ -223,7 +238,8 @@ struct Serve: AsyncParsableCommand {
             rosettaNotInstalled ? NotInstalledRosettaPlatform(base: systemRosetta) : systemRosetta
         let rosettaFailures = RosettaFailures()
         let registry = MachineRegistry(
-            clock: clock, idleTimeout: settings.machineIdleDuration, log: log,
+            clock: clock, idleClock: idleClock, idleTimeout: settings.machineIdleDuration,
+            log: log,
             factory: VirtualMachineHandle.factory(
                 kernelDirectory: paths.kernelDirectory, logDirectory: settings.logDirectoryURL,
                 store: store, log: log, canRunVirtualMachines: canRunVirtualMachines,
@@ -234,7 +250,8 @@ struct Serve: AsyncParsableCommand {
                 dnsResolver: withoutDNS ? nil : MacDNSResolver(),
                 interop: withoutInterop ? nil : Self.interop(services: services),
                 rosetta: withoutRosetta ? nil : rosettaPlatform, rosettaFailures: rosettaFailures,
-                rosettaShareFails: rosettaShareFails),
+                rosettaShareFails: rosettaShareFails, settings: settingsReader,
+                machineIdleTimeout: settings.machineIdleTimeout.map { .seconds($0) }),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
         let sampler = FigureSampler(
@@ -302,7 +319,7 @@ struct Serve: AsyncParsableCommand {
                         availability: rosettaPlatform.availability(),
                         translationIsPartOfMacOS: rosettaPlatform.translationIsPartOfMacOS,
                         shareFailures: rosettaFailures.all.filter { store.isInstalled($0) })
-            })
+            }, settings: settingsReader)
 
         let signals = SignalMonitor([SIGTERM, SIGINT, SIGHUP])
         Task {
@@ -372,12 +389,22 @@ struct DaemonSettings: ParsableArguments {
     @Option(name: .customLong("image-cache-directory"), help: .hidden)
     var imageCacheDirectory: String?
 
+    /// The settings file of a test daemon, in place of ~/.mawconfig
+    /// (docs/decisions/0029-settings.md, decision 9).
+    @Option(name: .customLong("settings-file"), help: .hidden)
+    var settingsFile: String?
+
     func validate() throws {
         do {
             _ = try DaemonLabel(label)
         } catch {
             throw ValidationError(
                 "--label must be a launchd label such as dev.maw.mawd: \(error.reason).")
+        }
+        if settingsFile != nil, label == DaemonInterface.defaultLabel {
+            throw ValidationError(
+                "--settings-file is only for a test daemon under its own --label; "
+                    + "\(DaemonInterface.defaultLabel) always reads ~/.mawconfig.")
         }
         for (name, value) in [
             ("--machine-idle-timeout", machineIdleTimeout),
@@ -400,6 +427,11 @@ struct DaemonSettings: ParsableArguments {
 
     var imageCacheDirectoryURL: URL {
         imageCacheDirectoryOverride ?? MawPaths().imageCacheDirectory
+    }
+
+    /// `--settings-file` as an absolute path.
+    var settingsFileURL: URL? {
+        settingsFile.map { URL(filePath: $0).absoluteURL.standardizedFileURL }
     }
 
     var machineIdleDuration: Duration {

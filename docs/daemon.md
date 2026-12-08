@@ -47,9 +47,17 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
   seconds, for the guest agent to answer `info`. Requests that arrive during the start wait
   for the same start; a request that arrives while the machine stops waits for the stop and
   then starts it again. A machine never runs twice.
-- **Idle stop.** A machine stops 60 seconds after its last session ends
-  (`DaemonTimeouts.machineIdle`; phase 12 makes it configurable in `~/.mawconfig`). A new
-  session cancels the timer.
+- **Idle stop.** A machine stops `vmIdleTimeout` after it last had a session, an open forwarded
+  connection, or a running Mac program, clipboard, or open request (60 seconds by default,
+  `DaemonTimeouts.machineIdle`; `never` keeps it running). Each machine takes the timeout from
+  the settings it started with; the hidden `--machine-idle-timeout` wins. The handle counts
+  what keeps it busy in a `MachineActivity`, which the registry holds as a lease. A new session
+  or connection cancels the timer, which runs on `SuspendingClock`, so that time asleep does not
+  count.
+- **Settings.** A distribution machine's start reads the settings (see "Settings") and
+  applies them: CPUs, memory, disk synchronization, the idle timeout, forwarding, and the
+  `interop` and `rosetta` defaults. An error in the file refuses the start with
+  `invalidSettings`; a warning is logged and given to the session that started the machine.
 - **Clean stop.** Stopping uses `VirtualMachine.stop(timeout:)`, so the console log records
   `shutdown: clean after <n> ms via the guest agent`, or how it stopped otherwise.
 - **Terminate.** `maw --terminate <name>` stops one distribution's machine the same way (see
@@ -88,7 +96,9 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
 Each running distribution's machine has a `PortForwarder`
 (`Sources/MawDaemonKit/PortForwarder.swift`), which makes the TCP ports on which the guest
 listens reachable on the Mac's `127.0.0.1` and `::1`
-([decision record 0023](decisions/0023-localhost-forwarding.md)).
+([decision record 0023](decisions/0023-localhost-forwarding.md)). A machine started with
+`localhostForwarding = false` has none: it binds nothing on the Mac, and its figures report
+forwarding as off.
 
 - **Start and end.** The machine's handle creates it once the agent has answered `info`, and
   ends it before the machine stops, however it stops: `maw --terminate`, `maw --shutdown`, an
@@ -422,8 +432,29 @@ its own, so that it never shares a file with a distribution's console log: a dis
   accepts nor writes them.
 - **`guard-mac-programs`** is a hidden subcommand that only the daemon starts (see "Mac programs
   from Linux").
-- **Idle exit.** It exits after 5 minutes with no connected client and no running machine
-  (`DaemonTimeouts.daemonIdle`), so that an idle daemon costs nothing.
+- **Idle exit.** It exits after `daemonIdleTimeout`, 5 minutes by default
+  (`DaemonTimeouts.daemonIdle`), with no connected client and no running machine, so that an
+  idle daemon costs nothing. The settings are read each time it becomes idle; the hidden
+  `--daemon-idle-timeout` wins. The timer runs on `SuspendingClock`.
+- **`--settings-file <path>`** is a hidden option of `mawd install` and `mawd serve` for the
+  test daemon: it reads that file in place of `~/.mawconfig`. Both refuse it for
+  `dev.maw.mawd`, whether the label is given or left at its default, and a daemon under another
+  label without it reads no settings at all, so that no test reads the owner's file.
+
+## Settings
+
+The daemon reads `~/.mawconfig` (`SettingsReader`, `Sources/MawDaemonKit/SettingsReader.swift`)
+at each distribution machine's start, at each `status` and `listDistributions` request, and
+each time it becomes idle; nothing watches the file. It opens the file with `O_NONBLOCK` and
+reads it only if `fstat` shows a regular file of at most 64 KiB, in UTF-8; a symbolic link to
+such a file is read, and a missing file gives every default. `MawSettings.parse`
+(`Sources/MawDaemonKit/Settings.swift`) returns the settings with every warning and error, each
+a complete line that names the file's line. README.md, "Settings", lists the settings, and
+[decision record 0029](decisions/0029-settings.md) holds the decisions.
+
+The order of precedence, from lowest to highest: the defaults, the file, a distribution's
+`interop` and `rosetta` in `distro.json`, and the hidden options of `mawd serve`. The
+provisioning machine of an installation, an export, or an import reads no settings.
 - **SIGTERM.** On SIGTERM (from launchd, `mawd install`, or `mawd uninstall`), SIGINT, or
   SIGHUP, it stops every machine cleanly before it exits.
 - **Running or not.** It holds an exclusive `flock` on
@@ -479,21 +510,22 @@ there is no negotiation.
 | Request | Reply | Meaning |
 |---------|-------|---------|
 | `hello(clientVersion)` | `welcome(DaemonInfo)` | The first request on every connection. `DaemonInfo` holds the daemon's maw version, process ID, and interface version. |
-| `openSession(MachineID?)` | `sessionOpened(SessionInfo)` plus `descriptor` | Starts the machine if needed and has its guest agent dial a connection (see "Opening a session"); `nil` is the default distribution's machine. The client owns the descriptor and runs the guest protocol over it with `GuestAgentClient`. `SessionInfo` names the machine. |
-| `status` | `status(DaemonStatus)` | The daemon's version, process ID, and uptime, whether it may run virtual machines, and each machine with its state, uptime, CPUs, memory, and session count. From interface version 11, also `RosettaStatus`: Rosetta's availability, asked for each reply, whether Intel binary translation is part of macOS, and the distributions that started without Rosetta's share at their last start. |
+| `openSession(MachineID?)` | `sessionOpened(SessionInfo)` plus `descriptor` | Starts the machine if needed and has its guest agent dial a connection (see "Opening a session"); `nil` is the default distribution's machine. The client owns the descriptor and runs the guest protocol over it with `GuestAgentClient`. `SessionInfo` names the machine and, from interface version 12, the settings' warnings when this request started it (`settingsWarnings`), which `maw` prints on standard error. |
+| `status` | `status(DaemonStatus)` | The daemon's version, process ID, and uptime, whether it may run virtual machines, and each machine with its state, uptime, CPUs, memory, and session count. From interface version 12, also `SettingsStatus`: the file's name in messages, its warnings and errors as read for the reply, and the running distributions whose machine started with other settings; `nil` from a daemon that reads no file. From interface version 11, also `RosettaStatus`: Rosetta's availability, asked for each reply, whether Intel binary translation is part of macOS, and the distributions that started without Rosetta's share at their last start. |
 | `shutdown` | `shutdownComplete(ShutdownSummary)` | Stops every machine and ends its sessions. Returns once they have stopped. |
 | `install(InstallRequest)` | `installed(InstallSummary)` | Installs a distribution. The reply comes when the installation has finished; meanwhile the daemon sends `installProgress` events. `InstallRequest` holds the catalog name, an optional name to install under, the user, the password as a `Secret`, and the Mac's locale. |
-| `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. |
+| `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. From interface version 12, `checkInstall`, `install`, and `import` fail with `invalidSettings` while the settings have errors. |
 | `cancel` | `cancelled(wasRunning:)` | Cancels this connection's installation, export, or import, and replies once its traces are removed; the operation's own reply is then `failure(installationCancelled)`, `failure(exportCancelled)`, or `failure(importCancelled)`. An installation or an import that has already registered the distribution finishes instead, and `wasRunning` is false; so is it for one that had already ended, successfully or not. The daemon sends the installation's own reply before this one, but in `maw` the two replies resume different tasks, which run in either order. When `wasRunning` is false, `maw` therefore waits up to 500 ms for the installation's reply and reports what it says: installed, or the failure. Without the reply, it reports that whether the distribution was installed is not known (`installationOutcomeUnknown`). |
-| `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` and its switch for Mac programs (`interop`) (`stopped`, `starting`, `running`, or `stopping`), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
-| `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`, absent when on), atomically. It starts no machine; turning it off ends the distribution's running Mac programs. The reply carries the stored spelling. Interface version 10. |
+| `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` (`stopped`, `starting`, `running`, or `stopping`) and the switches in effect from its next start, for Mac programs (`interop`) and, from interface version 12, for Rosetta (`rosetta`): its own, or the settings' where it has none (maw's defaults while the settings file has errors, which `invalidSettings`, from interface version 12, then names), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
+| `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`), atomically; from interface version 12, `true` is stored as well, so that it holds whatever the settings say. It starts no machine; turning it off ends the distribution's running Mac programs. The reply carries the stored spelling. Interface version 10. |
+| `setRosetta(DistroName, enabled:)` | `rosettaSet(DistroName, enabled:)` | The same for Rosetta (`rosetta` in `distro.json`), from the machine's next start. Interface version 12. |
 | `setDefault(DistroName)` | `defaultSet(DistroName)` | Resolves the name (see "Machines") and records the stored spelling in `state.json`, which is written atomically. The reply carries the stored spelling. It starts no machine. |
 | `terminate(DistroName)` | `terminated(TerminateSummary)` | Resolves the name and stops that one machine (see "Terminating one distribution"). The reply comes once the machine has stopped. `TerminateSummary` holds whether this request stopped the machine and how many sessions ended. |
 | `checkUnregister(DistroName)` | `unregisterPossible(DistroName)` | Resolves the name and checks that no operation holds it. `maw --unregister` sends it before its question, so that a name that is not installed fails without one and the question shows the stored spelling. |
 | `unregister(DistroName)` | `unregistered(UnregisterSummary)` | Removes the distribution (see "Removing a distribution"). The reply comes once it is no longer installed. `UnregisterSummary` holds the stored name, the new default if the removed distribution was the default, and how many sessions ended. |
 | `checkExport(DistroName)` | `exportPossible(DistroName)` | Resolves the name and checks that no operation holds it and that its machine is stopped. `maw --export` sends it before it creates the file, so that a refused export creates none. |
 | `export(ExportRequest)` plus `descriptor` | `exported(ExportSummary)` | Writes the distribution's root file system to the descriptor (see "Exporting a distribution"). The reply comes when the archive is complete and the daemon has closed its copy of the descriptor; meanwhile the daemon sends `installProgress` events with the export's steps. `ExportRequest` holds the name and the format; `ExportSummary` the stored name, the format, the bytes written, and the duration. |
-| `import(ImportRequest)` plus `descriptor` | `imported(ImportSummary)` | Creates a distribution from the archive that the descriptor reads (see "Importing a distribution"). The reply comes when the distribution is registered and its first start has ended; meanwhile the daemon sends `installProgress` events with the import's steps. `ImportRequest` holds the new name, the user that `-u` names, whether Mac programs are switched on (`interop`; false from `--set-interop false` is written into `distro.json` at the registration, before the first start), and where the archive comes from: the absolute path of the file that the client opened, or `standard input`. `ImportSummary` holds the name, the default user and what chose it, whether the distribution became the default, the bytes of the uncompressed archive, the duration, and, when the first start failed, its error as `importStartFailed`. |
+| `import(ImportRequest)` plus `descriptor` | `imported(ImportSummary)` | Creates a distribution from the archive that the descriptor reads (see "Importing a distribution"). The reply comes when the distribution is registered and its first start has ended; meanwhile the daemon sends `installProgress` events with the import's steps. `ImportRequest` holds the new name, the user that `-u` names, whether Mac programs are switched on (`interop`, the value of `--set-interop`, written into `distro.json` at the registration, before the first start; from interface version 12 absent without the option, so that the settings decide), whether Rosetta is (`rosetta`, from interface version 12, in the same way), and where the archive comes from: the absolute path of the file that the client opened, or `standard input`. `ImportSummary` holds the name, the default user and what chose it, whether the distribution became the default, the bytes of the uncompressed archive, the duration, and, when the first start failed, its error as `importStartFailed`. |
 | `watchDistributions(after: UInt64)` | `distributionSnapshot(DistributionSnapshot)` | A long poll: the reply comes at once if the daemon's latest snapshot has a sequence number greater than `after`, and otherwise when the next one exists. Makes the connection a watcher until it closes (see "Watching the distributions"). It starts no machine. |
 
 Any request can be answered with `failure(MawError)`, which carries the error unchanged; the
@@ -695,8 +727,8 @@ path but never opens it; `mawd.log` shows it with control characters escaped.
 
 A session counts as active while the XPC connection that opened it stays open. When the client
 exits, crashes, or closes the connection, libxpc invalidates the daemon's side, and the daemon
-releases every lease the connection holds. That drives the 60-second idle timer without
-trusting the client to report anything.
+releases every lease the connection holds. That drives the idle timer without trusting the
+client to report anything.
 
 A connection should therefore open one session. `maw` opens one connection per invocation, and
 each Linux session of the terminal app opens one of its own (see "The client library").
@@ -723,7 +755,8 @@ default, and its figures, and follows them
   `forwarding`, present while the distribution runs, lists the ports forwarded to the Mac's
   loopback addresses, in order, and the ports that were not, each with its reason:
   `inUseOnMac`, `forwardedForAnotherDistribution`, `privilegedOnMac`, `bindFailed`, or `limit`
-  (see "`localhost` forwarding").
+  (see "`localhost` forwarding"); from interface version 12, `off` is `true` for a machine
+  started with `localhostForwarding = false`.
   `sampleNumber` counts the samples of the distribution's run: one more for each sample,
   including one whose guest request failed or timed out. It starts from 1 with a new run, and
   when watching starts while no client watched; a client that starts watching while another
@@ -899,7 +932,8 @@ log stream --predicate 'subsystem == "dev.maw"'
 
 `scripts/integration-test.sh` registers a second daemon with the hidden options of
 `mawd install`: the label and Mach service `dev.maw.mawd.integration-test`, logs in a temporary
-directory, and a machine idle timeout of 3 seconds. It sets `MAW_DAEMON_LABEL` so that the
+directory, a machine idle timeout of 3 seconds, and a settings file in that directory, which
+the tests write. It sets `MAW_DAEMON_LABEL` so that the
 `maw` processes of the tests connect to it, and removes the agent when it exits, also when a
 test fails or the script is interrupted. `MAW_DAEMON_LABEL` is not meant for users.
 

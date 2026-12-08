@@ -172,6 +172,9 @@
         var macShare: SharedDirectory? { active.macShare }
         var forwarding: PortForwarding? { active.forwarding }
         var unexpectedStops: AsyncStream<String> { active.unexpectedStops }
+        var idleTimeout: MawSettings.IdleTimeout? { active.idleTimeout }
+        var activity: MachineActivity? { active.activity }
+        var startSettings: SettingsFile? { active.startSettings }
 
         func openSessionConnection() async throws(MawError) -> OwnedDescriptor {
             try await active.openSessionConnection()

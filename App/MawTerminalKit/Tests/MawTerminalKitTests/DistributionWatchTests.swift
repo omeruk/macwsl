@@ -477,6 +477,10 @@ func figures(
         #expect(detail(early, "user")?.help?.hasPrefix("Port 5000 is not forwarded") == true)
         running.forwarding = nil
         #expect(detail(running, "forwarded") == nil)
+        running.forwarding = .turnedOff
+        #expect(detail(running, "forwarded")?.value == "off")
+        #expect(detail(running, "forwarded")?.role == .muted)
+        #expect(detail(running, "forwarded")?.help?.contains("localhostForwarding = false") == true)
 
         // Stopped, with stale forwarding in the figures: no row.
         var stopped = figures(state: .stopped, sample: 1)

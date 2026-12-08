@@ -26,8 +26,11 @@ extension Maw {
                 "\(CLIOption.format.displayName) can only be used with "
                     + "\(CLIOption.export.displayName).")
         }
-        if managing.setInterop != nil,
-            !(request.map {
+        for (option, value) in [
+            (CLIOption.setInterop, managing.setInterop), (.setRosetta, managing.setRosetta),
+        ]
+        where value != nil
+            && !(request.map {
                 switch $0 {
                 case .manage, .importDistro: true
                 default: false
@@ -35,7 +38,7 @@ extension Maw {
             } ?? false)
         {
             throw ValidationError(
-                "\(CLIOption.setInterop.displayName) can only be used with "
+                "\(option.displayName) can only be used with "
                     + "\(CLIOption.manage.displayName) or \(CLIOption.import.displayName).")
         }
         if managing.yes,
@@ -90,12 +93,22 @@ extension Maw {
             return .terminate(name)
         case .manage(let name):
             try expectNoOperands(after: CLIOption.manage.displayName)
-            guard let enabled = try interopValue() else {
+            switch (try switchValue(.setInterop), try switchValue(.setRosetta)) {
+            case (let enabled?, nil):
+                return .setInterop(name, enabled: enabled)
+            case (nil, let enabled?):
+                return .setRosetta(name, enabled: enabled)
+            case (nil, nil):
                 throw ValidationError(
                     "\(CLIOption.manage.displayName) needs what to change: "
-                        + "maw --manage <distro> --set-interop <true|false>.")
+                        + "maw --manage <distro> --set-interop <true|false>, or "
+                        + "--set-rosetta <true|false>.")
+            case (_?, _?):
+                throw ValidationError(
+                    "\(CLIOption.manage.displayName) changes one setting at a time: give "
+                        + "\(CLIOption.setInterop.displayName) or "
+                        + "\(CLIOption.setRosetta.displayName), and run it again for the other.")
             }
-            return .setInterop(name, enabled: enabled)
         case .shutdown:
             try expectNoOperands(after: CLIOption.shutdown.displayName)
             return .shutdown
@@ -106,7 +119,8 @@ extension Maw {
         case .importDistro(let name):
             return .importDistro(
                 name, file: try fileOperand(for: CLIOption.import, purpose: "read"),
-                user: running.user, interop: try interopValue() ?? true)
+                user: running.user, interop: try switchValue(.setInterop),
+                rosetta: try switchValue(.setRosetta))
         case .unregister(let name):
             try expectNoOperands(after: CLIOption.unregister.displayName)
             return .unregister(name, yes: managing.yes)
@@ -119,16 +133,16 @@ extension Maw {
         }
     }
 
-    /// `--set-interop`'s value: `true` or `false`, as `wsl --manage` takes them, or `nil` when
-    /// it is not given.
-    private func interopValue() throws -> Bool? {
-        guard let value = managing.setInterop else { return nil }
+    /// The value of `--set-interop` or `--set-rosetta`: `true` or `false`, as `wsl --manage`
+    /// takes them, or `nil` when it is not given.
+    private func switchValue(_ option: CLIOption) throws -> Bool? {
+        let given = option == .setRosetta ? managing.setRosetta : managing.setInterop
+        guard let value = given else { return nil }
         switch value {
         case "true": return true
         case "false": return false
         default:
-            throw ValidationError(
-                "\(CLIOption.setInterop.displayName) takes true or false, not '\(value)'.")
+            throw ValidationError("\(option.displayName) takes true or false, not '\(value)'.")
         }
     }
 

@@ -377,8 +377,9 @@ the cause of that difference was not examined.
 - The forwarded throughput, 368 MB/s in the owner's official run and 303 to 364 MB/s in 13
   development runs, is less than a tenth of the NAT path's (5,121 MB/s in the official run,
   medians of 4,192 to 5,946 MB/s in the same 13 runs, and 5,111 to 7,735 MB/s before).
-- The machine's idle stop counts sessions only: a forwarded connection does not keep a machine
-  running (phase 12).
+- Since phase 12, an open forwarded connection keeps a machine running, and
+  `localhostForwarding = false` in `~/.mawconfig` turns forwarding off: the daemon then opens no
+  channel and binds nothing on the Mac ([0029](0029-settings.md), decisions 7 and 8).
 - UDP is not forwarded.
 
 ## Correction of 2026-11-28

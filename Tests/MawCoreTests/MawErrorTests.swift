@@ -25,6 +25,7 @@ import Testing
             consoleLog: "/l/Ubuntu.log"),
         .sessionConnectionEnded(distribution: "Ubuntu-24.04"),
         .installationCancellationUnconfirmed(try! DistroName("Ubuntu-24.04")),
+        .invalidSettings(file: "~/.mawconfig", problems: ["~/.mawconfig:2: a problem."]),
     ]
 
     @Test(arguments: errors)
@@ -186,6 +187,22 @@ import Testing
             error.errorDescription
                 == "The session ended because the virtual machine initramfs stopped:\n"
                 + "maw --shutdown was run.")
+    }
+
+    @Test func listsEveryProblemOfTheSettingsWithTheFix() {
+        let one = MawError.invalidSettings(
+            file: "~/.mawconfig",
+            problems: ["~/.mawconfig:7: \"0\" is too small for memory. Use 1GB or more."])
+        #expect(
+            one.errorDescription
+                == "~/.mawconfig has an error, so no distribution can start:\n"
+                + "  ~/.mawconfig:7: \"0\" is too small for memory. Use 1GB or more.")
+        let two = MawError.invalidSettings(file: "~/.mawconfig", problems: ["a", "b"])
+        #expect(two.errorDescription?.hasPrefix("~/.mawconfig has 2 errors,") == true)
+        #expect(
+            two.recoverySuggestion
+                == "Fix ~/.mawconfig as each line says, then run the command again. README.md, "
+                + "\"Settings\", lists every setting with its values.")
     }
 
     // MARK: A root file system that failed its check
