@@ -154,6 +154,12 @@ debug build:
       directory, under a name that says otherwise. Each start checks each folder with `lstat`,
       without following a link, immediately before the share is built, and the file's reading
       checks them as well, so that `maw --status` names a missing folder.
+    - **A folder that `mawd` may not read**, because macOS's privacy protection denies it or
+      its permissions do, stops the start with `macShareFolderNotReadable`, which names the
+      folder and the fix. Each start opens each folder, never listing it, right after the
+      `lstat`: the framework reports such a folder only as "A directory sharing device
+      configuration is invalid", which the owner's check of pull request B showed, and
+      macOS's decision is the process's, so the opening fails exactly when the share would.
     - A change applies at a machine's next start, never to a running machine, because Part 1
       found that a share changed at runtime gives ENOENT and EIO. `maw --status` shows each
       machine's share in the column SHARE.

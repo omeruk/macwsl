@@ -98,7 +98,7 @@ enum Reports {
         switch switches {
         case .hold:
             return "The switches hold: no distribution can change \(names), as macShare is "
-                + "readOnly or off."
+                + "readOnly or off and Mac programs are off for every distribution."
         case .holdFromNextStart(let running):
             let list = running.map(\.rawValue).joined(separator: ", ")
             return "The switches hold from each machine's next start: \(list) can still change "
@@ -112,11 +112,9 @@ enum Reports {
         case .doNotHold:
             return "The switches do not hold: with macShare = readWrite, any running "
                 + "distribution can change \(names) through /mnt/mac. Set macShare to readOnly "
-                + "or off for them to hold."
+                + "or off, and turn Mac programs off (interop = false), for them to hold."
         case .notGuaranteed(let risky):
-            let named =
-                risky.isEmpty
-                ? "" : " The shared \(risky.joined(separator: ", ")) holds one of them."
+            let named = risky.map { " The shared \($0.folder) holds \($0.holds)." }.joined()
             return "maw cannot guarantee the switches with macShare = folders: no shared folder "
                 + "may hold ~/Library/LaunchAgents, the folder of mawd, or shell startup files."
                 + named
@@ -126,7 +124,7 @@ enum Reports {
     /// The line under `maw --list --verbose` about the switches.
     static func switchesNote(_ switches: SwitchesState) -> String {
         switch switches {
-        case .hold: "The switches hold: macShare is readOnly or off."
+        case .hold: "The switches hold: macShare is readOnly or off, and Mac programs are off."
         case .holdFromNextStart: "The switches hold from each machine's next start."
         case .interopOn: "The switches do not hold while Mac programs are on; see maw --status."
         case .doNotHold: "The switches do not hold, as macShare = readWrite; see maw --status."

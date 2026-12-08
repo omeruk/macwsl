@@ -32,7 +32,19 @@
         /// `macShare = readWrite`.
         case doNotHold
         /// `macShare = folders`: maw cannot tell what the folders hold. `risky` names the shared
-        /// folders that hold `Library` or the running `mawd`.
-        case notGuaranteed(risky: [String])
+        /// folders that are `Library` or hold the running `mawd`.
+        case notGuaranteed(risky: [RiskyFolder])
+    }
+
+    /// A shared folder that lets a guest run programs as the owner, and what it holds.
+    public struct RiskyFolder: Codable, Equatable, Sendable {
+        public var folder: String
+        /// `~/Library/LaunchAgents`, or `the folder of mawd`.
+        public var holds: String
+
+        public init(folder: String, holds: String) {
+            self.folder = folder
+            self.holds = holds
+        }
     }
 #endif

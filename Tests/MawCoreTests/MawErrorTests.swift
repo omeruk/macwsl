@@ -27,6 +27,7 @@ import Testing
         .sessionConnectionEnded(distribution: "Ubuntu-24.04"),
         .installationCancellationUnconfirmed(try! DistroName("Ubuntu-24.04")),
         .invalidSettings(file: "~/.mawconfig", problems: ["~/.mawconfig:2: a problem."]),
+        .macShareFolderNotReadable(path: "/Users/ayse/Desktop", deniedByMacOS: true),
     ]
 
     @Test(arguments: errors)

@@ -134,7 +134,10 @@ extension DaemonServiceTests {
         try settings.write("[maw]\nmacShare = folders\nmacShareFolders = Library\n")
         let library = settings.directory.appending(path: "Library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
-        #expect(try await client.status().settings?.switches == .notGuaranteed(risky: ["Library"]))
+        #expect(
+            try await client.status().settings?.switches
+                == .notGuaranteed(risky: [.init(folder: "Library", holds: "~/Library/LaunchAgents")]
+                ))
         try settings.write("[maw]\nmacShare = folders\nmacShareFolders = Missing\n")
         let status = try #require(try await client.status().settings)
         #expect(status.switches == nil)

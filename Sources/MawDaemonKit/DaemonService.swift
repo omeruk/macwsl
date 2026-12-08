@@ -620,9 +620,13 @@
             case .folders:
                 let home = (settings?.shareHome ?? URL(filePath: "/")).resolvingSymlinksInPath()
                 let mawd = Bundle.main.executableURL?.resolvingSymlinksInPath().path
-                let risky = file.settings.macShareFolders.filter { name in
+                let risky = file.settings.macShareFolders.compactMap { name -> RiskyFolder? in
                     let folder = home.appending(path: name).path
-                    return name == "Library" || mawd?.hasPrefix(folder + "/") == true
+                    if mawd?.hasPrefix(folder + "/") == true {
+                        return RiskyFolder(folder: name, holds: "the folder of mawd")
+                    }
+                    return name == "Library"
+                        ? RiskyFolder(folder: name, holds: "~/Library/LaunchAgents") : nil
                 }
                 return .notGuaranteed(risky: risky)
             case .readOnly, .off:

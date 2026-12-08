@@ -91,7 +91,7 @@ import Testing
             Reports.switches(.doNotHold, file: file)
                 == "The switches do not hold: with macShare = readWrite, any running distribution "
                 + "can change ~/.mawconfig and each distro.json through /mnt/mac. Set macShare to "
-                + "readOnly or off for them to hold.")
+                + "readOnly or off, and turn Mac programs off (interop = false), for them to hold.")
         #expect(
             Reports.switches(.holdFromNextStart([try DistroName("Ubuntu-24.04")]), file: file)
                 == "The switches hold from each machine's next start: Ubuntu-24.04 can still "
@@ -103,16 +103,22 @@ import Testing
                 + "program runs as you and can change ~/.mawconfig and each distro.json without "
                 + "the share. Set interop = false, or maw --manage <name> --set-interop false, for "
                 + "macShare = readOnly or off to make them hold.")
+        let risky: [RiskyFolder] = [
+            .init(folder: "Library", holds: "~/Library/LaunchAgents"),
+            .init(folder: "macwsl", holds: "the folder of mawd"),
+        ]
         #expect(
-            Reports.switches(.notGuaranteed(risky: ["Library"]), file: file).hasSuffix(
-                "shell startup files. The shared Library holds one of them."))
+            Reports.switches(.notGuaranteed(risky: risky), file: file).hasSuffix(
+                "shell startup files. The shared Library holds ~/Library/LaunchAgents. The shared "
+                    + "macwsl holds the folder of mawd."))
         var status = DaemonStatus(
             daemon: Self.daemon, uptimeMilliseconds: 1_000, canRunVirtualMachines: true,
             machines: [], settings: SettingsStatus(file: file, switches: .hold))
         #expect(
             Reports.status(status).contains(
                 "\nThe switches hold: no distribution can change ~/.mawconfig and each distro.json, "
-                    + "as macShare is readOnly or off.\n"))
+                    + "as macShare is readOnly or off and Mac programs are off for every "
+                    + "distribution.\n"))
         status.settings?.switches = nil
         #expect(!Reports.status(status).contains("switches"))
         let list = DistributionList(

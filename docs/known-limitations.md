@@ -48,7 +48,7 @@ from `main`.
     it. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
     three cold starts, and empties `/tmp` under the rule `D /tmp 1777 root root 30d`. In each of
     the three, a file that the first session wrote in `/tmp` was gone 4 s later. A command
-    run on a stopped distribution, such as `maw -- sh -c 'make > /tmp/log'`, can therefore
+    run on a stopped distribution, such as `maw -e sh -c 'make > /tmp/log'`, can therefore
     lose what it writes there. `/var/tmp` and the home directory are not affected.
   - **Evidence:** Found during phase 08 pull request A, when the 1 GiB measurement's file
     disappeared in 3 of 17 runs; the test daemon's log showed its session opening as the

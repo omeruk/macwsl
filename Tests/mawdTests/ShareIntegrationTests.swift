@@ -155,16 +155,30 @@ struct ShareIntegrationTests {
 
     /// A missing folder and a link refuse the start, each named.
     @Test func refusesAMissingFolderAndALink() async throws {
+        // A folder that mawd may not read, by its permissions: the start's check reports it
+        // as macOS's privacy protection would be, without a protected folder of the owner's.
+        let closed = home.appending(path: "closed")
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: closed.path)
+        }
         for (name, problem) in [
-            ("missing", "\(homePath)/missing does not exist"),
-            ("linked", "\(homePath)/linked is a symbolic link; maw shares only folders"),
+            ("missing", "macShareFolders: \(homePath)/missing does not exist."),
+            (
+                "linked",
+                "macShareFolders: \(homePath)/linked is a symbolic link; maw shares only folders."
+            ),
+            (
+                "closed",
+                "mawd cannot read \(homePath)/closed, which macShareFolders names in ~/.mawconfig"
+            ),
         ] {
             try await withShare("[maw]\nmacShare = folders\nmacShareFolders = \(name)\n") {
                 let refused = try await maw.session(["-e", "true"])
                 #expect(refused.status == 1, "\(text(refused))")
-                #expect(
-                    refused.standardError.contains("macShareFolders: \(problem)."),
-                    "\(text(refused))")
+                #expect(refused.standardError.contains(problem), "\(text(refused))")
                 #expect(try await maw.machineRow() == "")
             }
         }

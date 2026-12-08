@@ -190,6 +190,10 @@ public enum MawError: Error, Equatable, Sendable, Codable {
     case virtualizationUnavailable(reason: String)
     /// Virtualization.framework rejected the virtual machine configuration.
     case invalidVMConfiguration(reason: String)
+    /// `mawd` may not read a folder that `macShareFolders` names: macOS's privacy protection
+    /// denies it (`deniedByMacOS`), or the folder's permissions do
+    /// (docs/decisions/0029-settings.md, decision 10).
+    case macShareFolderNotReadable(path: String, deniedByMacOS: Bool)
     /// `~/.mawconfig` (`file`, as the user writes its path) has errors, so no distribution's
     /// machine starts until they are fixed (docs/decisions/0029-settings.md). Each problem is
     /// one line that names the file's line, the key, what is wrong, and the fix.
@@ -406,6 +410,12 @@ extension MawError: LocalizedError {
             "Virtualization is not available on this Mac: \(reason)"
         case .invalidVMConfiguration(let reason):
             "The virtual machine configuration is invalid: \(reason)"
+        case .macShareFolderNotReadable(let path, let deniedByMacOS):
+            deniedByMacOS
+                ? "macOS does not let mawd read \(path), which macShareFolders names in "
+                    + "~/.mawconfig, so the distribution cannot start."
+                : "mawd cannot read \(path), which macShareFolders names in ~/.mawconfig: the "
+                    + "folder's permissions do not allow it, so the distribution cannot start."
         case .invalidSettings(let file, let problems):
             "\(file) has \(problems.count == 1 ? "an error" : "\(problems.count) errors"), so no "
                 + "distribution can start:\n" + problems.map { "  \($0)" }.joined(separator: "\n")
@@ -639,6 +649,11 @@ extension MawError: LocalizedError {
             "Run maw on an Apple silicon Mac directly; nested virtualization is not supported."
         case .invalidVMConfiguration, .vmStartFailed, .vmFailed:
             "The console log may contain details."
+        case .macShareFolderNotReadable(_, let deniedByMacOS):
+            deniedByMacOS
+                ? "Allow mawd for the folder in System Settings > Privacy & Security > Files & "
+                    + "Folders, or remove the folder from macShareFolders."
+                : "Give yourself read access to the folder, or remove it from macShareFolders."
         case .invalidSettings(let file, _):
             "Fix \(file) as each line says, then run the command again. README.md, \"Settings\", "
                 + "lists every setting with its values."

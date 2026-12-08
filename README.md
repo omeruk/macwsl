@@ -281,7 +281,10 @@ maw -- cat /mnt/mac/Projects/app/README.md    # ~/Projects/app/README.md on the 
   Mac every file that Linux creates is yours.
 - **macOS asks about `mawd`** the first time a distribution opens `~/Desktop`, `~/Documents`,
   `~/Downloads`, or another protected folder. If you refuse, the folder shows as `Operation not
-  permitted` in Linux, not as an empty folder. To change the answer, open System Settings →
+  permitted` in Linux, not as an empty folder, while it is a folder inside the shared home
+  directory. A folder that `macShareFolders` names is checked at each start instead: if `mawd`
+  may not read it, the distribution does not start, and `maw` says which folder and how to
+  allow it. To change the answer, open System Settings →
   Privacy & Security → Files and Folders, and switch the folder on or off under `mawd`.
   Folders that need Full Disk Access, such as `~/Library/Mail`, are refused without a
   question.
@@ -602,7 +605,9 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
   - Under `off` and `folders`, a Mac directory that the share leaves out starts `maw` in the
     Linux home directory with a notice, `maw --cd` to one fails, and `mawpath`, `mac`, and
     `xdg-open` say why they refuse a path. A protected folder such as `Desktop` still needs
-    your answer when macOS asks about `mawd`.
+    your answer when macOS asks about `mawd`, which happens at the first start that shares it;
+    if `mawd` may not read it, the start fails with a message that names the folder and how to
+    allow it in System Settings > Privacy & Security > Files & Folders.
   - `maw --status` shows each running machine's share in the column SHARE.
 - **Whether the switches hold.** The settings, like every `distro.json`, are files in your
   home directory, so a distribution that can write `/mnt/mac` can change them

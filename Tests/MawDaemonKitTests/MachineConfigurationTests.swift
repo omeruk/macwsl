@@ -86,6 +86,23 @@ import Testing
                 problem("upper")
                     == "\(path("upper")) is written upper, but the folder is named Upper")
         }
+        // A folder that mawd may not read: the folder's permissions here, and macOS's privacy
+        // protection through its errno, as no test uses a protected folder of the owner's.
+        let closed = home.appending(path: "closed")
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: closed.path)
+        }
+        #expect(VMConfiguration.folderAccessError(at: home.appending(path: "src")) == nil)
+        #expect(
+            VMConfiguration.folderAccessError(at: closed)
+                == .macShareFolderNotReadable(path: path("closed"), deniedByMacOS: false))
+        #expect(
+            VMConfiguration.folderAccessError(errno: EPERM, path: "/Users/ayse/Desktop")
+                == .macShareFolderNotReadable(path: "/Users/ayse/Desktop", deniedByMacOS: true))
+        #expect(VMConfiguration.folderAccessError(errno: ENOENT, path: "/x") == nil)
         // A trailing slash would make lstat follow the link.
         #expect(
             VMConfiguration.folderProblem(

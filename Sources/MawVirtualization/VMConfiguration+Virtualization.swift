@@ -118,6 +118,7 @@
                 if let problem = folderProblem(name, at: folder) {
                     throw .invalidVMConfiguration(reason: problem)
                 }
+                if let error = folderAccessError(at: folder) { throw error }
                 directories[name] = VZSharedDirectory(url: folder, readOnly: share.isReadOnly)
             }
             device.share = VZMultipleDirectoryShare(directories: directories)
@@ -127,6 +128,33 @@
         /// Whether `name` is a valid folder name for `VZMultipleDirectoryShare`.
         public static func isValidFolderName(_ name: String) -> Bool {
             (try? VZMultipleDirectoryShare.validateName(name)) != nil
+        }
+
+        /// Whether `mawd` may read the folder at `url`, which it opens and never lists: macOS's
+        /// privacy protection decides for the process, so a folder denied here is denied to the
+        /// share as well, which the framework would report only as an invalid configuration.
+        /// Opening a protected folder that macOS has not decided on makes it ask, as the
+        /// share's start would.
+        public static func folderAccessError(at url: URL) -> MawError? {
+            var path = url.path(percentEncoded: false)
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard descriptor < 0 else {
+                close(descriptor)
+                return nil
+            }
+            return folderAccessError(errno: errno, path: path)
+        }
+
+        /// The error for an `open` of the folder at `path` that failed with `errno`: `EPERM` is
+        /// macOS's privacy protection, `EACCES` the folder's permissions; `nil` for any other,
+        /// which the framework then reports.
+        public static func folderAccessError(errno: Int32, path: String) -> MawError? {
+            switch errno {
+            case EPERM: .macShareFolderNotReadable(path: path, deniedByMacOS: true)
+            case EACCES: .macShareFolderNotReadable(path: path, deniedByMacOS: false)
+            default: nil
+            }
         }
 
         /// Why the folder `name`, at `url`, cannot be shared, or `nil`. A symbolic link is

@@ -215,7 +215,11 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
     mount has `nosuid` and `nodev`, and `mknod` of a device is refused.
   - Folders under macOS's privacy protection (Desktop, Documents, Downloads, and others) are
     reached only if the owner allows `mawd` when macOS asks; a refusal is `Operation not
-    permitted` in the guest. Folders that need Full Disk Access, such as `~/Library/Mail`, are
+    permitted` in the guest for a folder inside a shared home directory. A folder that
+    `macShareFolders` names is opened by the daemon, never listed, just before the share is
+    built, so that a refusal stops the start with `macShareFolderNotReadable`, which names the
+    folder and the fix; the framework would report only an invalid configuration. That opening
+    makes macOS ask if it has no answer yet, as the share's start would. Folders that need Full Disk Access, such as `~/Library/Mail`, are
     refused without a question, because `mawd` does not have it.
   - Nothing outside the home directory is shared: not `/Volumes`, `/tmp`, or another user's
     home directory.
