@@ -202,6 +202,48 @@ debug build:
     place of the home directory. The tests of the share and its measurement share a directory
     in the run's own log directory, never the owner's folders.
 
+## Official measurements
+
+### Pull request A
+
+The owner's official measurements of pull request A, taken at `a90c03b` on 2026-12-08 on macOS
+27.0.1 (build 26A434), with `caffeinate -dims env MAW_MEASURE=1 scripts/integration-test.sh
+--filter SettingsMeasurements`:
+
+- **Conditions:** 13 minutes after a restart, on AC power, with Low Power Mode off, under
+  `caffeinate -dims`, and with only Terminal open.
+- **Load averages:** 1.53, 15.15, and 18.43 before the run, from `uptime`; 2.21, 9.05, and 15.17
+  after it, from `sysctl -n vm.loadavg`. The one-minute average, on which decision record 0020
+  sets its condition, was under 2 at the start.
+- **Run:** all 4 tests passed, and the script reported that nothing was left behind.
+
+| Measurement | Target | Result |
+|-------------|--------|--------|
+| Reading and parsing `~/.mawconfig` with every setting, per machine start | under 2 ms | Median 0.149 ms, slowest 0.331 ms of 200 reads; the first read and parse took 0.628 ms. Met. |
+| Cold start to a prompt with that file, against no file | adds under 10 ms to the median | With the file: median 885.822 ms, slowest 954.475 ms. Without: median 879.911 ms, slowest 909.441 ms (5 runs each). The file adds 5.9 ms to the median. Met. |
+| A warm `maw -- true`, with the file, against no file | nothing measurable | With the file: median 37.516 ms, slowest 55.255 ms. Without: median 37.757 ms, slowest 42.622 ms (20 runs each). No difference at the median. Met. |
+| 1,000 files of 4 KiB, each flushed with `fsync`, `diskSync` `fsync` against `full` | report | `full`: median 13,953 ms, slowest 14,036 ms. `fsync`: median 1,296 ms, slowest 1,486 ms (5 runs each). |
+
+### Pull request B
+
+The owner's official measurement of pull request B, taken at `e066553` on 2026-12-08, with
+`caffeinate -dims env MAW_MEASURE=1 scripts/integration-test.sh --filter
+SettingsMeasurements/measuresColdStartWithEachShare`:
+
+- **Conditions:** restart ten minutes before the run, AC power, Low Power Mode off, `caffeinate
+  -dims`, and only Terminal open.
+- **Load average:** 1.32 (one minute) at the start, 3.16 at the end.
+- **Run:** it passed after 58.514 seconds, and the script reported that nothing was left behind.
+
+| Share | 5 runs | Median | Slowest | Against `readWrite` |
+|-------|--------|--------|---------|---------------------|
+| `readWrite` | 888.731, 845.477, 886.228, 884.313, 856.655 ms | 884.313 ms | 888.731 ms | |
+| `readOnly` | 959.993, 895.422, 906.152, 869.347, 922.417 ms | 906.152 ms | 959.993 ms | adds 21.8 ms to the median |
+| `folders` | 949.874, 845.662, 890.177, 868.058, 897.540 ms | 890.177 ms | 949.874 ms | adds 5.9 ms to the median |
+
+The target of "Cold start to a prompt with `macShare` `readOnly` and `folders`, against
+`readWrite`" is "report".
+
 ## Consequences
 
 - `~/.mawconfig` and every `distro.json` are under the home directory. A distribution whose
