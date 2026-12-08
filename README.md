@@ -570,7 +570,9 @@ vmIdleTimeout = 5m
 | `localhostForwarding` | `true` | `false` forwards no port to the Mac |
 | `interop` | `true` | `false` switches Mac programs off |
 | `rosetta` | `true` | `false` switches Rosetta off |
-| `macShare`, `macShareFolders`, `swap`, `dnsTunneling` | `readWrite`, empty, `0`, `true` | read, but only the default for now |
+| `macShare` | `readWrite` | `readOnly`, `off`, or `folders`: what `/mnt/mac` holds (below) |
+| `macShareFolders` | empty | with `macShare = folders`, the folders to share, such as `Projects, src` |
+| `swap`, `dnsTunneling` | `0`, `true` | read, but only the default for now |
 
 Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take `ms`, `s`,
 `m`, or `h`, and a plain number is milliseconds. Keys and `true` and `false` may be in any case.
@@ -589,8 +591,27 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
 - **What keeps a machine running.** A session, an open connection to a forwarded port, or a
   running Mac program, clipboard, or open request. A server that only listens does not, and the
   time while the Mac sleeps does not count.
-- The settings, like every `distro.json`, are files in your home directory, so a distribution
-  that can write `/mnt/mac` can change them ([docs/security.md](docs/security.md)).
+- **The share of your home directory** (`macShare`):
+  - `readWrite` is `/mnt/mac` as before.
+  - `readOnly` mounts it read-only: `findmnt /mnt/mac` shows `ro`, and a write fails with
+    "Read-only file system".
+  - `off` gives no `/mnt/mac` at all.
+  - `folders` gives only the folders that `macShareFolders` names, each directly in your home
+    directory, at `/mnt/mac/<name>`. A missing folder, a file, or a symbolic link stops the
+    start with a message that names it.
+  - Under `off` and `folders`, a Mac directory that the share leaves out starts `maw` in the
+    Linux home directory with a notice, `maw --cd` to one fails, and `mawpath`, `mac`, and
+    `xdg-open` say why they refuse a path. A protected folder such as `Desktop` still needs
+    your answer when macOS asks about `mawd`.
+  - `maw --status` shows each running machine's share in the column SHARE.
+- **Whether the switches hold.** The settings, like every `distro.json`, are files in your
+  home directory, so a distribution that can write `/mnt/mac` can change them
+  ([docs/security.md](docs/security.md)).
+  - With `macShare = readOnly` or `off` no distribution can, once every running machine has
+    started with that setting.
+  - With `folders`, maw cannot tell whether a shared folder lets a distribution run programs
+    as you.
+  - `maw --status` and `maw --list --verbose` say which applies.
 
 [docs/decisions/0029-settings.md](docs/decisions/0029-settings.md) describes the design.
 

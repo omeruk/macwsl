@@ -60,8 +60,8 @@ debug build:
    | `vmIdleTimeout` | 60 seconds | 1 second to 24 hours, or `never` | the machine's next start |
    | `daemonIdleTimeout` | 300 seconds | 30 seconds to 1 hour | the daemon's next idle period |
    | `diskSync` | `full` | `full` or `fsync` | the machine's next start |
-   | `macShare` | `readWrite` | `readWrite` until pull request B | the machine's next start |
-   | `macShareFolders` | empty | empty until pull request B | the machine's next start |
+   | `macShare` | `readWrite` | `readWrite`, `readOnly`, `off`, or `folders` (decision 10) | the machine's next start |
+   | `macShareFolders` | empty | folders directly in the home directory, separated by commas (decision 10) | the machine's next start |
    | `localhostForwarding` | `true` | `true` or `false` | the machine's next start |
    | `dnsTunneling` | `true` | `true` until pull request C | the machine's next start |
    | `interop` | `true` | `true` or `false`; a distribution's own switch wins | the machine's next start |
@@ -132,6 +132,65 @@ debug build:
    in the run's own log directory. Both refuse it when the label is `dev.maw.mawd`, given or left
    at its default, and a daemon under any other label reads only that file, never
    `~/.mawconfig`. No test reads, writes, or creates the owner's `~/.mawconfig`.
+
+10. **The share** (pull request B; the owner's answers 3 and 5).
+    - The four values of `macShare`, for every distribution:
+      - `readWrite` is the share as before.
+      - `readOnly` shares the home directory through `VZSharedDirectory(url:readOnly: true)`, and
+        the guest mounts `/mnt/mac` read-only, so that `findmnt` shows `ro` and a write fails
+        with "Read-only file system". Part 1 found that the device alone fails writes with
+        "Operation not permitted" or "Permission denied" on a mount that shows `rw`.
+      - `off` attaches no device and gives the guest neither `maw.share` nor `maw.home`.
+      - `folders` shares the folders that `macShareFolders` names, read-write, through
+        `VZMultipleDirectoryShare` under the same tag, each at `/mnt/mac/<name>`, so that
+        `MacPath`'s mapping is unchanged.
+    - `maw.share.mode=<mode>` tells the guest the mode; `readWrite` has no argument.
+    - **Folder names** must be names directly in the home directory: Part 1 found that `/` is not
+      a valid name. They are checked when the file is read, each with
+      `VZMultipleDirectoryShare.validateName`, so that an invalid name, which ends the process
+      with an exception, never reaches the framework.
+    - **Each folder** must exist and be a folder. A symbolic link is refused: the framework
+      would follow it, so the share would expose its target, which can lie outside the home
+      directory, under a name that says otherwise. Each start checks each folder with `lstat`,
+      without following a link, immediately before the share is built, and the file's reading
+      checks them as well, so that `maw --status` names a missing folder.
+    - A change applies at a machine's next start, never to a running machine, because Part 1
+      found that a share changed at runtime gives ENOENT and EIO. `maw --status` shows each
+      machine's share in the column SHARE.
+
+11. **Paths that the share leaves out.**
+    - `maw` learns the machine's share from the session's reply. A Mac directory that `off` or
+      `folders` leaves out starts the session in the home directory with a notice; given with
+      `--cd`, it is an error that says why.
+    - `mawpath` says why under `off`, and under `folders` for a path outside the shared folders,
+      which it learns from the entries of `/mnt/mac`.
+
+12. **Whether the switches hold** (question 6 (a)). `maw --status` and `maw --list --verbose`
+    say so for the current file and the running machines:
+    - the switches hold when the file says `readOnly` or `off` and no running machine has a
+      share that it can write;
+    - they hold from each such machine's next start while one still has one;
+    - they do not hold with `readWrite`;
+    - with `folders`, maw cannot guarantee them. The line names `~/Library/LaunchAgents`, the
+      folder of `mawd`, and shell startup files, and a shared folder in particular that is
+      `Library` or holds the running `mawd`.
+
+13. **Mac programs, `open`, and the browser reach only what the machine shares.** The daemon
+    computes each Mac path from the share that the machine started with, not from its own home
+    directory:
+    - under `off`, no Linux path has a Mac path;
+    - under `folders`, only paths in a shared folder do, also after `open` resolves links;
+    - each refusal gives the reason.
+    - A Mac program whose Linux working directory has no Mac path starts in the home directory,
+      the documented fallback, never in a folder that the machine does not share.
+    - `readOnly` keeps the behavior of `readWrite`: opening a file counts as reading it, since
+      the guest can read the file itself and the program that opens it runs for the owner at
+      the Mac's screen.
+
+14. **The test daemon's share.** `mawd install` and `mawd serve` accept a hidden option,
+    `--mac-share-home <directory>`, refused for `dev.maw.mawd`, which a test daemon shares in
+    place of the home directory. The tests of the share and its measurement share a directory
+    in the run's own log directory, never the owner's folders.
 
 ## Consequences
 

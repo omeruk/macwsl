@@ -191,6 +191,9 @@ other side cannot see is an error, and the path need not exist.
 - **The Mac home directory** comes from the kernel command line, `maw.home=<path>`,
   percent-encoded. A home directory longer than 1,024 bytes once encoded is not passed, and
   `mawpath` then reports that it is not known.
+- **What the share leaves out.** With `macShare = off` in `~/.mawconfig`, `mawpath` says that
+  the share is off; with `folders`, it refuses a path outside the shared folders, which it
+  reads from the entries of `/mnt/mac`. Both exit with status 1.
 
 ## Reaching a distribution's servers: localhost forwarding
 
