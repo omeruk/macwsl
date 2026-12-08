@@ -459,7 +459,7 @@
                 let status = MachineStatus(
                     machine: machine, state: state, uptimeMilliseconds: uptime,
                     cpuCount: handle.cpuCount, memoryBytes: handle.memoryBytes,
-                    sessionCount: slot.leases.count)
+                    sessionCount: slot.leases.count, share: handle.shareState)
                 return RegisteredMachine(status: status, run: slot.generation, handle: handle)
             }
             .sorted { $0.status.machine.name < $1.status.machine.name }

@@ -20,7 +20,7 @@ extension DaemonServiceTests {
             try FileManager.default.createDirectory(
                 at: directory, withIntermediateDirectories: true)
             file = directory.appending(path: "settings")
-            reader = SettingsReader(file: file, displayName: "~/.mawconfig")
+            reader = SettingsReader(file: file, displayName: "~/.mawconfig", shareHome: directory)
         }
 
         deinit {
@@ -43,12 +43,15 @@ extension DaemonServiceTests {
         let client = try await daemon.connect()
         defer { client.close() }
 
-        #expect(try await client.status().settings == SettingsStatus(file: "~/.mawconfig"))
+        #expect(
+            try await client.status().settings
+                == SettingsStatus(file: "~/.mawconfig", switches: .doNotHold))
         _ = try await client.openSession(on: .distribution(Self.name("Ubuntu-24.04")))
         #expect(
             try await client.status().settings
                 == SettingsStatus(
-                    file: "~/.mawconfig", olderSettings: [Self.name("Ubuntu-24.04")]))
+                    file: "~/.mawconfig", olderSettings: [Self.name("Ubuntu-24.04")],
+                    switches: .doNotHold))
         try settings.write("[maw]\nprocessors = 2\nunknown = 1\n")
         #expect(
             try await client.status().settings
@@ -57,7 +60,7 @@ extension DaemonServiceTests {
                     warnings: [
                         "~/.mawconfig:3: maw has no setting \"unknown\"; it is ignored. Remove the "
                             + "line, or see README.md, \"Settings\"."
-                    ]))
+                    ], switches: .doNotHold))
         try settings.write("[maw]\nprocessors = 0\n")
         let errors = try await client.status().settings?.errors ?? []
         #expect(errors.count == 1 && errors[0].hasPrefix("~/.mawconfig:2: \"0\""))
@@ -104,6 +107,33 @@ extension DaemonServiceTests {
         let valid = try await client.listDistributions()
         #expect(valid.invalidSettings == nil)
         #expect(valid.distributions.first?.interop == false)
+    }
+
+    /// The switches hold only while no machine can write the home directory: `readOnly` or
+    /// `off` for the next starts and for every running machine (decision 12).
+    @Test func saysWhetherTheSwitchesHold() async throws {
+        let settings = try SettingsFixture()
+        let distros = try TemporaryStore()
+        try distros.install("Ubuntu-24.04")
+        let factory = FakeFactory(shareState: MacShareState(mode: .readWrite))
+        let daemon = Daemon(factory: factory, store: distros.store, settings: settings.reader)
+        let client = try await daemon.connect()
+        defer { client.close() }
+        try settings.write("[maw]\nmacShare = readOnly\n")
+        #expect(try await client.status().settings?.switches == .hold)
+        #expect(try await client.listDistributions().switches == .hold)
+        _ = try await client.openSession(on: .distribution(Self.name("Ubuntu-24.04")))
+        #expect(
+            try await client.status().settings?.switches
+                == .holdFromNextStart([Self.name("Ubuntu-24.04")]))
+        try settings.write("[maw]\nmacShare = folders\nmacShareFolders = Library\n")
+        let library = settings.directory.appending(path: "Library")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        #expect(try await client.status().settings?.switches == .notGuaranteed(risky: ["Library"]))
+        try settings.write("[maw]\nmacShare = folders\nmacShareFolders = Missing\n")
+        let status = try #require(try await client.status().settings)
+        #expect(status.switches == nil)
+        #expect(status.errors.count == 1 && status.errors[0].contains("Missing"))
     }
 
     @Test func reportsNoSettingsForADaemonThatReadsNone() async throws {

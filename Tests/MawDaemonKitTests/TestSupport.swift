@@ -128,6 +128,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     let idleTimeout: MawSettings.IdleTimeout?
     let activity: MachineActivity? = MachineActivity()
     let startSettings: SettingsFile?
+    let shareState: MacShareState?
 
     private let lock = OSAllocatedUnfairLock(
         initialState: (
@@ -145,8 +146,10 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     init(
         machine: MachineID, startError: MawError? = nil, holdsStart: Bool = false,
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
-        idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil
+        idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
+        shareState: MacShareState? = nil
     ) {
+        self.shareState = shareState
         self.machine = machine
         self.idleTimeout = idleTimeout
         self.startSettings = startSettings
@@ -283,6 +286,7 @@ final class FakeFactory: Sendable {
     private let macShare: SharedDirectory?
     private let idleTimeout: MawSettings.IdleTimeout?
     private let startSettings: SettingsFile?
+    private let shareState: MacShareState?
 
     /// - Parameter holdsStop: Whether every machine's stop waits for `finishStop()`.
     /// - Parameter macShare: What every machine reports as its share once it runs.
@@ -290,10 +294,12 @@ final class FakeFactory: Sendable {
     init(
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
         idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
+        shareState: MacShareState? = nil,
         _ configure: @escaping @Sendable (Int) -> (startError: MawError?, holdsStart: Bool) = {
             _ in (nil, false)
         }
     ) {
+        self.shareState = shareState
         self.holdsStop = holdsStop
         self.macShare = macShare
         self.idleTimeout = idleTimeout
@@ -310,7 +316,7 @@ final class FakeFactory: Sendable {
             let fake = FakeMachine(
                 machine: machine, startError: startError, holdsStart: holdsStart,
                 holdsStop: holdsStop, macShare: macShare, idleTimeout: idleTimeout,
-                startSettings: startSettings)
+                startSettings: startSettings, shareState: shareState)
             made.withLock { $0.append(fake) }
             return fake
         }

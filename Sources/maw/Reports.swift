@@ -37,7 +37,7 @@ enum Reports {
             lines.append("No virtual machine is running.")
         } else {
             let rows =
-                [["NAME", "STATE", "UPTIME", "CPUS", "MEMORY", "SESSIONS"]]
+                [["NAME", "STATE", "UPTIME", "CPUS", "MEMORY", "SESSIONS", "SHARE"]]
                 + status.machines.map { machine in
                     [
                         machine.machine.name,
@@ -46,6 +46,7 @@ enum Reports {
                         String(machine.cpuCount),
                         ByteSize(bytes: machine.memoryBytes).description,
                         String(machine.sessionCount),
+                        machine.share.map { Self.shareName($0.mode) } ?? "-",
                     ]
                 }
             lines += table(rows).map { "  " + $0 }
@@ -74,7 +75,56 @@ enum Reports {
                 "\(name) runs with earlier settings than \(settings.file) holds now; "
                     + "maw --terminate \(name) applies them at its next start.")
         }
+        if let switches = settings.switches {
+            lines.append(Self.switches(switches, file: settings.file))
+        }
         return lines
+    }
+
+    /// The share's name in the SHARE column.
+    static func shareName(_ mode: MacShare.Mode) -> String {
+        switch mode {
+        case .readWrite: "read-write"
+        case .readOnly: "read-only"
+        case .off: "off"
+        case .folders: "folders"
+        }
+    }
+
+    /// Whether the switches hold against the distributions (docs/decisions/0029-settings.md,
+    /// decision 12), in `maw --status`.
+    static func switches(_ switches: SwitchesState, file: String) -> String {
+        let names = "\(file) and each distro.json"
+        switch switches {
+        case .hold:
+            return "The switches hold: no distribution can change \(names), as macShare is "
+                + "readOnly or off."
+        case .holdFromNextStart(let running):
+            let list = running.map(\.rawValue).joined(separator: ", ")
+            return "The switches hold from each machine's next start: \(list) can still change "
+                + "\(names) through /mnt/mac; maw --terminate applies the current share."
+        case .doNotHold:
+            return "The switches do not hold: with macShare = readWrite, any running "
+                + "distribution can change \(names) through /mnt/mac. Set macShare to readOnly "
+                + "or off for them to hold."
+        case .notGuaranteed(let risky):
+            let named =
+                risky.isEmpty
+                ? "" : " The shared \(risky.joined(separator: ", ")) holds one of them."
+            return "maw cannot guarantee the switches with macShare = folders: no shared folder "
+                + "may hold ~/Library/LaunchAgents, the folder of mawd, or shell startup files."
+                + named
+        }
+    }
+
+    /// The line under `maw --list --verbose` about the switches.
+    static func switchesNote(_ switches: SwitchesState) -> String {
+        switch switches {
+        case .hold: "The switches hold: macShare is readOnly or off."
+        case .holdFromNextStart: "The switches hold from each machine's next start."
+        case .doNotHold: "The switches do not hold, as macShare = readWrite; see maw --status."
+        case .notGuaranteed: "maw cannot guarantee the switches, as macShare = folders."
+        }
     }
 
     /// `maw --list --online`:
@@ -162,7 +212,9 @@ enum Reports {
                 "INTEROP and ROSETTA show the defaults, or a distribution's own switch.",
             ]
         }
-        return (lines + (options.verbose ? note ?? [] : [])).joined(separator: "\n") + "\n"
+        let switches = list.switches.map { ["", Self.switchesNote($0)] }
+        return (lines + (options.verbose ? (note ?? []) + (switches ?? []) : []))
+            .joined(separator: "\n") + "\n"
     }
 
     /// `maw --list --running` when every installed distribution is stopped.

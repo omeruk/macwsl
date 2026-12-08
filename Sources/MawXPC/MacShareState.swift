@@ -1,0 +1,35 @@
+#if os(macOS)
+    import MawCore
+
+    /// What a machine has of the Mac's home directory: the share it started with
+    /// (docs/decisions/0029-settings.md, decision 10). Interface version 13.
+    public struct MacShareState: Codable, Equatable, Sendable {
+        public var mode: MacShare.Mode
+        /// Under `folders`, the shared folders directly in the home directory.
+        public var folders: [String]
+
+        public init(mode: MacShare.Mode, folders: [String] = []) {
+            self.mode = mode
+            self.folders = folders
+        }
+
+        /// Whether a guest can write files of the home directory through it.
+        public var isWritable: Bool { mode == .readWrite || mode == .folders }
+    }
+
+    /// Whether the switches (`~/.mawconfig`, each `distro.json`) hold against the guests
+    /// (docs/decisions/0029-settings.md, decision 12; question 6 (a)). Interface version 13.
+    public enum SwitchesState: Codable, Equatable, Sendable {
+        /// No machine can write the home directory: `macShare` is `readOnly` or `off` for every
+        /// running machine and for the next starts.
+        case hold
+        /// `macShare` is `readOnly` or `off`, but these running machines started with a share
+        /// that they can write.
+        case holdFromNextStart([DistroName])
+        /// `macShare = readWrite`.
+        case doNotHold
+        /// `macShare = folders`: maw cannot tell what the folders hold. `risky` names the shared
+        /// folders that hold `Library` or the running `mawd`.
+        case notGuaranteed(risky: [String])
+    }
+#endif

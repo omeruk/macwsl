@@ -180,8 +180,8 @@ import XPC
     /// `rosetta`, `DaemonStatus.settings`, `SessionInfo.settingsWarnings`, and
     /// `PortForwarding.off` (docs/decisions/0029-settings.md); version 11 added
     /// `DaemonStatus.rosetta` (docs/decisions/0028-rosetta.md).
-    @Test func isInterfaceVersion12() {
-        #expect(DaemonInterface.version == 12)
+    @Test func isInterfaceVersion13() {
+        #expect(DaemonInterface.version == 13)
     }
 
     @Test func carriesTheSettingsAndTheRosettaSwitch() throws {

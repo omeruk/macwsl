@@ -31,6 +31,9 @@ public enum MawError: Error, Equatable, Sendable, Codable {
     /// absolute macOS path (`SessionPlan.macOSDirectories`), or a relative path resolved
     /// against the Mac's current directory.
     case directoryNotShared(String)
+    /// `--cd` names a Mac directory under the home directory that the machine's share leaves
+    /// out, under `macShare = off` or `folders`; `reason` says which.
+    case directoryNotInShare(String, reason: String)
     /// `--cd` names a relative path, and the Mac's current directory, against which it is
     /// resolved, cannot be read.
     case currentDirectoryUnreadable(reason: String)
@@ -269,6 +272,8 @@ extension MawError: LocalizedError {
             "No distribution named '\(name)' is installed."
         case .directoryNotShared(let path):
             "\(path) is not shared with Linux: only your home directory is, at /mnt/mac."
+        case .directoryNotInShare(let path, let reason):
+            "\(path) is not available in Linux: \(reason)."
         case .currentDirectoryUnreadable(let reason):
             "The current directory cannot be read (\(reason)), so a relative --cd path has "
                 + "nothing to start from."
@@ -493,6 +498,9 @@ extension MawError: LocalizedError {
         case .directoryNotShared:
             "Give a directory under your home directory, or a Linux path, such as --cd /tmp "
                 + "or --cd '~'."
+        case .directoryNotInShare:
+            "Give a directory that the share holds, or a Linux path, such as --cd '~'; or change "
+                + "macShare in ~/.mawconfig and run maw --terminate on the distribution."
         case .currentDirectoryUnreadable:
             "Change to an existing directory, or give an absolute path."
         case .noDistributionInstalled:

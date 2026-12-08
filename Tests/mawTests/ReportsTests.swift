@@ -14,14 +14,19 @@ import Testing
             machines: [
                 MachineStatus(
                     machine: .initramfs, state: .running, uptimeMilliseconds: 121_400,
-                    cpuCount: 4, memoryBytes: 2 << 30, sessionCount: 2)
+                    cpuCount: 4, memoryBytes: 2 << 30, sessionCount: 2),
+                MachineStatus(
+                    machine: .distribution(try! DistroName("Ubuntu-24.04")), state: .running,
+                    uptimeMilliseconds: 5_000, cpuCount: 8, memoryBytes: 8 << 30, sessionCount: 1,
+                    share: MacShareState(mode: .readOnly)),
             ])
         #expect(
             Reports.status(status) == """
                 mawd 0.1.0, process 4242, running for 2m 05s
 
-                  NAME       STATE    UPTIME  CPUS  MEMORY  SESSIONS
-                  initramfs  Running  2m 01s  4     2G      2
+                  NAME          STATE    UPTIME  CPUS  MEMORY  SESSIONS  SHARE
+                  initramfs     Running  2m 01s  4     2G      2         -
+                  Ubuntu-24.04  Running  5s      8     8G      1         read-only
 
                 """)
     }
@@ -78,6 +83,44 @@ import Testing
                     + "fixed:\n"))
     }
 
+    /// Whether the switches hold, in `maw --status` and under `maw --list --verbose`
+    /// (docs/decisions/0029-settings.md, decision 12).
+    @Test func saysWhetherTheSwitchesHold() throws {
+        let file = "~/.mawconfig"
+        #expect(
+            Reports.switches(.doNotHold, file: file)
+                == "The switches do not hold: with macShare = readWrite, any running distribution "
+                + "can change ~/.mawconfig and each distro.json through /mnt/mac. Set macShare to "
+                + "readOnly or off for them to hold.")
+        #expect(
+            Reports.switches(.holdFromNextStart([try DistroName("Ubuntu-24.04")]), file: file)
+                == "The switches hold from each machine's next start: Ubuntu-24.04 can still "
+                + "change ~/.mawconfig and each distro.json through /mnt/mac; maw --terminate "
+                + "applies the current share.")
+        #expect(
+            Reports.switches(.notGuaranteed(risky: ["Library"]), file: file).hasSuffix(
+                "shell startup files. The shared Library holds one of them."))
+        var status = DaemonStatus(
+            daemon: Self.daemon, uptimeMilliseconds: 1_000, canRunVirtualMachines: true,
+            machines: [], settings: SettingsStatus(file: file, switches: .hold))
+        #expect(
+            Reports.status(status).contains(
+                "\nThe switches hold: no distribution can change ~/.mawconfig and each distro.json, "
+                    + "as macShare is readOnly or off.\n"))
+        status.settings?.switches = nil
+        #expect(!Reports.status(status).contains("switches"))
+        let list = DistributionList(
+            distributions: [
+                DistributionEntry(name: try DistroName("Ubuntu-24.04"), state: .stopped)
+            ],
+            defaultDistribution: nil, switches: .doNotHold)
+        let verbose = try Reports.installed(list, ListOptions(verbose: true))
+        #expect(
+            verbose.hasSuffix(
+                "\n\nThe switches do not hold, as macShare = readWrite; see maw --status.\n"))
+        #expect(try !Reports.installed(list, ListOptions()).contains("switches"))
+    }
+
     @Test func showsAStartingMachineWithoutUptime() {
         let status = DaemonStatus(
             daemon: Self.daemon, uptimeMilliseconds: 900, canRunVirtualMachines: true,
@@ -86,7 +129,9 @@ import Testing
                     machine: .initramfs, state: .starting, uptimeMilliseconds: nil,
                     cpuCount: 4, memoryBytes: 2 << 30, sessionCount: 0)
             ])
-        #expect(Reports.status(status).contains("  initramfs  Starting  -       4     2G      0\n"))
+        #expect(
+            Reports.status(status).contains(
+                "  initramfs  Starting  -       4     2G      0         -\n"))
     }
 
     @Test func saysWhenNoMachineRuns() {

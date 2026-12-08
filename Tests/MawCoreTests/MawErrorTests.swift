@@ -7,6 +7,7 @@ import Testing
         .notImplemented(feature: "--install", phase: "05"),
         .distributionNotInstalled(try! DistroName("Ubuntu")),
         .directoryNotShared("/Volumes/USB"),
+        .directoryNotInShare("/Users/ayse/Secret", reason: "the Mac share is off"),
         .currentDirectoryUnreadable(reason: "No such file or directory"),
         .daemonNotInstalled(label: "dev.maw.mawd"),
         .daemonUnreachable(reason: "launchd could not start it"),
