@@ -1,7 +1,7 @@
 import Darwin
 import MawCore
-import MawXPC
 import MawProtocol
+import MawXPC
 import Testing
 
 @testable import maw

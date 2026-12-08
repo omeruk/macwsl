@@ -84,7 +84,7 @@ struct SessionCoreIntegrationTests {
         var row = ""
         let released = await maw.eventually(within: .seconds(30)) {
             row = (try? await maw.machineRow()) ?? "?"
-            return row.isEmpty || row.hasSuffix(" 0")
+            return row.isEmpty || MawIntegration.sessions(inRow: row) == 0
         }
         #expect(released, "\(row)")
     }

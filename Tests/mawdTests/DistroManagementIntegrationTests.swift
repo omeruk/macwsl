@@ -142,7 +142,8 @@ struct DistroManagementIntegrationTests {
             #expect(shutdown.last?.contains("shutdown: clean after ") == true, "\(shutdown)")
 
             let row = try await maw.machineRow()
-            #expect(row.contains("Running") && row.hasSuffix(" 1"), "\(row)")
+            #expect(
+                row.contains("Running") && MawIntegration.sessions(inRow: row) == 1, "\(row)")
             #expect(kept.isRunning)
             #expect(
                 try await maw.listed().filter { [distribution, second].contains($0.name) }
