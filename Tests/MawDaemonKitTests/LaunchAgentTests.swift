@@ -42,12 +42,14 @@ import Testing
             label: "dev.maw.mawd.integration-test", program: "/tmp/mawd",
             logDirectory: URL(filePath: "/tmp/logs", directoryHint: .isDirectory),
             machineIdleTimeout: 3, daemonIdleTimeout: 30,
-            settingsFile: URL(filePath: "/tmp/logs/settings"))
+            settingsFile: URL(filePath: "/tmp/logs/settings"),
+            macShareHome: URL(filePath: "/tmp/logs/home"))
         #expect(
             agent.arguments == [
                 "/tmp/mawd", "serve", "--label", "dev.maw.mawd.integration-test",
                 "--log-directory", "/tmp/logs/", "--machine-idle-timeout", "3",
                 "--daemon-idle-timeout", "30", "--settings-file", "/tmp/logs/settings",
+                "--mac-share-home", "/tmp/logs/home",
             ])
         let services = agent.propertyList["MachServices"] as? [String: Bool]
         #expect(services == ["dev.maw.mawd.integration-test": true])

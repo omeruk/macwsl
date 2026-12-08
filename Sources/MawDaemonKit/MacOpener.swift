@@ -208,19 +208,25 @@
     /// home directory, resolved with every link, under that directory, and then examined as the
     /// file it opened, not by its name again.
     public struct OpenFileCheck: Sendable {
-        /// The daemon's own home directory.
-        public let home: String
+        /// What the machine shares (docs/decisions/0029-settings.md, decision 13).
+        public let share: MacShareScope
+
+        public init(share: MacShareScope) {
+            self.share = share
+        }
 
         public init(home: String) {
-            self.home = home
+            self.init(share: MacShareScope(home: home))
         }
 
         /// The item to open, or why not.
         public func check(guestPath: String) -> Result<OpenItem, OpenRefusal> {
-            guard let macPaths = MacPath(home: home),
-                let macPath = macPaths.macPath(forGuestPath: guestPath)
-            else { return .failure(OpenRefusal(.notShared)) }
-            guard let realHome = Self.realPath(home) else {
+            let macPath: String
+            switch share.macPath(forGuestPath: guestPath) {
+            case .success(let path): macPath = path
+            case .failure(let refusal): return .failure(OpenRefusal(.notShared, refusal.reason))
+            }
+            guard let home = share.home, let realHome = Self.realPath(home) else {
                 return .failure(
                     OpenRefusal(.openFailed, "the Mac's home directory cannot be resolved"))
             }
@@ -233,6 +239,10 @@
             }
             guard resolved == realHome || resolved.hasPrefix(realHome + "/") else {
                 return .failure(OpenRefusal(.openOutsideHome))
+            }
+            // A link in a shared folder that leads out of the shared folders.
+            guard share.contains(realPath: resolved, realHome: realHome) else {
+                return .failure(OpenRefusal(.notShared, MacShareScope.foldersReason))
             }
             var descriptor: Int32 = -1
             let error = maw_openat(
@@ -325,7 +335,8 @@
                 "The file is of a type that is not opened: \(reason ?? "refused")."
             case .openOutsideHome: "The file resolves outside the Mac's home directory."
             case .openNotFound: "The file does not exist on the Mac."
-            case .notShared: "The path is not under /mnt/mac."
+            case .notShared:
+                reason.map { "The path is not shared: \($0)." } ?? "The path is not under /mnt/mac."
             default: "The file cannot be opened: \(reason ?? refusal.rawValue)."
             }
         }

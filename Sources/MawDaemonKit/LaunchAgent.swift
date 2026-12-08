@@ -21,13 +21,16 @@
         public var imageCacheDirectory: URL?
         /// The settings file of a test daemon (docs/decisions/0029-settings.md, decision 9).
         public var settingsFile: URL?
+        /// The directory that a test daemon shares as the home directory (decision 14).
+        public var macShareHome: URL?
 
         public init(
             label: String = DaemonInterface.defaultLabel, program: String,
             logDirectory: URL = MawPaths().logsDirectory, machineIdleTimeout: Int? = nil,
             daemonIdleTimeout: Int? = nil, imageCacheDirectory: URL? = nil,
-            settingsFile: URL? = nil
+            settingsFile: URL? = nil, macShareHome: URL? = nil
         ) {
+            self.macShareHome = macShareHome
             self.label = label
             self.program = program
             self.logDirectory = logDirectory
@@ -59,6 +62,9 @@
             }
             if let settingsFile {
                 arguments += ["--settings-file", settingsFile.path(percentEncoded: false)]
+            }
+            if let macShareHome {
+                arguments += ["--mac-share-home", macShareHome.path(percentEncoded: false)]
             }
             return arguments
         }

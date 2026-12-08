@@ -105,9 +105,47 @@
                 throw .invalidVMConfiguration(reason: "'\(share.tag)' is not a virtiofs tag")
             }
             let device = VZVirtioFileSystemDeviceConfiguration(tag: share.tag)
-            device.share = VZSingleDirectoryShare(
-                directory: VZSharedDirectory(url: share.url, readOnly: share.isReadOnly))
+            guard let folders = share.folders else {
+                device.share = VZSingleDirectoryShare(
+                    directory: VZSharedDirectory(url: share.url, readOnly: share.isReadOnly))
+                return device
+            }
+            var directories: [String: VZSharedDirectory] = [:]
+            for name in folders {
+                // Checked here, just before the share is built: an invalid name would end the
+                // process with an exception, and a link would share its target.
+                let folder = share.url.appending(path: name, directoryHint: .isDirectory)
+                if let problem = folderProblem(name, at: folder) {
+                    throw .invalidVMConfiguration(reason: problem)
+                }
+                directories[name] = VZSharedDirectory(url: folder, readOnly: share.isReadOnly)
+            }
+            device.share = VZMultipleDirectoryShare(directories: directories)
             return device
+        }
+
+        /// Whether `name` is a valid folder name for `VZMultipleDirectoryShare`.
+        public static func isValidFolderName(_ name: String) -> Bool {
+            (try? VZMultipleDirectoryShare.validateName(name)) != nil
+        }
+
+        /// Why the folder `name`, at `url`, cannot be shared, or `nil`. A symbolic link is
+        /// refused without being followed.
+        public static func folderProblem(_ name: String, at url: URL) -> String? {
+            guard !name.contains("/"), isValidFolderName(name) else {
+                return "\(name) is not a folder name that can be shared"
+            }
+            var status = stat()
+            guard lstat(url.path(percentEncoded: false), &status) == 0 else {
+                return "\(url.path(percentEncoded: false)) does not exist"
+            }
+            switch status.st_mode & S_IFMT {
+            case S_IFDIR: return nil
+            case S_IFLNK:
+                return
+                    "\(url.path(percentEncoded: false)) is a symbolic link; maw shares only folders"
+            default: return "\(url.path(percentEncoded: false)) is not a folder"
+            }
         }
 
         /// A virtiofs device with Rosetta's share, without caching options

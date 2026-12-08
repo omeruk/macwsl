@@ -16,8 +16,11 @@
             public var openChannel: @Sendable () async throws(MawError) -> OwnedDescriptor
             /// The gate of `AgentProtocol.interopStreamPort`.
             public var gate: DialBackGate
-            /// The daemon's own home directory, from which every Mac path is computed.
+            /// The daemon's own home directory, where a program starts whose Linux working
+            /// directory has no Mac path.
             public var home: String
+            /// The Mac paths that the machine shares, from which every Mac path is computed.
+            public var share: MacShareScope
             /// The daemon's environment, from which the fixed set is taken.
             public var daemonEnvironment: [String: String]
             /// Whether the distribution's switch is on, read for every request.
@@ -43,8 +46,10 @@
                 isEnabled: @escaping @Sendable () -> Bool, programGuard: MacProgramGuardLink,
                 reopenDelay: Duration = .seconds(1), outputGrace: Duration = .milliseconds(250),
                 endGrace: Duration = .seconds(2), limits: InteropPolicy.Limits = .init(),
-                services: MacServices? = nil, activity: MachineActivity? = nil
+                services: MacServices? = nil, activity: MachineActivity? = nil,
+                share: MacShareScope? = nil
             ) {
+                self.share = share ?? MacShareScope(home: home)
                 self.activity = activity
                 self.services = services
                 self.openChannel = openChannel
@@ -102,7 +107,6 @@
         private var link: ChannelLink?
         private var channelTask: Task<Void, Never>?
         private var isStopped = false
-        private let macPaths: MacPath?
 
         static let channelOpenTimeout = Duration.seconds(10)
 
@@ -111,7 +115,6 @@
             self.environment = environment
             self.log = log
             policy = InteropPolicy(limits: environment.limits)
-            macPaths = MacPath(home: environment.home)
         }
 
         /// The programs that run or start now, built-in requests included; for tests.
@@ -336,11 +339,13 @@
             case .named(let name):
                 executable = name
             case .shared(let path):
-                guard let macPath = macPaths?.macPath(forGuestPath: path) else {
-                    refuse(start, .notShared, on: link)
+                switch environment.share.macPath(forGuestPath: path) {
+                case .success(let macPath):
+                    executable = macPath
+                case .failure(let refusal):
+                    refuse(start, .notShared, reason: refusal.reason, on: link)
                     return
                 }
-                executable = macPath
             case .clipboard, .open:
                 // Handled by `beginBuiltIn` above.
                 return
@@ -394,8 +399,11 @@
             program.pending = []
             let start = program.start
             let streams = start.streams
+            // A directory that the machine does not share starts the program in the home
+            // directory, never in an unshared folder.
             let workingDirectory =
-                macPaths?.macPath(forGuestPath: start.workingDirectory) ?? environment.home
+                (try? environment.share.macPath(forGuestPath: start.workingDirectory).get())
+                ?? environment.home
             let variables = MacEnvironment.build(
                 daemon: environment.daemonEnvironment, variables: start.environment,
                 terminalType: start.terminal.flatMap(\.type))
@@ -789,7 +797,7 @@
                 case .url(let url):
                     item = .url(url)
                 case .path(let path):
-                    let check = OpenFileCheck(home: environment.home)
+                    let check = OpenFileCheck(share: environment.share)
                     let result = await runOnDedicatedThread { check.check(guestPath: path) }
                     switch result {
                     case .success(let checked): item = checked

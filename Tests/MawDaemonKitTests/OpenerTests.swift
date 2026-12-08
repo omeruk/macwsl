@@ -166,6 +166,30 @@ import UniformTypeIdentifiers
         #expect(check.check(guestPath: "/mnt/mac") == .success(.file(real(""), isDirectory: true)))
     }
 
+    /// `off` opens no path; `folders` only paths in a shared folder, also after links are
+    /// resolved; `readOnly` shares the whole home directory, and opening counts as reading.
+    @Test func opensOnlyWhatTheShareHolds() throws {
+        try write("note.txt")
+        let projects = home.appending(path: "Projects")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        try write("Projects/plan.txt")
+        try FileManager.default.createSymbolicLink(
+            atPath: projects.appending(path: "away").path, withDestinationPath: real("note.txt"))
+        let off = OpenFileCheck(share: MacShareScope(home: nil))
+        #expect(
+            off.check(guestPath: "/mnt/mac/note.txt")
+                == .failure(OpenRefusal(.notShared, MacShareScope.offReason)))
+        let folders = OpenFileCheck(share: MacShareScope(home: home.path, folders: ["Projects"]))
+        #expect(
+            folders.check(guestPath: "/mnt/mac/Projects/plan.txt")
+                == .success(.file(real("Projects/plan.txt"), isDirectory: false)))
+        for path in ["/mnt/mac/note.txt", "/mnt/mac", "/mnt/mac/Projects/away"] {
+            #expect(
+                folders.check(guestPath: path)
+                    == .failure(OpenRefusal(.notShared, MacShareScope.foldersReason)), "\(path)")
+        }
+    }
+
     /// Names keep their bytes: a name in NFD is opened as itself, beside one in NFC.
     @Test func keepsNonASCIINames() throws {
         let composed = "\u{E7}a\u{11F}.txt"

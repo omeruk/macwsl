@@ -196,10 +196,14 @@ struct Serve: AsyncParsableCommand {
         }
         defer { withExtendedLifetime(lockMonitor) {} }
 
+        // The directory that the machines share: the home directory, or a test daemon's own.
+        let macHome =
+            settings.macShareHomeURL ?? FileManager.default.homeDirectoryForCurrentUser
         // The settings (docs/decisions/0029-settings.md): ~/.mawconfig for dev.maw.mawd, and
         // only the file of --settings-file for any other label.
         let settingsReader = SettingsReader.forDaemon(
-            label: label, settingsFile: settings.settingsFileURL, paths: paths)
+            label: label, settingsFile: settings.settingsFileURL, paths: paths,
+            shareHome: macHome)
         if let file = settingsReader.file {
             log.notice("reading the settings from \(file.path(percentEncoded: false))")
         }
@@ -244,7 +248,7 @@ struct Serve: AsyncParsableCommand {
                 kernelDirectory: paths.kernelDirectory, logDirectory: settings.logDirectoryURL,
                 store: store, log: log, canRunVirtualMachines: canRunVirtualMachines,
                 samplesWithInfo: sampleWithInfo,
-                macHome: withoutMacShare ? nil : FileManager.default.homeDirectoryForCurrentUser,
+                macHome: withoutMacShare ? nil : macHome,
                 forwardedPorts: withoutForwarding ? nil : ForwardedPortRegistry(),
                 forwardingChanged: { changesContinuation.yield() },
                 dnsResolver: withoutDNS ? nil : MacDNSResolver(),
@@ -394,6 +398,11 @@ struct DaemonSettings: ParsableArguments {
     @Option(name: .customLong("settings-file"), help: .hidden)
     var settingsFile: String?
 
+    /// The directory that a test daemon shares in place of the home directory, so that its
+    /// tests never share the owner's folders (decision 14).
+    @Option(name: .customLong("mac-share-home"), help: .hidden)
+    var macShareHome: String?
+
     func validate() throws {
         do {
             _ = try DaemonLabel(label)
@@ -405,6 +414,11 @@ struct DaemonSettings: ParsableArguments {
             throw ValidationError(
                 "--settings-file is only for a test daemon under its own --label; "
                     + "\(DaemonInterface.defaultLabel) always reads ~/.mawconfig.")
+        }
+        if macShareHome != nil, label == DaemonInterface.defaultLabel {
+            throw ValidationError(
+                "--mac-share-home is only for a test daemon under its own --label; "
+                    + "\(DaemonInterface.defaultLabel) always shares your home directory.")
         }
         for (name, value) in [
             ("--machine-idle-timeout", machineIdleTimeout),
@@ -427,6 +441,13 @@ struct DaemonSettings: ParsableArguments {
 
     var imageCacheDirectoryURL: URL {
         imageCacheDirectoryOverride ?? MawPaths().imageCacheDirectory
+    }
+
+    /// `--mac-share-home` as an absolute directory.
+    var macShareHomeURL: URL? {
+        macShareHome.map {
+            URL(filePath: $0, directoryHint: .isDirectory).absoluteURL.standardizedFileURL
+        }
     }
 
     /// `--settings-file` as an absolute path.

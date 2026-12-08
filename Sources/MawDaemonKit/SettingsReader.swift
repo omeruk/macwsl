@@ -2,6 +2,7 @@
     import Darwin
     import Foundation
     import MawCore
+    import MawVirtualization
     import MawXPC
 
     /// Reads the global settings file for the daemon (docs/decisions/0029-settings.md, decision
@@ -17,27 +18,34 @@
         /// How messages name the file, such as `~/.mawconfig`.
         public let displayName: String
         let host: @Sendable () -> SettingsHost
+        /// The home directory whose folders `macShareFolders` names.
+        public let shareHome: URL
 
         public init(
             file: URL?, displayName: String,
-            host: @escaping @Sendable () -> SettingsHost = { .current }
+            host: @escaping @Sendable () -> SettingsHost = { .current },
+            shareHome: URL = FileManager.default.homeDirectoryForCurrentUser
         ) {
             self.file = file
             self.displayName = displayName
             self.host = host
+            self.shareHome = shareHome
         }
 
         /// The reader of a daemon under `label`: `~/.mawconfig` for `dev.maw.mawd`, only
         /// `settingsFile` for any other label, and nothing if that is `nil`.
         public static func forDaemon(
-            label: String, settingsFile: URL?, paths: MawPaths = MawPaths()
+            label: String, settingsFile: URL?, paths: MawPaths = MawPaths(),
+            shareHome: URL = FileManager.default.homeDirectoryForCurrentUser
         ) -> SettingsReader {
             if label == DaemonInterface.defaultLabel {
-                return SettingsReader(file: paths.globalConfigFile, displayName: "~/.mawconfig")
+                return SettingsReader(
+                    file: paths.globalConfigFile, displayName: "~/.mawconfig", shareHome: shareHome)
             }
             return SettingsReader(
                 file: settingsFile,
-                displayName: settingsFile?.path(percentEncoded: false) ?? "no settings file")
+                displayName: settingsFile?.path(percentEncoded: false) ?? "no settings file",
+                shareHome: shareHome)
         }
 
         /// Reads and parses the file now. A missing file gives the defaults.
@@ -47,7 +55,21 @@
             case .missing:
                 return SettingsFile()
             case .text(let text):
-                return MawSettings.parse(text, file: displayName, host: host())
+                var parsed = MawSettings.parse(text, file: displayName, host: host())
+                // The folders as they are now; each start checks them again just before the
+                // share is built.
+                if parsed.errors.isEmpty, parsed.settings.macShare == .folders {
+                    for name in parsed.settings.macShareFolders {
+                        let url = shareHome.appending(path: name, directoryHint: .isDirectory)
+                        if let problem = VMConfiguration.folderProblem(name, at: url) {
+                            parsed.errors.append(
+                                "\(displayName): macShareFolders: \(problem). Use a folder "
+                                    + "directly in your home directory, or remove \(shown(name)) "
+                                    + "from the list.")
+                        }
+                    }
+                }
+                return parsed
             case .problem(let problem):
                 return SettingsFile(errors: ["\(displayName) \(problem)"])
             }
