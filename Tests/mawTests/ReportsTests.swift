@@ -98,6 +98,12 @@ import Testing
                 + "change ~/.mawconfig and each distro.json through /mnt/mac; maw --terminate "
                 + "applies the current share.")
         #expect(
+            Reports.switches(.interopOn([try DistroName("Ubuntu-24.04")]), file: file)
+                == "The switches do not hold: Mac programs are on for Ubuntu-24.04, and a Mac "
+                + "program runs as you and can change ~/.mawconfig and each distro.json without "
+                + "the share. Set interop = false, or maw --manage <name> --set-interop false, for "
+                + "macShare = readOnly or off to make them hold.")
+        #expect(
             Reports.switches(.notGuaranteed(risky: ["Library"]), file: file).hasSuffix(
                 "shell startup files. The shared Library holds one of them."))
         var status = DaemonStatus(

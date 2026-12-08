@@ -1256,7 +1256,8 @@ from `main`.
 
 Deliberate choices that a decision record explains and that no phase plans to change.
 
-- **The switches hold against the guests only with `macShare = readOnly` or `off`.** Each
+- **The switches hold against the guests only with `macShare = readOnly` or `off` and Mac
+  programs off.** A Mac program runs as the owner and reaches every file without the share. Each
   distribution's switches live in its `distro.json` and the global ones in `~/.mawconfig`, both
   in the home directory. With `readWrite`, guest root and the default user of a running
   distribution can write them through `/mnt/mac`, and so switch Mac programs, Rosetta, or the

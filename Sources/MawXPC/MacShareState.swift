@@ -26,6 +26,9 @@
         /// `macShare` is `readOnly` or `off`, but these running machines started with a share
         /// that they can write.
         case holdFromNextStart([DistroName])
+        /// `macShare` is `readOnly` or `off`, but these distributions may run Mac programs, which
+        /// run as the owner and can change every switch without the share.
+        case interopOn([DistroName])
         /// `macShare = readWrite`.
         case doNotHold
         /// `macShare = folders`: maw cannot tell what the folders hold. `risky` names the shared

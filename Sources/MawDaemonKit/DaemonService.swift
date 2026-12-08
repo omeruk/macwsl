@@ -626,7 +626,22 @@
                 }
                 return .notGuaranteed(risky: risky)
             case .readOnly, .off:
-                let writable = await registry.machines().compactMap { running in
+                // A Mac program runs as the owner and reaches every file without the share: a
+                // distribution with Mac programs on, now or at its next start, can change the
+                // switches whatever macShare says.
+                let running = await registry.machines()
+                let interopOn = (store?.installed() ?? []).compactMap { metadata in
+                    let started = running.first {
+                        $0.status.machine == .distribution(metadata.name)
+                    }
+                    let fallback =
+                        started?.handle.startSettings?.settings.interop ?? file.settings.interop
+                    let atNextStart = metadata.interopEnabled(byDefault: file.settings.interop)
+                    let now = metadata.interop ?? fallback
+                    return atNextStart || (started != nil && now) ? metadata.name : nil
+                }
+                if !interopOn.isEmpty { return .interopOn(interopOn) }
+                let writable = running.compactMap { running in
                     guard case .distribution(let name) = running.status.machine,
                         running.handle.shareState?.isWritable == true
                     else { return nil as DistroName? }

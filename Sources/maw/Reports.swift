@@ -103,6 +103,12 @@ enum Reports {
             let list = running.map(\.rawValue).joined(separator: ", ")
             return "The switches hold from each machine's next start: \(list) can still change "
                 + "\(names) through /mnt/mac; maw --terminate applies the current share."
+        case .interopOn(let distributions):
+            let list = distributions.map(\.rawValue).joined(separator: ", ")
+            return "The switches do not hold: Mac programs are on for \(list), and a Mac program "
+                + "runs as you and can change \(names) without the share. Set interop = false, or "
+                + "maw --manage <name> --set-interop false, for macShare = readOnly or off to "
+                + "make them hold."
         case .doNotHold:
             return "The switches do not hold: with macShare = readWrite, any running "
                 + "distribution can change \(names) through /mnt/mac. Set macShare to readOnly "
@@ -122,6 +128,7 @@ enum Reports {
         switch switches {
         case .hold: "The switches hold: macShare is readOnly or off."
         case .holdFromNextStart: "The switches hold from each machine's next start."
+        case .interopOn: "The switches do not hold while Mac programs are on; see maw --status."
         case .doNotHold: "The switches do not hold, as macShare = readWrite; see maw --status."
         case .notGuaranteed: "maw cannot guarantee the switches, as macShare = folders."
         }

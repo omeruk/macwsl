@@ -40,9 +40,12 @@ reviews it as a whole.
   next start: its memory and CPUs, its disk synchronization, `localhost` forwarding, Mac
   programs, Rosetta, and `macShare` itself
   ([decision record 0029](decisions/0029-settings.md); see "Settings").
-  - The switches hold against the guests only while no machine can write the home directory:
-    with `macShare = readOnly` or `off` for the next starts, and no running machine still
-    started with a writable share.
+  - The switches hold against the guests only while no distribution can write the home
+    directory: with `macShare = readOnly` or `off` for the next starts, no running machine
+    still started with a writable share, and Mac programs off for every distribution
+    (`interop = false`, or `--set-interop false` for each). A Mac program runs as the owner and
+    reaches every file without the share, so with Mac programs on, `readOnly` and `off` limit
+    the share and nothing more.
   - With `readWrite` they do not hold.
   - With `folders` maw cannot guarantee them, because it cannot tell whether a shared folder
     lets a guest run programs as the owner, such as `~/Library/LaunchAgents`, the folder that
@@ -157,11 +160,14 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
 ([decision record 0029](decisions/0029-settings.md), decisions 10 to 13):
 
 - **`readOnly`** shares the home directory read-only on the Mac's side, and the guest mounts
-  it read-only. A guest can still read everything that `readWrite` gives, secrets included, but
-  can write nothing of the Mac, so it can change neither the settings nor
-  `~/Library/LaunchAgents`.
+  it read-only. Through the share, a guest can still read everything that `readWrite` gives,
+  secrets included, but can write nothing of the Mac. With Mac programs off, it can therefore
+  change neither the settings nor `~/Library/LaunchAgents`.
 - **`off`** attaches no device and tells the guest neither the share nor the home directory's
-  path. The guest has no file of the Mac.
+  path. With Mac programs off, the guest has no file of the Mac.
+- **With Mac programs on**, a distribution reaches every file of the owner through a Mac
+  program, whatever `macShare` says (see "Mac programs from Linux"). `macShare` is a boundary
+  only together with `interop = false`.
 - **`folders`** shares only the folders that `macShareFolders` names, directly in the home
   directory, read-write. Each name is checked with `VZMultipleDirectoryShare.validateName`
   when the file is read. Each folder is checked with `lstat`, without following a link, when

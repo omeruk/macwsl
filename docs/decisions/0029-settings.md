@@ -167,8 +167,10 @@ debug build:
 
 12. **Whether the switches hold** (question 6 (a)). `maw --status` and `maw --list --verbose`
     say so for the current file and the running machines:
-    - the switches hold when the file says `readOnly` or `off` and no running machine has a
-      share that it can write;
+    - the switches hold when the file says `readOnly` or `off`, no running machine has a share
+      that it can write, and Mac programs are off for every distribution, now and at its next
+      start: a Mac program runs as the owner and reaches every file without the share;
+    - they do not hold while Mac programs are on for a distribution, which the line names;
     - they hold from each such machine's next start while one still has one;
     - they do not hold with `readWrite`;
     - with `folders`, maw cannot guarantee them. The line names `~/Library/LaunchAgents`, the

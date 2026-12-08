@@ -607,8 +607,9 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
 - **Whether the switches hold.** The settings, like every `distro.json`, are files in your
   home directory, so a distribution that can write `/mnt/mac` can change them
   ([docs/security.md](docs/security.md)).
-  - With `macShare = readOnly` or `off` no distribution can, once every running machine has
-    started with that setting.
+  - With `macShare = readOnly` or `off` and Mac programs off (`interop = false`) no
+    distribution can, once every running machine has started with those settings. A Mac
+    program runs as you and reaches every file without the share.
   - With `folders`, maw cannot tell whether a shared folder lets a distribution run programs
     as you.
   - `maw --status` and `maw --list --verbose` say which applies.

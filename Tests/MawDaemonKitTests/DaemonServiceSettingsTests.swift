@@ -119,7 +119,12 @@ extension DaemonServiceTests {
         let daemon = Daemon(factory: factory, store: distros.store, settings: settings.reader)
         let client = try await daemon.connect()
         defer { client.close() }
+        // Mac programs run as the owner and reach every file without the share.
         try settings.write("[maw]\nmacShare = readOnly\n")
+        #expect(
+            try await client.status().settings?.switches
+                == .interopOn([Self.name("Ubuntu-24.04")]))
+        try settings.write("[maw]\nmacShare = readOnly\ninterop = false\n")
         #expect(try await client.status().settings?.switches == .hold)
         #expect(try await client.listDistributions().switches == .hold)
         _ = try await client.openSession(on: .distribution(Self.name("Ubuntu-24.04")))

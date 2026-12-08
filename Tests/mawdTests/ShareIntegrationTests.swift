@@ -80,7 +80,9 @@ struct ShareIntegrationTests {
             #expect(result.output.hasSuffix("plan\n"), "\(text(result))")
             #expect(try await maw.machineRow().hasSuffix(" read-only"))
             let status = try await maw.run(["--status"])
-            #expect(status.output.contains("The switches hold:"), "\(status.output)")
+            #expect(
+                status.output.contains("The switches do not hold: Mac programs are on for "),
+                "\(status.output)")
         }
     }
 
