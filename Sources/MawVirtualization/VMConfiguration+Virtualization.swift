@@ -114,7 +114,7 @@
             for name in folders {
                 // Checked here, just before the share is built: an invalid name would end the
                 // process with an exception, and a link would share its target.
-                let folder = share.url.appending(path: name, directoryHint: .isDirectory)
+                let folder = share.url.appending(path: name, directoryHint: .notDirectory)
                 if let problem = folderProblem(name, at: folder) {
                     throw .invalidVMConfiguration(reason: problem)
                 }
@@ -130,21 +130,20 @@
         }
 
         /// Why the folder `name`, at `url`, cannot be shared, or `nil`. A symbolic link is
-        /// refused without being followed.
+        /// refused without being followed: the path loses any trailing slash, with which
+        /// `lstat` would follow it.
         public static func folderProblem(_ name: String, at url: URL) -> String? {
             guard !name.contains("/"), isValidFolderName(name) else {
                 return "\(name) is not a folder name that can be shared"
             }
+            var path = url.path(percentEncoded: false)
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
             var status = stat()
-            guard lstat(url.path(percentEncoded: false), &status) == 0 else {
-                return "\(url.path(percentEncoded: false)) does not exist"
-            }
+            guard lstat(path, &status) == 0 else { return "\(path) does not exist" }
             switch status.st_mode & S_IFMT {
             case S_IFDIR: return nil
-            case S_IFLNK:
-                return
-                    "\(url.path(percentEncoded: false)) is a symbolic link; maw shares only folders"
-            default: return "\(url.path(percentEncoded: false)) is not a folder"
+            case S_IFLNK: return "\(path) is a symbolic link; maw shares only folders"
+            default: return "\(path) is not a folder"
             }
         }
 

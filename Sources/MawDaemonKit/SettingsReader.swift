@@ -60,7 +60,7 @@
                 // share is built.
                 if parsed.errors.isEmpty, parsed.settings.macShare == .folders {
                     for name in parsed.settings.macShareFolders {
-                        let url = shareHome.appending(path: name, directoryHint: .isDirectory)
+                        let url = shareHome.appending(path: name, directoryHint: .notDirectory)
                         if let problem = VMConfiguration.folderProblem(name, at: url) {
                             parsed.errors.append(
                                 "\(displayName): macShareFolders: \(problem). Use a folder "

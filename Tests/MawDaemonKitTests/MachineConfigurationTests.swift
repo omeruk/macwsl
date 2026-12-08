@@ -78,6 +78,11 @@ import Testing
         #expect(problem("file") == "\(path("file")) is not a folder")
         #expect(problem("link") == "\(path("link")) is a symbolic link; maw shares only folders")
         #expect(problem("a/b") == "a/b is not a folder name that can be shared")
+        // A trailing slash would make lstat follow the link.
+        #expect(
+            VMConfiguration.folderProblem(
+                "link", at: home.appending(path: "link", directoryHint: .isDirectory))
+                == "\(path("link")) is a symbolic link; maw shares only folders")
     }
 
     /// The home directory's path reaches `mawpath` intact, spaces and non-ASCII letters
