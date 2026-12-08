@@ -62,7 +62,7 @@ import Testing
         #expect(
             Reports.status(status) == """
                 mawd 0.1.0, process 4242, running for 2m 05s
-                error: ~/.mawconfig has errors, so no distribution can start until they are fixed:
+                error: ~/.mawconfig has an error, so no distribution can start until it is fixed:
                   ~/.mawconfig:2: an error.
                 warning: ~/.mawconfig has lines that maw ignores:
                   ~/.mawconfig:3: a warning.
@@ -71,6 +71,11 @@ import Testing
                 No virtual machine is running.
 
                 """)
+        status.settings?.errors.append("~/.mawconfig:4: another error.")
+        #expect(
+            Reports.status(status).contains(
+                "error: ~/.mawconfig has 2 errors, so no distribution can start until they are "
+                    + "fixed:\n"))
     }
 
     @Test func showsAStartingMachineWithoutUptime() {

@@ -58,9 +58,11 @@ enum Reports {
     static func settings(_ settings: SettingsStatus) -> [String] {
         var lines: [String] = []
         if !settings.errors.isEmpty {
+            // The same count as the error that a refused start prints (MawError.invalidSettings).
+            let count = settings.errors.count
             lines.append(
-                "error: \(settings.file) has errors, so no distribution can start until they are "
-                    + "fixed:")
+                "error: \(settings.file) has \(count == 1 ? "an error" : "\(count) errors"), so no "
+                    + "distribution can start until \(count == 1 ? "it is" : "they are") fixed:")
             lines += settings.errors.map { "  " + $0 }
         }
         if !settings.warnings.isEmpty {
@@ -156,7 +158,7 @@ enum Reports {
         let note = list.invalidSettings.map { file in
             [
                 "",
-                "\(file) has errors, so no distribution can start; maw --status lists them.",
+                "\(file) is not valid, so no distribution can start; maw --status says why.",
                 "INTEROP and ROSETTA show the defaults, or a distribution's own switch.",
             ]
         }

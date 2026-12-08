@@ -69,8 +69,8 @@ import Testing
         let verbose = run(list, ListOptions(verbose: true)).output
         #expect(
             verbose.hasSuffix(
-                "\n\n~/.mawconfig has errors, so no distribution can start; maw --status lists "
-                    + "them.\nINTEROP and ROSETTA show the defaults, or a distribution's own "
+                "\n\n~/.mawconfig is not valid, so no distribution can start; maw --status says "
+                    + "why.\nINTEROP and ROSETTA show the defaults, or a distribution's own "
                     + "switch.\n"))
         expectWithinEightyColumns(verbose)
         #expect(run(list, ListOptions()).output == run(Self.noneRunning, ListOptions()).output)
