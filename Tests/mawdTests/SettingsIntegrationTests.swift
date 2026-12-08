@@ -155,7 +155,9 @@ struct SettingsIntegrationTests {
             #expect(refused.standardError.contains("so no distribution can start"))
             #expect(try await maw.machineRow() == "")
             let status = try await maw.run(["--status"])
-            #expect(status.output.contains("has errors, so no distribution can start"))
+            #expect(
+                status.output.contains("has an error, so no distribution can start until it is"),
+                "\(status.output)")
 
             try Data("[maw]\nprocessors = 2\nnetworkingMode = mirrored\n".utf8).write(
                 to: maw.settingsFile)
