@@ -54,18 +54,21 @@ public enum MacShareMount {
         var mountOptions: String { "uid=\(uid),gid=\(gid)" }
     }
 
-    /// Mounts `tag` at `/mnt/mac` under `root`, and returns whether it did and the lines for
-    /// the console.
-    public static func mount(root: String, tag: String) -> (mounted: Bool, lines: [String]) {
-        run(root: root, tag: tag)
+    /// Mounts `tag` at `/mnt/mac` under `root`, read-only when the kernel command line's
+    /// `maw.share.mode` is `readOnly`, so that a write fails as on a read-only file system, and
+    /// returns whether it did and the lines for the console.
+    public static func mount(root: String, tag: String, mode: MacShare.Mode) -> (
+        mounted: Bool, lines: [String]
+    ) {
+        run(root: root, tag: tag, readOnly: mode == .readOnly)
     }
 
-    /// `mount(root:tag:)`, with the mount call given: it mounts on an open directory and returns
-    /// 0 or an errno value. Tests pass a fake.
+    /// `mount(root:tag:mode:)`, with the mount call given: it mounts on an open directory,
+    /// read-only or not, and returns 0 or an errno value. Tests pass a fake.
     static func run(
-        root: String, tag: String,
-        mount: (_ tag: String, _ directory: Int32, _ options: String) -> Int32 = {
-            maw_mount_virtiofs($0, $1, $2)
+        root: String, tag: String, readOnly: Bool = false,
+        mount: (_ tag: String, _ directory: Int32, _ options: String, _ readOnly: Bool) -> Int32 = {
+            $3 ? maw_mount_virtiofs_read_only($0, $1, $2) : maw_mount_virtiofs($0, $1, $2)
         }
     ) -> (mounted: Bool, lines: [String]) {
         let prefix = "maw-initramfs: \(MacShare.linuxPath)"
@@ -95,15 +98,15 @@ public enum MacShareMount {
             return (false, lines)
         }
         defer { directory.close() }
-        let result = mount(tag, directory.rawValue, owner.mountOptions)
+        let result = mount(tag, directory.rawValue, owner.mountOptions, readOnly)
         guard result == 0 else {
             lines.append(
                 "\(prefix) is not mounted: mounting the share \(tag) failed (\(describe(result)))")
             return (false, lines)
         }
         lines.append(
-            "\(prefix): mounted the share \(tag); files show as \(printable(owner.user))'s"
-                + " (uid \(owner.uid), gid \(owner.gid))")
+            "\(prefix): mounted the share \(tag)\(readOnly ? " read-only" : ""); files show as"
+                + " \(printable(owner.user))'s (uid \(owner.uid), gid \(owner.gid))")
         return (true, lines)
     }
 

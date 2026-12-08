@@ -215,6 +215,21 @@ import Testing
                 + "password managers mark theirs; it is not given to Linux\n")
     }
 
+    /// A path that the Mac refuses as not shared, under `macShare = off` or `folders`, shows
+    /// the Mac's reason; without one, the message is the earlier one.
+    @Test func showsTheMacsReasonForAPathThatIsNotShared() {
+        let reason = "the Mac shares only the folders that macShareFolders names"
+        for command in ["mac", "xdg-open"] {
+            #expect(
+                MacClient.message(
+                    for: .notShared, reason: reason, program: "/mnt/mac/a", command: command)
+                    == "\(command): /mnt/mac/a: \(reason)\n")
+        }
+        #expect(
+            MacClient.message(for: .notShared, program: "/mnt/mac/a", command: "xdg-open")
+                == "xdg-open: /mnt/mac/a is not under /mnt/mac, so the Mac cannot open it\n")
+    }
+
     /// Each kind of a refused file has a message of its own.
     @Test(arguments: [
         (OpenRefusedKind.certificate, "a certificate, a keychain, or a key store"),

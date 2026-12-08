@@ -42,10 +42,13 @@ public enum MawPathCommand {
 
     /// Runs `mawpath` with `arguments`, its arguments after its name. `commandLine` is the
     /// kernel command line, or `nil` if it cannot be read; `currentDirectory` is the working
-    /// directory, or `nil` if it cannot be read.
+    /// directory, or `nil` if it cannot be read. `sharedFolders` lists `/mnt/mac`, whose entries
+    /// are the shared folders' names under `macShare = folders`.
     public static func run(
-        _ arguments: [String], commandLine: () -> String?, currentDirectory: () -> String?
+        _ arguments: [String], commandLine: () -> String?, currentDirectory: () -> String?,
+        sharedFolders: (() -> [String])? = nil
     ) -> Outcome {
+        let sharedFolders = sharedFolders ?? { directoryEntries(MacShare.linuxPath) }
         var toMac = false
         var toLinux = false
         var absolute = false
@@ -79,7 +82,14 @@ public enum MawPathCommand {
         guard operands.count == 1, let path = operands.first, !path.isEmpty else {
             return failure("expected one path\n\(usage)", 64)
         }
-        guard let home = commandLine().flatMap(MacShare.home(fromCommandLine:)),
+        let line = commandLine()
+        let mode = line.map(MacShare.mode(fromCommandLine:)) ?? .readWrite
+        guard mode != .off else {
+            return failure(
+                "the Mac share is off in this machine (macShare = off in ~/.mawconfig on the"
+                    + " Mac), so Linux has no Mac paths", 1)
+        }
+        guard let home = line.flatMap(MacShare.home(fromCommandLine:)),
             let paths = MacPath(home: home)
         else {
             return failure(
@@ -107,6 +117,9 @@ public enum MawPathCommand {
                 return failure(
                     "\(source) is not under \(MacShare.linuxPath), so the Mac cannot see it", 1)
             }
+            if mode == .folders, !isShared(MacPath.normalized(source), sharedFolders()) {
+                return failure(notInAFolder(source), 1)
+            }
             return Outcome(status: 0, output: translated + "\n", error: "")
         }
         guard let translated = paths.linuxPath(forMac: source) else {
@@ -114,7 +127,22 @@ public enum MawPathCommand {
                 "\(source) is not under the Mac's home directory, \(paths.home), so Linux"
                     + " cannot see it", 1)
         }
+        if mode == .folders, !isShared(translated, sharedFolders()) {
+            return failure(notInAFolder(source), 1)
+        }
         return Outcome(status: 0, output: translated + "\n", error: "")
+    }
+
+    /// Whether `linuxPath`, normalized, lies in one of `folders` under `/mnt/mac`.
+    static func isShared(_ linuxPath: String, _ folders: [String]) -> Bool {
+        guard linuxPath.hasPrefix(MacShare.linuxPath + "/") else { return false }
+        let rest = linuxPath.dropFirst(MacShare.linuxPath.count + 1)
+        return rest.split(separator: "/").first.map { folders.contains(String($0)) } ?? false
+    }
+
+    static func notInAFolder(_ path: String) -> String {
+        "\(path) is not in a folder that the Mac shares; macShareFolders in ~/.mawconfig on the"
+            + " Mac names those that are"
     }
 
     private static func failure(_ message: String, _ status: Int32) -> Outcome {

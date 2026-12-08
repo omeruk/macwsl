@@ -282,6 +282,10 @@ public enum MacClient {
                 + "Mac needs"
         case .invalidEnvironment:
             text = "the variables that MAWENV names, or TERM, cannot be passed to the Mac"
+        case .notShared where reason != nil:
+            // The Mac's reason, under `macShare = off` or `folders`
+            // (docs/decisions/0029-settings.md, decision 13).
+            text = "\(program): \(reason ?? "")"
         case .notShared
         where command == AgentCommand.openName || command == AgentCommand.browserName:
             text = "\(program) is not under /mnt/mac, so the Mac cannot open it"

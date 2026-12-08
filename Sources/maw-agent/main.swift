@@ -246,7 +246,8 @@ case .serve:
 
 case .mountMacShare(let root, let tag):
     LoggingSystem.bootstrap { _ in ConsoleLogHandler() }
-    let result = MacShareMount.mount(root: root, tag: tag)
+    let mode = readText("/proc/cmdline").map(MacShare.mode(fromCommandLine:)) ?? .readWrite
+    let result = MacShareMount.mount(root: root, tag: tag, mode: mode)
     for line in result.lines {
         writeLine(line)
     }

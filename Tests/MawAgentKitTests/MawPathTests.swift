@@ -15,10 +15,44 @@ import Testing
 
     func run(
         _ arguments: [String], commandLine: String? = Self.commandLine,
-        currentDirectory: String? = "/mnt/mac/src/app"
+        currentDirectory: String? = "/mnt/mac/src/app", folders: [String] = []
     ) -> MawPathCommand.Outcome {
         MawPathCommand.run(
-            arguments, commandLine: { commandLine }, currentDirectory: { currentDirectory })
+            arguments, commandLine: { commandLine }, currentDirectory: { currentDirectory },
+            sharedFolders: { folders })
+    }
+
+    /// `macShare = off`: no Mac path at all; `folders`: only paths in a shared folder, either
+    /// way; `readOnly`: as `readWrite`.
+    @Test func saysWhyAPathIsNotAvailableUnderEachMode() {
+        let off = run(["/Users/Ayşe Öz/Projects"], commandLine: "maw.share.mode=off")
+        #expect(off.status == 1)
+        #expect(
+            off.error
+                == "mawpath: the Mac share is off in this machine (macShare = off in ~/.mawconfig"
+                + " on the Mac), so Linux has no Mac paths\n")
+        let folders = Self.commandLine + " maw.share.mode=folders"
+        #expect(
+            run(["/Users/Ayşe Öz/Projects/app"], commandLine: folders, folders: ["Projects"])
+                == output("/mnt/mac/Projects/app"))
+        #expect(
+            run(["-m", "/mnt/mac/Projects/a/../b"], commandLine: folders, folders: ["Projects"])
+                == output("/Users/Ayşe Öz/Projects/b"))
+        for arguments in [
+            ["/Users/Ayşe Öz/Secret/a"], ["/Users/Ayşe Öz"], ["-m", "/mnt/mac/Secret"],
+        ] {
+            let refused = run(arguments, commandLine: folders, folders: ["Projects"])
+            #expect(refused.status == 1, "\(arguments)")
+            #expect(
+                refused.error
+                    == "mawpath: \(arguments.last!) is not in a folder that the Mac shares;"
+                    + " macShareFolders in ~/.mawconfig on the Mac names those that are\n")
+        }
+        #expect(
+            run(
+                ["/Users/Ayşe Öz/Secret"],
+                commandLine: Self.commandLine + " maw.share.mode=readOnly")
+                == output("/mnt/mac/Secret"))
     }
 
     func output(_ text: String) -> MawPathCommand.Outcome {
