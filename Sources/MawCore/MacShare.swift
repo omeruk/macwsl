@@ -19,6 +19,37 @@ public enum MacShare {
     /// `maw.share=maw-mac`.
     public static var commandLineArgument: String { "\(kernelArgument)=\(tag)" }
 
+    /// What the machine has of the home directory: `macShare` in `~/.mawconfig`
+    /// (docs/decisions/0029-settings.md, decision 10).
+    public enum Mode: String, Codable, Equatable, Sendable, CaseIterable {
+        case readWrite, readOnly, off, folders
+    }
+
+    /// The kernel command line argument, `maw.share.mode=<mode>`, with which the daemon tells
+    /// the guest what it shares. It is absent for `readWrite`, so that nothing changes for it.
+    public static let modeKernelArgument = "maw.share.mode"
+
+    /// `maw.share.mode=<mode>`, or `nil` for `readWrite`.
+    public static func modeCommandLineArgument(_ mode: Mode) -> String? {
+        mode == .readWrite ? nil : "\(modeKernelArgument)=\(mode.rawValue)"
+    }
+
+    /// The mode from a kernel command line: `readWrite` without the argument or with a value
+    /// that is no mode. Only the guest's mount and messages depend on it; the Mac enforces the
+    /// share whatever the guest reads.
+    public static func mode(fromCommandLine commandLine: String) -> Mode {
+        let prefix = "\(modeKernelArgument)="
+        var mode = Mode.readWrite
+        for word in words(of: commandLine) where word.hasPrefix(prefix) {
+            mode = Mode(rawValue: String(word.dropFirst(prefix.count))) ?? .readWrite
+        }
+        return mode
+    }
+
+    private static func words(of commandLine: String) -> [Substring] {
+        commandLine.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
+    }
+
     /// The kernel command line argument, `maw.home=<path>`, that carries the Mac home
     /// directory's path to the guest, for `mawpath`. The daemon adds it next to `maw.share`.
     public static let homeKernelArgument = "maw.home"
@@ -50,8 +81,7 @@ public enum MacShare {
     public static func home(fromCommandLine commandLine: String) -> String? {
         let prefix = "\(homeKernelArgument)="
         var value: Substring?
-        for word in commandLine.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
-        where word.hasPrefix(prefix) {
+        for word in words(of: commandLine) where word.hasPrefix(prefix) {
             value = word.dropFirst(prefix.count)
         }
         guard let value, let home = decode(value), home.hasPrefix("/") else { return nil }
