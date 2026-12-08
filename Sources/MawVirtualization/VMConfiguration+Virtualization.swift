@@ -141,10 +141,19 @@
             var status = stat()
             guard lstat(path, &status) == 0 else { return "\(path) does not exist" }
             switch status.st_mode & S_IFMT {
-            case S_IFDIR: return nil
+            case S_IFDIR: break
             case S_IFLNK: return "\(path) is a symbolic link; maw shares only folders"
             default: return "\(path) is not a folder"
             }
+            // On a volume that ignores case, the name must be the folder's own, as every later
+            // comparison with a resolved path uses it.
+            guard let resolved = realpath(path, nil) else { return "\(path) cannot be resolved" }
+            defer { free(resolved) }
+            let actual = URL(filePath: String(cString: resolved)).lastPathComponent
+            guard actual == name else {
+                return "\(path) is written \(name), but the folder is named \(actual)"
+            }
+            return nil
         }
 
         /// A virtiofs device with Rosetta's share, without caching options

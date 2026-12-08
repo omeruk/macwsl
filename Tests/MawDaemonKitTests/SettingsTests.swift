@@ -216,6 +216,21 @@ import Testing
             ),
             ("src, src", "macShareFolders names \"src\" twice. Remove one."),
         ]
+        // The folders' own error only, not that macShare = folders names none.
+        #expect(
+            Self.parse("[maw]\nmacShare = folders\nmacShareFolders = ..\n").errors == [
+                "~/.mawconfig:3: \"..\" is not a folder name that can be shared. Remove it from "
+                    + "macShareFolders."
+            ])
+        // The folders count for the comparison only under folders, and in no order.
+        var one = MawSettings()
+        one.macShareFolders = ["src"]
+        #expect(one.forMachines == MawSettings().forMachines)
+        one.macShare = .folders
+        var other = one
+        one.macShareFolders = ["a", "b"]
+        other.macShareFolders = ["b", "a"]
+        #expect(one.forMachines == other.forMachines)
         for (value, error) in refused {
             #expect(
                 Self.setting("macShareFolders = \(value)").errors == ["~/.mawconfig:2: \(error)"],

@@ -100,6 +100,15 @@ from `main`.
 
 ## Phase 12b: Hardening
 
+- **`maw --cd` to a directory that the share leaves out starts the machine first.**
+  - **Seen:** `maw` learns the machine's share from the session's reply, so with `macShare =
+    off` or `folders`, `maw --cd` to a Mac directory outside the share boots a stopped
+    distribution before it fails, and the machine then runs until its idle timeout.
+  - **Evidence:** `SessionRunner.runSession` and `SessionPlan.directory(under:)` in
+    `Sources/maw`; pull request B's code review.
+  - **Phase:** 12b. The daemon could report the share that a machine would start with before
+    it starts it.
+
 - **The share cannot be set for one distribution.**
   - **Seen:** `macShare` and `macShareFolders` apply to every distribution. No switch, such
     as `maw --manage <name> --set-mac-share`, gives one distribution a share other than the

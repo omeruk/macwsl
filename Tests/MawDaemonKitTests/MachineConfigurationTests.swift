@@ -78,6 +78,14 @@ import Testing
         #expect(problem("file") == "\(path("file")) is not a folder")
         #expect(problem("link") == "\(path("link")) is a symbolic link; maw shares only folders")
         #expect(problem("a/b") == "a/b is not a folder name that can be shared")
+        // A name in another case than the folder's, which a volume that ignores case finds.
+        try FileManager.default.createDirectory(
+            at: home.appending(path: "Upper"), withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: path("upper")) {
+            #expect(
+                problem("upper")
+                    == "\(path("upper")) is written upper, but the folder is named Upper")
+        }
         // A trailing slash would make lstat follow the link.
         #expect(
             VMConfiguration.folderProblem(

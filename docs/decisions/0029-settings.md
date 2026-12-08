@@ -177,9 +177,11 @@ debug build:
       folder of `mawd`, and shell startup files, and a shared folder in particular that is
       `Library` or holds the running `mawd`.
 
-13. **Mac programs, `open`, and the browser reach only what the machine shares.** The daemon
-    computes each Mac path from the share that the machine started with, not from its own home
-    directory:
+13. **The Mac paths computed from guest paths lie in what the machine shares.** The daemon
+    computes each Mac path for Mac programs, `open`, and the browser from the share that the
+    machine started with, not from its own home directory. A Mac program started by name takes
+    its arguments unchanged and reaches every file of the owner, so `macShare` limits a
+    distribution's reach only together with `interop = false`:
     - under `off`, no Linux path has a Mac path;
     - under `folders`, only paths in a shared folder do, also after `open` resolves links;
     - each refusal gives the reason.

@@ -38,6 +38,8 @@
         public var forMachines: MawSettings {
             var copy = self
             copy.daemonIdleTimeout = DaemonTimeouts.daemonIdle
+            // The folders count only for `folders`, and in no order.
+            copy.macShareFolders = macShare == .folders ? macShareFolders.sorted() : []
             return copy
         }
 
@@ -188,10 +190,14 @@
                     result.errors.append("\(at) \(problem)")
                 }
             }
-            // The two share settings together (decision 10).
+            // The two share settings together (decision 10), unless the folders' own line has
+            // an error already.
             let settings = result.settings
+            let foldersFailed = lineOfKey[.macShareFolders].map { line in
+                result.errors.contains { $0.hasPrefix("\(file):\(line):") }
+            }
             if settings.macShare == .folders, settings.macShareFolders.isEmpty,
-                let line = lineOfKey[.macShare]
+                foldersFailed != true, let line = lineOfKey[.macShare]
             {
                 result.errors.append(
                     "\(file):\(line): macShare = folders shares the folders that "
@@ -347,7 +353,7 @@
         /// directory, as `VZMultipleDirectoryShare` accepts it, and none twice.
         mutating func setFolders(_ value: String) -> String? {
             var names: [String] = []
-            defer { macShareFolders = names }
+            macShareFolders = []
             guard !value.isEmpty else { return nil }
             for part in value.split(separator: ",", omittingEmptySubsequences: false) {
                 let name = trimmingBlanks(part)
@@ -368,6 +374,7 @@
                 }
                 names.append(name)
             }
+            macShareFolders = names
             return nil
         }
 

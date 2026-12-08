@@ -16,7 +16,8 @@ reviews it as a whole.
   owner's home directory at `/mnt/mac`, with the owner's rights, as a WSL distribution has `C:` at
   `/mnt/c` (see "The share of the home directory"). Since phase 12 `macShare` in `~/.mawconfig`
   sets how much of it: all of it read-write (the default), all of it read-only, only chosen
-  folders, or none. Beyond what `macShare` shares, the guest must not
+  folders, or none; with Mac programs on, a distribution still reaches every file through them
+  (below). Beyond the home directory, the guest must not
   reach: it has no other files of the Mac, except Apple's Rosetta files, read-only (see "Rosetta"),
   and no network path into the Mac other than NAT's. The only other connections it can open to the
   Mac are to the dial-back listeners on vsock, which give it nothing without a nonce that the daemon
@@ -181,9 +182,12 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
 - **The guest's own mount is no boundary**: the device is what the Mac shares. A setting in the
   guest that leaves `/mnt/mac` unmounted protects nothing, because guest root can mount the
   device itself.
-- **Nothing else follows `macShare`.** Mac programs, `open`, and the browser reach only Mac paths
-  that the machine shares (see "Mac programs from Linux" and "The clipboard and opening, from
-  Linux").
+- **What follows `macShare`.** The Mac paths that the daemon computes from guest paths, a Mach-O
+  file's, a Mac program's working directory, and what `open` and the browser open, lie only in
+  what the machine shares (see "Mac programs from Linux" and "The clipboard and opening, from
+  Linux"). A Mac program started by name, such as `mac cat`, takes its arguments unchanged and
+  reaches every file of the owner, so `macShare` limits a distribution's reach only together
+  with `interop = false`.
 
 - **What it gives a distribution.** Root and the distribution's default user can read and write
   everything in the home directory that the owner can, with the owner's rights on the Mac:
