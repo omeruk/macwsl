@@ -5,14 +5,15 @@ import MawVirtualization
 import Testing
 
 /// The measurements of the global settings (docs/decisions/0029-settings.md). They run only
-/// through scripts/measure-settings.sh, which sets `MAW_MEASURE=1`, never with the other
-/// integration tests. Every file they use is the test daemon's settings file in the run's log
+/// with `MAW_MEASURE=1 scripts/integration-test.sh --filter SettingsMeasurements`, never with
+/// the other integration tests; phase 12 has no scripts/measure-settings.sh, by the owner's
+/// decision. Every file they use is the test daemon's settings file in the run's log
 /// directory, never `~/.mawconfig`.
 @Suite(
     .tags(.integration),
     .enabled(
         if: MawIntegration.isEnabled && MawIntegration.environment["MAW_MEASURE"] == "1",
-        "The measurements run only through scripts/measure-settings.sh."),
+        "The measurements run only with MAW_MEASURE=1."),
     .serialized,
     .timeLimit(.minutes(60))
 )
