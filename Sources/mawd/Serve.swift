@@ -64,6 +64,13 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("without-rosetta"), help: .hidden)
     var withoutRosetta = false
 
+    /// For the measurements only: the first sessions of a distribution's machine do not wait for
+    /// systemd-binfmt, so that a cold start can be compared with and without the hold
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 8). `mawd install` neither
+    /// accepts nor writes it.
+    @Flag(name: .customLong("without-session-hold"), help: .hidden)
+    var withoutSessionHold = false
+
     /// For the integration tests only: distribution machines start as if Rosetta were not
     /// installed, so that the entry that stands in for it can be tested on any Mac.
     /// `mawd install` neither accepts nor writes it.
@@ -205,7 +212,7 @@ struct Serve: AsyncParsableCommand {
         // only the file of --settings-file for any other label.
         let settingsReader = SettingsReader.forDaemon(
             label: label, settingsFile: settings.settingsFileURL, paths: paths,
-            shareHome: macHome)
+            shareHome: macHome, kernelDirectory: kernelDirectory)
         if let file = settingsReader.file {
             log.notice("reading the settings from \(file.path(percentEncoded: false))")
         }
@@ -257,7 +264,8 @@ struct Serve: AsyncParsableCommand {
                 interop: withoutInterop ? nil : Self.interop(services: services),
                 rosetta: withoutRosetta ? nil : rosettaPlatform, rosettaFailures: rosettaFailures,
                 rosettaShareFails: rosettaShareFails, settings: settingsReader,
-                machineIdleTimeout: settings.machineIdleTimeout.map { .seconds($0) }),
+                machineIdleTimeout: settings.machineIdleTimeout.map { .seconds($0) },
+                withoutSessionHold: withoutSessionHold),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
         let sampler = FigureSampler(

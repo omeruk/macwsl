@@ -15,6 +15,9 @@ public struct GuestFiles: Sendable {
         public var guestVersion: String
         public var gitCommit: String
         public var kernel: Kernel
+        /// The kernel arguments for settings that these files apply (`BootArgument`); absent in
+        /// older files.
+        public var bootArguments: [String]?
     }
 
     public let kernelURL: URL
@@ -34,6 +37,15 @@ public struct GuestFiles: Sendable {
         initramfsURL = directory.appending(path: "initramfs.cpio.gz")
         manifest = try? JSONDecoder().decode(
             Manifest.self, from: Data(contentsOf: directory.appending(path: "manifest.json")))
+    }
+
+    /// The arguments that the files in `directory` apply, for the settings' check: all of them
+    /// where no files are installed, as the start itself then names the missing file.
+    public static func bootArguments(in directory: URL) -> Set<BootArgument> {
+        guard let files = try? GuestFiles(directory: directory) else {
+            return Set(BootArgument.allCases)
+        }
+        return Set((files.manifest?.bootArguments ?? []).compactMap(BootArgument.init))
     }
 
     /// For example `kernel 6.18.57-maw, guest 2026.10.21, commit 0123456789ab`.

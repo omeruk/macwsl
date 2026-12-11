@@ -157,19 +157,32 @@ import Testing
             ])
     }
 
-    @Test func refusesASettingThatThisVersionCannotApplyUnlessItIsTheDefault() {
+    /// What only the guest can apply is an error while the installed guest files do not name
+    /// its kernel argument (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 4).
+    @Test func refusesASettingThatTheGuestFilesCannotApplyUnlessItIsTheDefault() {
+        var old = Self.host
+        old.bootArguments = []
+        func errors(_ line: String, _ host: SettingsHost = Self.host) -> [String] {
+            MawSettings.parse("[maw]\n\(line)\n", file: "~/.mawconfig", host: host).errors
+        }
         for line in ["macShare = readWrite", "swap = 0", "dnsTunneling = true"] {
-            #expect(Self.setting(line).errors == [], "\(line)")
+            #expect(errors(line, old) == [], "\(line)")
         }
         #expect(
-            Self.setting("swap = 4GB").errors == [
-                "~/.mawconfig:2: this version of maw cannot apply swap yet. Remove the line, or "
-                    + "set it to 0."
+            errors("swap = 4GB", old) == [
+                "~/.mawconfig:2: the installed guest files cannot apply swap. Install the "
+                    + "current guest files with scripts/fetch-guest.sh, or set it to 0."
             ])
         #expect(
-            Self.setting("dnsTunneling = false").errors == [
-                "~/.mawconfig:2: this version of maw cannot apply dnsTunneling yet. Remove the "
-                    + "line, or set it to true."
+            errors("dnsTunneling = false", old) == [
+                "~/.mawconfig:2: the installed guest files cannot apply dnsTunneling. Install "
+                    + "the current guest files with scripts/fetch-guest.sh, or set it to true."
+            ])
+        #expect(errors("swap = 4GB") == [] && errors("dnsTunneling = false") == [])
+        #expect(Self.setting("swap = 1537KB").settings.swap == .mebibytes(1))
+        #expect(
+            errors("swap = 4") == [
+                "~/.mawconfig:2: \"4\" is too small for swap. Use 1MB or more, or 0 for none."
             ])
         // Empty is macShareFolders' default; any other setting needs a value.
         #expect(Self.setting("macShareFolders =").errors == [])

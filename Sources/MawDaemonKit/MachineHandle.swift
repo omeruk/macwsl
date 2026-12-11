@@ -59,6 +59,9 @@
         var startSettings: SettingsFile? { get }
         /// The share the machine started with; `nil` for one without a share of its own.
         var shareState: MacShareState? { get }
+        /// The features that the distribution's `/etc/maw.conf` turned off at this start, as the
+        /// guest reported them: for display only.
+        var featuresOff: [GuestFeature] { get }
     }
 
     extension MachineHandle {
@@ -68,6 +71,7 @@
         public var activity: MachineActivity? { nil }
         public var startSettings: SettingsFile? { nil }
         public var shareState: MacShareState? { nil }
+        public var featuresOff: [GuestFeature] { [] }
     }
 
     /// Counts what keeps a machine busy without a session (docs/decisions/0029-settings.md,

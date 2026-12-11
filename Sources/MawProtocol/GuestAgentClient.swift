@@ -1,3 +1,4 @@
+import CMawSystem
 import MawCore
 
 /// Talks to the guest agent over connections that `connect` opens, one per request, as
@@ -68,6 +69,27 @@ public struct GuestAgentClient: Sendable {
                     return sample
                 case let other:
                     throw .unexpectedMessage("expected sampled, received \(other.name)")
+                }
+            }
+        }
+    }
+
+    /// Tells the agent the Mac's time, read once the connection exists (docs/protocol.md,
+    /// "Clock").
+    public func setClock(
+        now: @escaping @Sendable () -> Int64 = { maw_wall_clock() }
+    ) async throws(MawError) -> ClockAdjustment {
+        let descriptor = try await connect()
+        let timeout = replyTimeout
+        return try await runOnDedicatedThread { () throws(MawError) -> ClockAdjustment in
+            try Self.mapErrors(during: "setClock") { () throws(ConnectionError) in
+                let connection = try Self.open(
+                    descriptor, sending: .setClock(nanoseconds: now()), timeout: timeout)
+                switch try Self.reply(on: connection, timeout: timeout, to: "setClock") {
+                case .clockSet(let adjustment):
+                    return adjustment
+                case let other:
+                    throw .unexpectedMessage("expected clockSet, received \(other.name)")
                 }
             }
         }
@@ -231,7 +253,7 @@ public struct GuestAgentClient: Sendable {
                 return .userNotFound(agentError.user ?? "", distribution: guestName)
             case .dialBackFailed:
                 return .sessionDialBackFailed(reason: agentError.message)
-            case .protocolViolation, .shutdownFailed, .busy, .sampleFailed:
+            case .protocolViolation, .shutdownFailed, .busy, .sampleFailed, .clockFailed:
                 return .guestAgentFailed(reason: "\(request): \(agentError.message)")
             }
         case .timedOut(let what):

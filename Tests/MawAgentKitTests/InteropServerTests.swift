@@ -66,7 +66,8 @@ enum InteropServerTests {
         /// A server on a socket of its own, a caller that `caller` decides, and, with `channel`, an
         /// open interop channel whose host side the fixture holds.
         static func fixture(
-            caller: Result<MacCaller, MacRefusal> = .success(.defaultUser), channel: Bool = true
+            caller: Result<MacCaller, MacRefusal> = .success(.defaultUser), channel: Bool = true,
+            isOff: Bool = false
         ) throws -> Fixture {
             let host = Host()
             let check = InteropCallerCheck(
@@ -99,7 +100,8 @@ enum InteropServerTests {
                         }
                         host.lock.withLock { host.dialed.append(OwnedDescriptor(fds[1])) }
                         return OwnedDescriptor(fds[0])
-                    }, requestTimeout: .milliseconds(300), channelWait: .milliseconds(300)))
+                    }, requestTimeout: .milliseconds(300), channelWait: .milliseconds(300),
+                    isOff: isOff))
             let path = FileManager.default.temporaryDirectory.appending(
                 path: "maw-\(UInt32.random(in: 0...UInt32.max)).sock"
             ).path(percentEncoded: false)
@@ -184,6 +186,20 @@ enum InteropServerTests {
                 let (message, _) = try Self.receive(client)
                 #expect(message == .macRefused(id: 0, refusal: refusal, reason: nil))
             }
+        }
+
+        /// `[interop] enabled = false` in /etc/maw.conf: refused at once, with its own message.
+        @Test func refusesEveryRequestWhenTheDistributionTurnedItOff() throws {
+            let fixture = try Self.fixture(channel: false, isOff: true)
+            let client = try Self.connect(fixture.path)
+            #expect(
+                try Self.receive(client).0
+                    == .macRefused(id: 0, refusal: .switchedOffInGuest, reason: nil))
+            #expect(
+                MacClient.message(for: .switchedOffInGuest, program: "ls")
+                    == "mac: Mac programs are switched off in this distribution's /etc/maw.conf; "
+                    + "remove \"enabled = false\" under [interop], then run maw --terminate "
+                    + "<distro> on the Mac\n")
         }
 
         @Test func refusesWithoutAChannelAndWithoutARequest() throws {

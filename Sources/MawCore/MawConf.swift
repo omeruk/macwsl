@@ -1,31 +1,58 @@
 /// `/etc/maw.conf` inside a distribution, the counterpart of WSL's `/etc/wsl.conf`.
 ///
 /// The file has sections in brackets and `key = value` lines; `#` and `;` start comments.
-/// Phase 05 reads `[user] default`, the user that sessions run as. Phase 12 adds the other
-/// settings.
+/// `[user] default` is the user that sessions run as, read for each session; the boot reads the
+/// other settings (docs/decisions/0030-guest-settings-and-lifecycle.md).
 public struct MawConf: Equatable, Sendable {
     /// The settings, keyed by `section.key` in lowercase.
     public private(set) var values: [String: String] = [:]
 
     public init(parsing text: String) {
+        for line in Self.lines(of: text) {
+            if case .setting(let key, let value) = line.content { values[key] = value }
+        }
+    }
+
+    /// A line of the file that is neither empty nor a comment, with its number from 1.
+    public struct Line: Equatable, Sendable {
+        public enum Content: Equatable, Sendable {
+            /// `[section]`, in lowercase.
+            case section(String)
+            /// `key = value`, with the key as `values` has it.
+            case setting(key: String, value: String)
+            case other
+        }
+        public var number: Int
+        public var content: Content
+    }
+
+    /// The lines of `text` as the parser reads them.
+    public static func lines(of text: String) -> [Line] {
         var section = ""
-        for rawLine in text.split(whereSeparator: \.isNewline) {
+        var lines: [Line] = []
+        let all = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        for (index, rawLine) in all.enumerated() {
             let line = trimmed(rawLine)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") {
                 continue
             }
+            let content: Line.Content
             if line.hasPrefix("["), line.hasSuffix("]") {
                 section = trimmed(line.dropFirst().dropLast()).lowercased()
-                continue
+                content = .section(section)
+            } else if let equals = line.firstIndex(of: "=") {
+                let key = trimmed(line[..<equals]).lowercased()
+                var value = trimmed(line[line.index(after: equals)...])
+                if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+                    value = String(value.dropFirst().dropLast())
+                }
+                content = .setting(key: "\(section).\(key)", value: value)
+            } else {
+                content = .other
             }
-            guard let equals = line.firstIndex(of: "=") else { continue }
-            let key = trimmed(line[..<equals]).lowercased()
-            var value = trimmed(line[line.index(after: equals)...])
-            if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
-                value = String(value.dropFirst().dropLast())
-            }
-            values["\(section).\(key)"] = value
+            lines.append(Line(number: index + 1, content: content))
         }
+        return lines
     }
 
     /// `[user] default`: the user that sessions run as when none is given.

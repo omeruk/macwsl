@@ -94,7 +94,8 @@ import Testing
 
     @Test func samplesFromTheProcessDirectory() throws {
         let proc = try FiguresFixture(meminfo: Self.meminfo, route: Self.route)
-        let sample = try GuestFigures(processDirectory: proc.directory).sample().get()
+        let sample = try GuestFigures(processDirectory: proc.directory).sample(defaultUser: "ayse")
+            .get()
         #expect(sample.memoryTotalBytes == 2_044_624 * 1024)
         #expect(sample.memoryAvailableBytes == 1_937_500 * 1024)
         // The fixture's eth0 does not exist on the test machine.
@@ -104,18 +105,18 @@ import Testing
     @Test func refusesMemoryFiguresItCannotRead() throws {
         let withoutAvailable = try FiguresFixture(meminfo: "MemTotal: 2044624 kB\n", route: "")
         #expect(
-            GuestFigures(processDirectory: withoutAvailable.directory).sample()
+            GuestFigures(processDirectory: withoutAvailable.directory).sample(defaultUser: "ayse")
                 == .failure(
                     .init(reason: "\(withoutAvailable.directory)/meminfo has no MemAvailable")))
         let aboveTotal = try FiguresFixture(
             meminfo: "MemTotal: 1 kB\nMemAvailable: 2 kB\n", route: "")
         #expect(
-            GuestFigures(processDirectory: aboveTotal.directory).sample()
+            GuestFigures(processDirectory: aboveTotal.directory).sample(defaultUser: "ayse")
                 == .failure(
                     .init(
                         reason: "\(aboveTotal.directory)/meminfo has MemAvailable above MemTotal")))
         #expect(
-            GuestFigures(processDirectory: "/nonexistent/proc").sample()
+            GuestFigures(processDirectory: "/nonexistent/proc").sample(defaultUser: "ayse")
                 == .failure(.init(reason: "/nonexistent/proc/meminfo cannot be read")))
     }
 
@@ -133,7 +134,7 @@ import Testing
             sample
                 == GuestSample(
                     memoryTotalBytes: 2_044_624 * 1024, memoryAvailableBytes: 1_937_500 * 1024,
-                    ipv4Address: "127.0.0.1"))
+                    ipv4Address: "127.0.0.1", defaultUser: "root"))
     }
 
     /// Without `MemAvailable` the agent sends an error, which the host reports without a

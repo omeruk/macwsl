@@ -301,7 +301,9 @@
             let process = try await client().exec(
                 ExecRequest(argv: [
                     "bsdtar", "-c", "-f", "-", "--format", "pax", "--numeric-owner", "--xattrs",
-                    "-C", "/mnt/root", ".",
+                    // maw's swap file (docs/decisions/0030-guest-settings-and-lifecycle.md,
+                    // decision 6); ^ anchors the pattern at the root.
+                    "--exclude", "^./var/lib/maw/swap", "-C", "/mnt/root", ".",
                 ]),
                 output: { stream, buffer in
                     guard stream == .stdout else {

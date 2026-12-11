@@ -260,6 +260,11 @@ public enum MacClient {
             text =
                 "Mac programs are switched off for this distribution on the Mac; to switch them "
                 + "on, run maw --manage <distro> --set-interop true on the Mac"
+        case .switchedOffInGuest:
+            text =
+                "Mac programs are switched off in this distribution's /etc/maw.conf; remove "
+                + "\"enabled = false\" under [interop], then run maw --terminate <distro> on the "
+                + "Mac"
         case .userNotAllowed:
             text = "only root and the distribution's default user may run Mac programs"
         case .otherNamespace:

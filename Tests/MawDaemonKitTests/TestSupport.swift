@@ -129,6 +129,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     let activity: MachineActivity? = MachineActivity()
     let startSettings: SettingsFile?
     let shareState: MacShareState?
+    let featuresOff: [GuestFeature]
 
     private let lock = OSAllocatedUnfairLock(
         initialState: (
@@ -147,8 +148,9 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
         machine: MachineID, startError: MawError? = nil, holdsStart: Bool = false,
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
         idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
-        shareState: MacShareState? = nil
+        shareState: MacShareState? = nil, featuresOff: [GuestFeature] = []
     ) {
+        self.featuresOff = featuresOff
         self.shareState = shareState
         self.machine = machine
         self.idleTimeout = idleTimeout
@@ -206,7 +208,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     /// 412 MiB in use of 2 GiB.
     static let defaultSample = GuestSample(
         memoryTotalBytes: 2 << 30, memoryAvailableBytes: (2 << 30) - (412 << 20),
-        ipv4Address: "192.168.64.3")
+        ipv4Address: "192.168.64.3", defaultUser: "fatma")
 
     /// What `sample()` returns.
     let sampleResult = OSAllocatedUnfairLock(
@@ -287,6 +289,7 @@ final class FakeFactory: Sendable {
     private let idleTimeout: MawSettings.IdleTimeout?
     private let startSettings: SettingsFile?
     private let shareState: MacShareState?
+    private let featuresOff: [GuestFeature]
 
     /// - Parameter holdsStop: Whether every machine's stop waits for `finishStop()`.
     /// - Parameter macShare: What every machine reports as its share once it runs.
@@ -294,12 +297,13 @@ final class FakeFactory: Sendable {
     init(
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
         idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
-        shareState: MacShareState? = nil,
+        shareState: MacShareState? = nil, featuresOff: [GuestFeature] = [],
         _ configure: @escaping @Sendable (Int) -> (startError: MawError?, holdsStart: Bool) = {
             _ in (nil, false)
         }
     ) {
         self.shareState = shareState
+        self.featuresOff = featuresOff
         self.holdsStop = holdsStop
         self.macShare = macShare
         self.idleTimeout = idleTimeout
@@ -316,7 +320,7 @@ final class FakeFactory: Sendable {
             let fake = FakeMachine(
                 machine: machine, startError: startError, holdsStart: holdsStart,
                 holdsStop: holdsStop, macShare: macShare, idleTimeout: idleTimeout,
-                startSettings: startSettings, shareState: shareState)
+                startSettings: startSettings, shareState: shareState, featuresOff: featuresOff)
             made.withLock { $0.append(fake) }
             return fake
         }
@@ -355,4 +359,9 @@ final class LogLines: Sendable {
     func count(containing text: String) -> Int {
         all.filter { $0.contains(text) }.count
     }
+}
+
+extension SettingsHost {
+    /// This Mac with guest files that apply every setting; none are read.
+    static var testing: SettingsHost { current(kernelDirectory: URL(filePath: "/nonexistent")) }
 }

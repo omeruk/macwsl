@@ -200,8 +200,9 @@ enum Reports {
             let name = (entry.name == list.defaultDistribution ? "* " : "  ") + entry.name.rawValue
             return options.verbose
                 ? [
-                    name, entry.state.rawValue.capitalized, entry.interop ? "on" : "off",
-                    entry.rosetta ? "on" : "off",
+                    name, entry.state.rawValue.capitalized,
+                    Self.switchState(entry.interop, .interop, in: entry),
+                    Self.switchState(entry.rosetta, .rosetta, in: entry),
                 ] : [name]
         }
         let lines =
@@ -218,8 +219,33 @@ enum Reports {
             ]
         }
         let switches = list.switches.map { ["", Self.switchesNote($0)] }
-        return (lines + (options.verbose ? (note ?? []) + (switches ?? []) : []))
+        // What /etc/maw.conf turned off without a column of its own (decision record 0030).
+        let others = shown.compactMap { entry -> String? in
+            let off = (entry.offInGuest ?? []).compactMap { feature in
+                switch feature {
+                case .automount: MacShare.linuxPath
+                case .browser: "BROWSER"
+                case .interop, .rosetta: nil
+                }
+            }
+            return off.isEmpty
+                ? nil
+                : "\(entry.name): its /etc/maw.conf turns off \(off.joined(separator: " and "))."
+        }
+        return
+            (lines
+            + (options.verbose
+                ? (note ?? []) + (others.isEmpty ? [] : [""] + others) + (switches ?? []) : []))
             .joined(separator: "\n") + "\n"
+    }
+
+    /// A switch's column: the Mac's switch, and whether the running distribution's own
+    /// `/etc/maw.conf` turned the feature off all the same.
+    private static func switchState(
+        _ isOn: Bool, _ feature: GuestFeature, in entry: DistributionEntry
+    ) -> String {
+        guard isOn else { return "off" }
+        return entry.offInGuest?.contains(feature) == true ? "on (off in /etc/maw.conf)" : "on"
     }
 
     /// `maw --list --running` when every installed distribution is stopped.

@@ -5,11 +5,15 @@
 /// other. Any change to the messages in `ControlMessage`, or to the frames or what a connection
 /// carries after them, increments the version.
 public enum ProtocolVersion {
-    public static let current: UInt32 = 12
+    public static let current: UInt32 = 13
 }
 
 /// Constants of the wire protocol.
 public enum AgentProtocol {
+    /// The difference from the Mac's time beyond which the agent sets the guest's clock: above
+    /// the 1 to 15 ms that a running guest's clock differs by
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 9).
+    public static let clockThreshold = Duration.milliseconds(25)
     /// The vsock port the guest agent listens on. 0x4D57 is "MW" in ASCII.
     public static let vsockPort: UInt32 = 0x4D57
     /// The largest frame payload either side accepts. A frame that declares a larger payload

@@ -182,6 +182,14 @@ public enum AgentCommand: Equatable, Sendable {
     /// The binary was started as `rosetta-missing`, in place of an x86_64 program, because
     /// Rosetta is missing: it names the cause and exits with status 126.
     case rosettaMissing
+    /// `prepare-boot <root>`: applies `/etc/maw.conf` and the swap file, and writes the runtime
+    /// files of the boot, from the initramfs (`BootPreparation`).
+    case prepareBoot(root: String)
+    /// `release-sessions`, from `maw-session-hold.service` (`SessionHold`).
+    case releaseSessions
+    /// `boot-command`: becomes `[boot] command` of `/etc/maw.conf`, from
+    /// `maw-boot-command.service`.
+    case bootCommand
     /// `network-dns`: writes the drop-ins that turn off DHCP and router-advertised DNS for
     /// every `.network` file (`NetworkDNS`), from the boot's unit before systemd-networkd.
     case networkDNS
@@ -259,6 +267,12 @@ public enum AgentCommand: Equatable, Sendable {
                 operands.count == 2
                 ? .mountRosettaShare(root: operands.first!, tag: operands.last!)
                 : .usage(status: 64)
+        case "prepare-boot":
+            self = arguments.count == 2 ? .prepareBoot(root: arguments[1]) : .usage(status: 64)
+        case "release-sessions":
+            self = arguments.count == 1 ? .releaseSessions : .usage(status: 64)
+        case "boot-command":
+            self = arguments.count == 1 ? .bootCommand : .usage(status: 64)
         case "network-dns":
             self = arguments.count == 1 ? .networkDNS : .usage(status: 64)
         case "binfmt-entries":

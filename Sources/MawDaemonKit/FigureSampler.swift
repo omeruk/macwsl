@@ -22,6 +22,7 @@
         struct Figures: Equatable {
             var memoryUsedBytes: UInt64?
             var ipv4Address: String?
+            var defaultUser: String?
             var cpuPercent: Double?
             var hostMemoryBytes: UInt64?
             var sampleMicroseconds: UInt64?
@@ -279,6 +280,8 @@
             if let guest, guest.0.memoryAvailableBytes <= guest.0.memoryTotalBytes {
                 figures.memoryUsedBytes = guest.0.memoryUsedBytes
                 figures.ipv4Address = guest.0.ipv4Address
+                // The guest can report anything; only what a user name may be is shown.
+                figures.defaultUser = (try? UserName(guest.0.defaultUser))?.rawValue
                 figures.sampleMicroseconds = guest.1
             }
             if let usage = host.usage {
@@ -367,6 +370,7 @@
                 if let run = runs[name], run.id == machine.run {
                     entry.memoryUsedBytes = run.figures.memoryUsedBytes
                     entry.ipv4Address = run.figures.ipv4Address
+                    entry.defaultUser = run.figures.defaultUser ?? entry.defaultUser
                     entry.cpuPercent = run.figures.cpuPercent
                     entry.hostMemoryBytes = run.figures.hostMemoryBytes
                     entry.lastSampleMicroseconds = run.figures.sampleMicroseconds

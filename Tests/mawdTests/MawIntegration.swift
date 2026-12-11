@@ -464,7 +464,8 @@ struct MawIntegration: Sendable {
         return result.lines.compactMap { line in
             // With `--verbose`, the state and the switches for Mac programs and Rosetta follow
             // the name.
-            guard let row = line.wholeMatch(of: #/  ([* ]) (\S+)(?: +(\S+)(?: +(?:on|off))*)?/#),
+            let rows = #/  ([* ]) (\S+)(?: +(\S+)(?: +(?:on|off|\(off in /etc/maw.conf\)))*)?/#
+            guard let row = line.wholeMatch(of: rows),
                 row.2.hasPrefix("\(prefix)-")
             else { return nil }
             return ListedDistribution(

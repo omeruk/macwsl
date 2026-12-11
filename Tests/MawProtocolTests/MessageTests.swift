@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import MawProtocol
@@ -35,18 +36,26 @@ import Testing
         .agentInfo(
             AgentInfo(
                 agentVersion: "0.1.0", protocolVersion: 6, kernelRelease: "6.18.57-maw",
-                uptimeMilliseconds: 0, macShareMounted: false)),
+                uptimeMilliseconds: 0, macShareMounted: false,
+                featuresOff: [.automount, .interop, .rosetta, .browser], swapActive: true)),
+        .setClock(nanoseconds: 1_800_000_000_123_456_789),
+        .setClock(nanoseconds: .min),
+        .clockSet(ClockAdjustment(offsetNanoseconds: -30_600_000, adjusted: true)),
         .shutdownAcknowledged,
         .dialedBack,
         .sample,
         .sampled(
             GuestSample(
                 memoryTotalBytes: 2_093_694_976, memoryAvailableBytes: 1_984_000_000,
-                ipv4Address: "192.168.64.3")),
+                ipv4Address: "192.168.64.3", defaultUser: "ayse")),
         .sampled(
             GuestSample(
-                memoryTotalBytes: UInt64.max, memoryAvailableBytes: UInt64.max, ipv4Address: nil)),
-        .sampled(GuestSample(memoryTotalBytes: 0, memoryAvailableBytes: 0, ipv4Address: "0.0.0.0")),
+                memoryTotalBytes: UInt64.max, memoryAvailableBytes: UInt64.max, ipv4Address: nil,
+                defaultUser: "root")),
+        .sampled(
+            GuestSample(
+                memoryTotalBytes: 0, memoryAvailableBytes: 0, ipv4Address: "0.0.0.0",
+                defaultUser: "")),
         .foregroundProgram(id: 7, program: nil),
         .foregroundProgram(id: 7, program: ForegroundProcess(processGroup: 812, name: "sleep")),
         .foregroundProgram(id: 8, program: ForegroundProcess(processGroup: 812, name: nil)),
@@ -97,7 +106,7 @@ import Testing
                 "exec", "info", "shutdown", "stdinEOF", "signal", "resize", "started", "exited",
                 "agentInfo", "shutdownAcknowledged", "error", "dialBack", "dialedBack",
                 "foregroundQuery", "foregroundProgram", "sample", "sampled", "forwarding",
-                "dns", "connect", "listeners", "connectFailed",
+                "dns", "connect", "listeners", "connectFailed", "setClock", "clockSet",
             ])
     }
 
@@ -147,14 +156,22 @@ import Testing
                 .sampled(
                     GuestSample(
                         memoryTotalBytes: 2_093_694_976, memoryAvailableBytes: 1_984_000_000,
-                        ipv4Address: "192.168.64.3")))
-                == #"{"sampled":{"ipv4Address":"192.168.64.3","memoryAvailableBytes":1984000000,"memoryTotalBytes":2093694976}}"#
+                        ipv4Address: "192.168.64.3", defaultUser: "ayse")))
+                == #"{"sampled":{"defaultUser":"ayse","ipv4Address":"192.168.64.3","memoryAvailableBytes":1984000000,"memoryTotalBytes":2093694976}}"#
         )
         #expect(
             json(
                 .sampled(
-                    GuestSample(memoryTotalBytes: 2, memoryAvailableBytes: 1, ipv4Address: nil))
-            ) == #"{"sampled":{"memoryAvailableBytes":1,"memoryTotalBytes":2}}"#)
+                    GuestSample(
+                        memoryTotalBytes: 2, memoryAvailableBytes: 1, ipv4Address: nil,
+                        defaultUser: "root"))
+            )
+                == #"{"sampled":{"defaultUser":"root","memoryAvailableBytes":1,"memoryTotalBytes":2}}"#
+        )
+        #expect(json(.setClock(nanoseconds: 5)) == #"{"setClock":{"nanoseconds":5}}"#)
+        #expect(
+            json(.clockSet(ClockAdjustment(offsetNanoseconds: 7, adjusted: false)))
+                == #"{"clockSet":{"adjusted":false,"offsetNanoseconds":7}}"#)
         #expect(json(.foregroundQuery(id: 7)) == #"{"foregroundQuery":{"id":7}}"#)
         #expect(json(.foregroundProgram(id: 7, program: nil)) == #"{"foregroundProgram":{"id":7}}"#)
         #expect(
@@ -230,9 +247,11 @@ import Testing
 
     /// Version 11 adds the interop channel: `interop`, the `mac…` messages, and vsock port
     /// 19802 (docs/decisions/0025-mac-commands.md). Version 12 adds the clipboard and open
-    /// requests (docs/decisions/0026-clipboard-and-open.md).
-    @Test func speaksVersion12() {
-        #expect(ProtocolVersion.current == 12)
+    /// requests (docs/decisions/0026-clipboard-and-open.md). Version 13 adds `setClock`, what
+    /// `/etc/maw.conf` turned off, and the sample's default user
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md).
+    @Test func speaksVersion13() {
+        #expect(ProtocolVersion.current == 13)
         #expect(AgentProtocol.interopStreamPort == 0x4D5A)
     }
 
@@ -259,16 +278,15 @@ import Testing
     /// a protocol violation.
     @Test func requiresWhetherTheShareIsMounted() throws {
         let complete =
-            #"{"agentInfo":{"agentVersion":"1","kernelRelease":"6.18.57-maw","#
-            + #""macShareMounted":true,"protocolVersion":6,"uptimeMilliseconds":5}}"#
+            #"{"agentInfo":{"agentVersion":"1","featuresOff":["interop"],"#
+            + #""kernelRelease":"6.18.57-maw","macShareMounted":true,"protocolVersion":6,"#
+            + #""swapActive":false,"uptimeMilliseconds":5}}"#
         guard case .agentInfo(let info) = try ControlMessage(json: Array(complete.utf8)) else {
             Issue.record("not agentInfo")
             return
         }
-        #expect(info.macShareMounted)
-        let without =
-            #"{"agentInfo":{"agentVersion":"1","kernelRelease":"6.18.57-maw","#
-            + #""protocolVersion":6,"uptimeMilliseconds":5}}"#
+        #expect(info.macShareMounted && info.featuresOff == [.interop])
+        let without = complete.replacingOccurrences(of: #""macShareMounted":true,"#, with: "")
         #expect(throws: (any Error).self) {
             try ControlMessage(json: Array(without.utf8))
         }
@@ -277,12 +295,13 @@ import Testing
     /// A `sampled` reply comes from the guest; the host accepts it only within its limits.
     @Test(arguments: [
         // An agent reply without MemAvailable, and one without MemTotal.
-        #"{"sampled":{"memoryTotalBytes":2}}"#,
-        #"{"sampled":{"memoryAvailableBytes":1}}"#,
-        #"{"sampled":{"memoryAvailableBytes":3,"memoryTotalBytes":2}}"#,
-        #"{"sampled":{"memoryAvailableBytes":-1,"memoryTotalBytes":2}}"#,
-        #"{"sampled":{"memoryAvailableBytes":"1","memoryTotalBytes":2}}"#,
-        #"{"sampled":{"memoryAvailableBytes":1,"memoryTotalBytes":18446744073709551616}}"#,
+        #"{"sampled":{"defaultUser":"a","memoryTotalBytes":2}}"#,
+        #"{"sampled":{"defaultUser":"a","memoryAvailableBytes":1}}"#,
+        #"{"sampled":{"memoryAvailableBytes":1,"memoryTotalBytes":2}}"#,
+        #"{"sampled":{"defaultUser":"a","memoryAvailableBytes":3,"memoryTotalBytes":2}}"#,
+        #"{"sampled":{"defaultUser":"a","memoryAvailableBytes":-1,"memoryTotalBytes":2}}"#,
+        #"{"sampled":{"defaultUser":"a","memoryAvailableBytes":"1","memoryTotalBytes":2}}"#,
+        #"{"sampled":{"defaultUser":"a","memoryAvailableBytes":1,"memoryTotalBytes":18446744073709551616}}"#,
         #"{"sampled":5}"#,
     ])
     func rejectsAnInvalidSample(_ text: String) {
@@ -301,7 +320,7 @@ import Testing
     func rejectsAnAddressThatIsNotIPv4(_ address: String) {
         #expect(!GuestSample.isIPv4Address(address))
         let text =
-            #"{"sampled":{"ipv4Address":"\#(address)","memoryAvailableBytes":1,"memoryTotalBytes":2}}"#
+            #"{"sampled":{"defaultUser":"a","ipv4Address":"\#(address)","memoryAvailableBytes":1,"memoryTotalBytes":2}}"#
         #expect(throws: FrameError.self) {
             try ControlMessage(json: Array(text.utf8))
         }
@@ -314,7 +333,8 @@ import Testing
 
     @Test func computesMemoryInUse() {
         let sample = GuestSample(
-            memoryTotalBytes: 2_093_694_976, memoryAvailableBytes: 1_984_000_000, ipv4Address: nil)
+            memoryTotalBytes: 2_093_694_976, memoryAvailableBytes: 1_984_000_000, ipv4Address: nil,
+            defaultUser: "root")
         #expect(sample.memoryUsedBytes == 109_694_976)
     }
 

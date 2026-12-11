@@ -23,7 +23,7 @@ struct GuestFigures: Sendable {
     }
 
     /// The sample, or why `/proc/meminfo` gave no memory figures.
-    func sample() -> Result<GuestSample, Unavailable> {
+    func sample(defaultUser: String) -> Result<GuestSample, Unavailable> {
         guard let bytes = readBytes("\(processDirectory)/meminfo", limit: 64 << 10) else {
             return .failure(Unavailable(reason: "\(processDirectory)/meminfo cannot be read"))
         }
@@ -40,7 +40,8 @@ struct GuestFigures: Sendable {
         return .success(
             GuestSample(
                 memoryTotalBytes: total, memoryAvailableBytes: available,
-                ipv4Address: defaultRouteInterface().flatMap(Self.ipv4Address(of:))))
+                ipv4Address: defaultRouteInterface().flatMap(Self.ipv4Address(of:)),
+                defaultUser: defaultUser))
     }
 
     /// `MemTotal` and `MemAvailable` in bytes, from lines such as `MemTotal:  2044624 kB`.

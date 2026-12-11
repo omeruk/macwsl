@@ -80,6 +80,7 @@ cat > "$out/manifest.json" << EOF
   "gitCommit": "$GIT_COMMIT",
   "sourceDateEpoch": $SOURCE_DATE_EPOCH,
   "builderImage": "$BUILDER_IMAGE",
+  "bootArguments": ["maw.dns", "maw.swap"],
   "kernel": {
     "version": "$LINUX_VERSION",
     "release": "$release",

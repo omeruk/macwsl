@@ -135,7 +135,9 @@ enum SessionPlanner {
     /// LOGNAME, and PATH itself.
     static let runuserResetVariables: Set<String> = ["HOME", "SHELL", "USER", "LOGNAME", "PATH"]
 
-    static func plan(_ request: ExecRequest, system: GuestSystem) throws(SpawnFailure) -> SpawnPlan
+    /// `setsBrowser` is false with `[interop] browser = false` in `/etc/maw.conf`.
+    static func plan(_ request: ExecRequest, system: GuestSystem, setsBrowser: Bool = true)
+        throws(SpawnFailure) -> SpawnPlan
     {
         let account = try self.account(for: request, system: system)
         let isRoot = account.uid == 0
@@ -159,7 +161,7 @@ enum SessionPlanner {
         // Python's webbrowser without a display, and sensible-browser, find a browser only
         // through BROWSER (docs/decisions/0026-clipboard-and-open.md, decision 1); a value
         // that the request carries wins.
-        environment["BROWSER"] = browser
+        if setsBrowser { environment["BROWSER"] = browser }
         environment.merge(request.environment) { _, requested in requested }
 
         let home = system.isDirectory(account.home) ? account.home : "/"
@@ -261,6 +263,18 @@ enum SessionPlanner {
         let entries = path.split(separator: ":", omittingEmptySubsequences: false)
         if entries.contains(where: { $0 == directory }) { return path }
         return path.isEmpty ? directory : path + ":" + directory
+    }
+
+    /// The user that a session runs as when it names none, for `sample`: `[user] default` of
+    /// `/etc/maw.conf` if `/etc/passwd` has it, and otherwise root.
+    static func defaultUser(system: GuestSystem) -> String {
+        guard
+            let name = system.readFile("/etc/maw.conf").flatMap({ MawConf(parsing: $0).defaultUser }
+            ),
+            UserDatabase.account(
+                named: name, passwd: system.readFile("/etc/passwd") ?? "", group: "") != nil
+        else { return "root" }
+        return name
     }
 
     private static func account(for request: ExecRequest, system: GuestSystem)

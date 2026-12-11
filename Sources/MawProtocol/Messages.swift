@@ -1,3 +1,5 @@
+import MawCore
+
 #if canImport(FoundationEssentials)
     import FoundationEssentials
 #else
@@ -24,6 +26,10 @@ public enum ControlMessage: Equatable, Sendable {
     case dialBack(DialBackNonce)
     /// Asks for `sampled`: the guest's memory figures and its IPv4 address.
     case sample
+    /// Tells the agent the Mac's time, in nanoseconds since 1970, which it sets the guest's clock
+    /// to if they differ by more than `AgentProtocol.clockThreshold`. The agent replies with
+    /// `clockSet`.
+    case setClock(nanoseconds: Int64)
     /// Host to guest, as the request of a connection that the agent dialed: makes it the
     /// machine's forwarding channel (docs/protocol.md, "Forwarding").
     case forwarding
@@ -98,6 +104,8 @@ public enum ControlMessage: Equatable, Sendable {
     case foregroundProgram(id: UInt32, program: ForegroundProcess?)
     /// The reply to `sample`.
     case sampled(GuestSample)
+    /// The reply to `setClock`.
+    case clockSet(ClockAdjustment)
     /// Guest to host, on the forwarding channel: the guest's listeners on a wildcard or a
     /// loopback address, all of them, whenever they change and once when the channel opens.
     case listeners([GuestListener])
@@ -125,6 +133,8 @@ public enum ControlMessage: Equatable, Sendable {
         case .dialedBack: "dialedBack"
         case .foregroundProgram: "foregroundProgram"
         case .sampled: "sampled"
+        case .setClock: "setClock"
+        case .clockSet: "clockSet"
         case .forwarding: "forwarding"
         case .dns: "dns"
         case .interop: "interop"
@@ -368,11 +378,19 @@ public struct AgentInfo: Codable, Equatable, Sendable {
     /// Whether `/proc/self/mountinfo` shows the Mac's home directory mounted at `/mnt/mac`
     /// (protocol version 6). It comes from the guest, so the host only displays it.
     public var macShareMounted: Bool
+    /// The features that the distribution's `/etc/maw.conf` turned off at this start (protocol
+    /// version 13), in the order of `GuestFeature`. For display only, like every field here.
+    public var featuresOff: [GuestFeature]
+    /// Whether the swap file of `maw.swap` is in use (protocol version 13).
+    public var swapActive: Bool
 
     public init(
         agentVersion: String, protocolVersion: UInt32, kernelRelease: String,
-        uptimeMilliseconds: UInt64, macShareMounted: Bool
+        uptimeMilliseconds: UInt64, macShareMounted: Bool, featuresOff: [GuestFeature] = [],
+        swapActive: Bool = false
     ) {
+        self.featuresOff = featuresOff
+        self.swapActive = swapActive
         self.agentVersion = agentVersion
         self.protocolVersion = protocolVersion
         self.kernelRelease = kernelRelease
@@ -391,8 +409,15 @@ public struct GuestSample: Equatable, Sendable {
     /// The IPv4 address of the interface of the default route, in dotted decimal, or `nil`
     /// without a default route or an address on its interface.
     public var ipv4Address: String?
+    /// The user that sessions run as by default now (protocol version 13): `[user] default` of
+    /// `/etc/maw.conf` if that user exists, and otherwise root.
+    public var defaultUser: String
 
-    public init(memoryTotalBytes: UInt64, memoryAvailableBytes: UInt64, ipv4Address: String?) {
+    public init(
+        memoryTotalBytes: UInt64, memoryAvailableBytes: UInt64, ipv4Address: String?,
+        defaultUser: String
+    ) {
+        self.defaultUser = defaultUser
         self.memoryTotalBytes = memoryTotalBytes
         self.memoryAvailableBytes = memoryAvailableBytes
         self.ipv4Address = ipv4Address
@@ -410,6 +435,19 @@ public struct GuestSample: Equatable, Sendable {
                 (1...3).contains(part.count) && part.allSatisfy { $0.isASCII && $0.isNumber }
                     && Int(part).map { $0 <= 255 } == true
             }
+    }
+}
+
+/// What the agent did with the Mac's time.
+public struct ClockAdjustment: Codable, Equatable, Sendable {
+    /// The Mac's time less the guest's, before any change.
+    public var offsetNanoseconds: Int64
+    /// Whether the agent set the guest's clock.
+    public var adjusted: Bool
+
+    public init(offsetNanoseconds: Int64, adjusted: Bool) {
+        self.offsetNanoseconds = offsetNanoseconds
+        self.adjusted = adjusted
     }
 }
 
@@ -468,6 +506,8 @@ public struct AgentError: Codable, Equatable, Sendable, CustomStringConvertible 
         /// The agent could not read its memory figures for `sample`, for example because
         /// `/proc/meminfo` has no `MemAvailable`.
         case sampleFailed
+        /// The agent could not set the guest's clock for `setClock`.
+        case clockFailed
     }
 
     public var code: Code
@@ -622,6 +662,11 @@ extension ControlMessage: Codable {
         var memoryTotalBytes: UInt64
         var memoryAvailableBytes: UInt64
         var ipv4Address: String?
+        var defaultUser: String
+    }
+
+    private struct SetClockFields: Codable {
+        var nanoseconds: Int64
     }
 
     private struct ConnectFields: Codable {
@@ -767,8 +812,12 @@ extension ControlMessage: Codable {
                 SampledFields(
                     memoryTotalBytes: sample.memoryTotalBytes,
                     memoryAvailableBytes: sample.memoryAvailableBytes,
-                    ipv4Address: sample.ipv4Address),
+                    ipv4Address: sample.ipv4Address, defaultUser: sample.defaultUser),
                 forKey: key)
+        case .setClock(let nanoseconds):
+            try container.encode(SetClockFields(nanoseconds: nanoseconds), forKey: key)
+        case .clockSet(let adjustment):
+            try container.encode(adjustment, forKey: key)
         case .connect(let request):
             try container.encode(
                 ConnectFields(
@@ -819,6 +868,11 @@ extension ControlMessage: Codable {
             self = .sample
         case "sampled":
             self = .sampled(try Self.sample(container.decode(SampledFields.self, forKey: key)))
+        case "setClock":
+            self = .setClock(
+                nanoseconds: try container.decode(SetClockFields.self, forKey: key).nanoseconds)
+        case "clockSet":
+            self = .clockSet(try container.decode(ClockAdjustment.self, forKey: key))
         case "stdinEOF":
             _ = try container.decode(Empty.self, forKey: key)
             self = .stdinEOF
@@ -1016,7 +1070,8 @@ extension ControlMessage: Codable {
         }
         return GuestSample(
             memoryTotalBytes: fields.memoryTotalBytes,
-            memoryAvailableBytes: fields.memoryAvailableBytes, ipv4Address: fields.ipv4Address)
+            memoryAvailableBytes: fields.memoryAvailableBytes, ipv4Address: fields.ipv4Address,
+            defaultUser: fields.defaultUser)
     }
 
     /// The message as JSON with sorted keys.

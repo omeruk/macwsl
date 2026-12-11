@@ -340,7 +340,9 @@ import os
             .failure(.guestAgentFailed(reason: "sample: the frame could not be decoded")),
             // More available than total, which the decoder rejects, is not subtracted.
             .success(
-                GuestSample(memoryTotalBytes: 1, memoryAvailableBytes: 2, ipv4Address: "10.0.0.2")),
+                GuestSample(
+                    memoryTotalBytes: 1, memoryAvailableBytes: 2, ipv4Address: "10.0.0.2",
+                    defaultUser: "ayse")),
         ]
         for failure in failures {
             fake.sampleResult.withLock { $0 = failure }
@@ -495,6 +497,8 @@ import os
         #expect(ubuntu.state == .running && ubuntu.kernelRelease == "6.18.57-maw")
         #expect(ubuntu.bootMilliseconds == 271 && ubuntu.memoryLimitBytes == 1 << 30)
         #expect(ubuntu.uptimeMilliseconds == 0 && ubuntu.run != nil)
+        // The guest's own answer, which the test machine gives, over distro.json's.
+        #expect(ubuntu.defaultUser == "fatma")
         #expect(ubuntu.diskSizeBytes == 4096)
     }
 

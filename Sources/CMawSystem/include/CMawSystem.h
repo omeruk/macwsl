@@ -289,6 +289,24 @@ int maw_inotify_open(void);
 /// an errno value. Linux only; ENOSYS elsewhere.
 int maw_inotify_watch(int fd, const char *path);
 
+/// Creates the regular file `name` in `directory` with `mode`, for reading and writing, with
+/// O_EXCL, O_NOFOLLOW, and close-on-exec. Returns 0 and sets `*fd`, or returns an errno value.
+int maw_create_at(int directory, const char *name, mode_t mode, int *fd);
+
+/// Reserves the first `size` bytes of the file `fd` without writing them. Returns 0 or an errno
+/// value. Linux only; ENOSYS elsewhere.
+int maw_allocate(int fd, int64_t size);
+
+/// Starts swapping to the open file `fd`, with discard, so that freed pages leave the disk
+/// image. Returns 0 or an errno value. Linux only; ENOSYS elsewhere.
+int maw_swap_on(int fd);
+
+/// The wall clock, in nanoseconds since 1970.
+int64_t maw_wall_clock(void);
+
+/// Sets the wall clock to `nanoseconds` since 1970. Returns 0 or an errno value.
+int maw_set_wall_clock(int64_t nanoseconds);
+
 /// Runs `argv[0]`, an absolute path, with `argv`, an empty environment, and its standard
 /// streams on /dev/null, and waits for it. Returns 0 and sets `*status` to its wait status,
 /// or returns an errno value.

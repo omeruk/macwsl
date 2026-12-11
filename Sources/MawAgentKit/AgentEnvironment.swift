@@ -66,9 +66,17 @@ private func fileType(_ path: String) -> mode_t? {
     return status.st_mode & S_IFMT
 }
 
-/// A small configuration file's text, or `nil`. Files over 1 MiB are not read.
-private func readTextFile(_ path: String) -> String? {
-    readBytes(path, limit: 1 << 20).map { String(decoding: $0, as: UTF8.self) }
+/// A small configuration file's text, or `nil`. Files over 1 MiB are not read, and neither is
+/// anything but a regular file, so that a FIFO in its place cannot block the agent.
+func readTextFile(_ path: String) -> String? {
+    let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)
+    guard descriptor >= 0 else { return nil }
+    defer { close(descriptor) }
+    var status = stat()
+    guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG,
+        case .bytes(let bytes) = readAll(descriptor, limit: 1 << 20)
+    else { return nil }
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 /// A file's bytes, or `nil` if it cannot be read or is larger than `limit`.
