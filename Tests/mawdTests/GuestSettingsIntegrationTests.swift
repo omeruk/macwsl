@@ -174,9 +174,10 @@ struct GuestSettingsIntegrationTests {
                 """)
             let lines = result.lines.filter { !$0.isEmpty }
             #expect(lines.prefix(3) == ["root 42%n", "left=0", "active"], "\(result.output)")
-            // The command's two seconds do not delay the boot.
+            // The boot does not wait for the command's two seconds: it ended before the command,
+            // whose end is 0 while it runs.
             let times = lines.suffix(2).compactMap { Int($0) }
-            #expect(times.count == 2 && times[0] < times[1], "\(result.output)")
+            #expect(times.count == 2 && (times[1] == 0 || times[0] < times[1]), "\(result.output)")
 
             let system = try await maw.guestShell(
                 "systemd-run --quiet --wait --pipe sh -c 'echo \"browser=$BROWSER\"'", root: true)
