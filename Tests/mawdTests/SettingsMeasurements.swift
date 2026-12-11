@@ -151,6 +151,47 @@ struct SettingsMeasurements {
         }
     }
 
+    /// Cold start of `maw -e true` and to a prompt with the sessions' wait for systemd-binfmt
+    /// against without it, alternating, so that the Mac's state affects both alike
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 8; target: the wait adds
+    /// at most 50 ms to each median).
+    @Test func measuresColdStartWithTheSessionHold() async throws {
+        defer { try? maw.reinstallDaemon() }
+        var commands: [Bool: [Double]] = [true: [], false: []]
+        var prompts: [Bool: [Double]] = [true: [], false: []]
+        /// The machine stopped and the daemon running, as for the project's cold start.
+        func stop() async throws {
+            _ = try await maw.run(["--terminate", maw.distribution])
+            try await Task.sleep(for: .seconds(2))
+        }
+        for _ in 1...(Self.runs * 2) {
+            for holds in [true, false] {
+                try await maw.registerDaemon(holds ? [] : ["--without-session-hold"])
+                _ = try await maw.run(["--status"])
+                try await stop()
+                let command = try await maw.timed(["-d", maw.distribution, "-e", "true"])
+                #expect(command.status == 0)
+                commands[holds]?.append(command.milliseconds)
+                try await stop()
+                let started = ContinuousClock.now
+                let session = try maw.interactive(["-d", maw.distribution])
+                #expect(
+                    await session.waitForPrompt(
+                        user: maw.user, host: maw.hostname(of: maw.distribution)))
+                prompts[holds]?.append((ContinuousClock.now - started).fractionalMilliseconds)
+                session.type("exit\r")
+                _ = await session.waitForExit(timeout: .seconds(30))
+            }
+        }
+        for (what, times) in [("maw -e true", commands), ("maw to a prompt", prompts)] {
+            let with = Self.report("cold start of \(what), with the wait", times[true] ?? [])
+            let without = Self.report("cold start of \(what), without it", times[false] ?? [])
+            print(
+                "measurement: the wait adds \(String(format: "%.1f", with - without)) ms to the "
+                    + "median cold start of \(what) (target: at most 50 ms)")
+        }
+    }
+
     /// A warm `maw -- true` with the file against without it: no session reads the file, so
     /// they should not differ beyond the noise (report).
     @Test func measuresAWarmCommandWithTheFile() async throws {
