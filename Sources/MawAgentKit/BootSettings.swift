@@ -170,6 +170,16 @@ public enum BootPreparation {
         if configuration.bootCommand != nil {
             files.append(("\(units)/maw-boot-command.service", commandUnit))
         }
+        if configuration.swapActive {
+            // Otherwise systemd turns swap off while programs still use it, which can take
+            // longer than a stop may, or more memory than there is. systemd-shutdown turns it
+            // off once it has ended every process.
+            files.append(
+                (
+                    "\(units)/var-lib-maw-swap.swap.d/10-maw-swap.conf",
+                    comment + "[Unit]\nDefaultDependencies=no\n"
+                ))
+        }
         if !configuration.off.contains(.browser) {
             let setting = "BROWSER=\(SessionPlanner.browser)"
             // Services of the system manager, and those of each user's

@@ -112,6 +112,15 @@ import Testing
             try text("run/environment.d/10-maw-browser.conf").hasSuffix("\nBROWSER=xdg-open\n"))
     }
 
+    @Test func keepsSwapOnUntilTheEndOfAStopOnlyWithSwap() {
+        let path = "/run/systemd/system/var-lib-maw-swap.swap.d/10-maw-swap.conf"
+        var settings = BootSettings()
+        #expect(!BootPreparation.files(settings).contains { $0.path == path })
+        settings.swapActive = true
+        let dropIn = BootPreparation.files(settings).first { $0.path == path }
+        #expect(dropIn?.contents.hasSuffix("[Unit]\nDefaultDependencies=no\n") == true)
+    }
+
     @Test func writesNoBrowserAndNoCommandUnlessSet() throws {
         let root = try RootFixture()
         try root.write("etc/maw.conf", "[interop]\nbrowser = false\n")

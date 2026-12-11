@@ -49,6 +49,8 @@ at a start, and the sessions' wait for systemd-binfmt. Pull request D adds sleep
      created with `O_CREAT | O_EXCL | O_NOFOLLOW` and used only if it is a regular file of root's,
      with mode 600 and one link. A file that fails the checks is neither used nor changed.
    - A file of another size is made anew, and `swap = 0` deletes it at the next start.
+   - At a stop, a runtime drop-in keeps systemd from turning swap off before every process has
+     ended: with more swapped than fits into memory, the kernel killed `swapoff`.
    - A failure, such as a full disk, leaves no file, does not stop the boot, and is a warning of
      the command that started the machine. An export leaves the file out.
 

@@ -178,18 +178,23 @@ struct GuestSettingsIntegrationTests {
             ls /run/systemd/resolved.conf.d/99-maw-dns.conf 2> /dev/null
             systemctl is-active maw-network-dns.service
             resolvectl dns | grep -c 169.254.77.53
-            for i in $(seq 100); do resolvectl dns eth0 | grep -q ': [0-9]' && break; sleep 0.1; done
-            resolvectl dns eth0
+            link=$(ip -o route show default | sed -n '1s/.* dev \\([^ ]*\\).*/\\1/p')
+            resolvectl dns "$link"
             """
         try await settings.withSettings("[maw]\ndnsTunneling = false\n") {
+            _ = try await maw.session(["-e", "true"])
+            try await waitForBoot()
             let off = try await maw.guestShell(check)
             #expect(off.output.hasPrefix("inactive\n0\n"), "\(off.output)")
-            #expect(off.output.contains(#/\(eth0\): [0-9]/#), "\(off.output)")
+            #expect(off.output.contains(#/\): [0-9]+\./#), "\(off.output)")
             let status = try await maw.run(["--status"])
             #expect(status.status == 0, "\(status.standardError)")
         }
+        try await waitForBoot()
         let on = try await maw.guestShell(check)
-        #expect(on.output.hasPrefix("/run/systemd/resolved.conf.d/99-maw-dns.conf\nactive\n1\n"))
+        #expect(
+            on.output.hasPrefix("/run/systemd/resolved.conf.d/99-maw-dns.conf\nactive\n1\n"),
+            "\(on.output)")
     }
 
     // MARK: swap
@@ -233,6 +238,10 @@ struct GuestSettingsIntegrationTests {
             #expect(
                 stops.allSatisfy { $0.contains("shutdown: clean") } && !stops.isEmpty, "\(stops)")
 
+            // systemd turns swap off only after it has ended the process that uses it.
+            let stop = maw.consoleLogLines(of: maw.distribution)
+            #expect(!stop.contains { $0.contains("eactivating swap") })
+
             // The same file again.
             #expect(try await lines() == first)
 
@@ -241,6 +250,7 @@ struct GuestSettingsIntegrationTests {
             let smaller = try await lines()
             #expect(smaller.last?.hasPrefix("600 root 1 268435456 ") == true, "\(smaller)")
 
+            try await settings.stopDistribution()
             try await maw.withExportDirectory { directory in
                 let file = directory.appending(path: "swap.tar")
                 let path = file.path(percentEncoded: false)
