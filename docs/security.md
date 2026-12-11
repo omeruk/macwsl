@@ -506,6 +506,9 @@ provisioning machine by `bsdtar`, as root, with `--numeric-owner`, into the new 
 
   Without the option, interop is on. `maw --manage <name> --set-interop true` turns it on
   later, without starting the machine.
+- **The archive's `/etc/maw.conf` can name a `[boot] command`**, which runs as guest root at that
+  distribution's first start, which the import performs, and at every later one. Importing an
+  archive means trusting its contents for this as for its own systemd units.
 - **The default user that `/etc/maw.conf` or `/etc/wsl.conf` names is validated** with
   `UserName`'s rules and must be a user in the archive's `/etc/passwd`; otherwise it is ignored.
   It reaches the configuration script as an argument, never inside the script's text.
@@ -562,8 +565,8 @@ as untrusted input:
   option names, never `~/.mawconfig`, and `mawd install` and `mawd serve` refuse that option for
   `dev.maw.mawd`.
 - **An invalid value refuses machine starts** rather than falling back to a default, so that a
-  mistake never gives a machine more than the owner chose; so does a setting that this version
-  of maw cannot apply yet, set to anything but its default. The message names the line and the
+  mistake never gives a machine more than the owner chose; so does a setting that the installed
+  guest files cannot apply. The message names the line and the
   fix. The provisioning machine of an installation, an export, or an import ignores the file.
 - **What reaches a log.** Warnings and errors name the line and the key, but never repeat a key
   or a value longer than 40 characters, and escape control characters, so that the file cannot
@@ -705,6 +708,24 @@ forwarding channel, and the daemon binds nothing on the Mac for it
   A guest process cannot open it: the daemon opens it, and only the agent receives the nonce.
   Guest root can replace the agent, and then report any listeners: that makes the daemon listen
   on free loopback ports within the limits above, which any guest process can do by listening.
+
+### The guest's own settings
+
+`/etc/maw.conf` is written by guest root, and an imported one by anyone
+([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md)).
+
+- **It only takes away.** It cannot enable what the Mac's settings turned off, and maw never counts
+  it as a protection: "the switches hold" ignores it, since guest root can change it back.
+- **How it is read.** Before the distribution's first program runs, inside its root, only as a
+  regular file of at most 4 MiB. The console shows bounded, escaped text of it. `[boot] command`
+  reaches `/bin/sh` through a record that only root can read or write, never a unit file's text.
+- **The swap file** is made before systemd starts, so no guest process can race it; the checks
+  (decision 6) also keep an archive from making maw use, resize, or delete another file through a
+  link. It holds memory of every guest user, so only root can read it, and an export omits it. Its
+  pages stay in `disk.img` on the Mac until the file is deleted, protected as that file is.
+- **What the guest reports**, the features that are off, the swap file's state, and the default
+  user, only changes what maw displays, except that the daemon then starts no Mac programs for it.
+- **`setClock`** carries the Mac's time to the guest, which every guest has from its start.
 
 ### DNS through the Mac
 

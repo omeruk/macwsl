@@ -22,30 +22,22 @@ from `main`.
 
 ## Phase 12: Configuration and lifecycle
 
-- **Rosetta cannot be switched off from inside a distribution.**
-  - **Seen:** Since phase 12's pull request A, Rosetta can be switched off on the Mac, for one
-    distribution (`maw --manage <name> --set-rosetta false`) or for all (`rosetta = false` in
-    `~/.mawconfig`). `/etc/maw.conf` has no preference yet; guest root can remove or mask the
-    entry (`/etc/binfmt.d/maw-rosetta.conf`), which holds only for that distribution.
-  - **Evidence:** [Decision record 0029](decisions/0029-settings.md), decision 6.
-  - **Phase:** 12, pull request C, with `/etc/maw.conf`.
-- **The distribution figures name the default user from `distro.json` only.**
-  - **Seen:** `watchDistributions` reports the user that the installation recorded, even when
-    `/etc/maw.conf` in the distribution names another.
-  - **Evidence:** `FigureSampler.figures(_:)` reads `DistroMetadata.defaultUser`
-    (`Sources/MawDaemonKit/FigureSampler.swift`).
-  - **Phase:** 12, which reads `/etc/maw.conf`'s setting.
+- **What a request to run a Mac program sees while the Mac sleeps is not measured.**
+  - **Seen:** Nothing handles sleep. A request made just before the Mac sleeps is expected to
+    wait until it wakes, and a running Mac program to go on afterwards; neither was measured.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "The security model",
+    item 8.
+  - **Phase:** 12.
+- **What a clipboard or open request sees while the Mac sleeps is not measured.**
+  - **Seen:** Nothing handles sleep. The machine pauses while the Mac sleeps; a request made just
+    before is expected to be answered after the wake, and refused if the screen is locked by
+    then. Neither was measured.
+  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5.
+  - **Phase:** 12, with sleep and wake.
+## Phase 12b: Hardening
 
-- **DNS through the Mac cannot be turned off.**
-  - **Seen:** Every distribution's DNS queries are answered by the Mac's resolver through the
-    agent. No setting returns a distribution to the NAT network's server, for all
-    distributions or for one.
-  - **Evidence:** [Decision record 0024](decisions/0024-dns-through-the-mac.md);
-    `prompts/08-networking.md`, "The owner's decisions", item 3.
-  - **Phase:** 12, a `.mawconfig` setting.
 - **A file that a session writes in `/tmp` early in a boot is deleted.**
-  - **Seen:** Sessions do not wait for the boot, and the agent accepts them about 0.3 s into
-    it. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
+  - **Seen:** Sessions wait for systemd-binfmt only, and start about 0.3 s into the boot. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
     three cold starts, and empties `/tmp` under the rule `D /tmp 1777 root root 30d`. In each of
     the three, a file that the first session wrote in `/tmp` was gone 4 s later. A command
     run on a stopped distribution, such as `maw -e sh -c 'make > /tmp/log'`, can therefore
@@ -54,52 +46,9 @@ from `main`.
     disappeared in 3 of 17 runs; the test daemon's log showed its session opening as the
     machine became ready. [Decision record 0013](decisions/0013-systemd-and-the-agent.md),
     item 3, "Sessions do not wait for the boot". The forwarding tests now write to `/var/tmp`.
-  - **Phase:** 12. Holding sessions until `systemd-tmpfiles-setup.service` has finished would
-    resolve it at a cost to the time to a prompt that has not been measured.
-
-- **Mac programs cannot be switched off from inside a distribution.**
-  - **Seen:** Since phase 12's pull request A, Mac programs can be switched off on the Mac, for
-    one distribution (`maw --manage <name> --set-interop false`) or for all (`interop = false`
-    in `~/.mawconfig`). `/etc/maw.conf` has no `[interop] enabled` yet.
-  - **Evidence:** [Decision record 0029](decisions/0029-settings.md), decisions 5 and 6.
-  - **Phase:** 12, pull request C, with `/etc/maw.conf`.
-- **What a request to run a Mac program sees while the Mac sleeps is not measured.**
-  - **Seen:** Nothing handles sleep. A request made just before the Mac sleeps is expected to
-    wait until it wakes, and a running Mac program to go on afterwards; neither was measured.
-  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "The security model",
-    item 8.
-  - **Phase:** 12.
-- **A Mach-O or x86_64 file run right after a cold boot fails with `Exec format error`.**
-  - **Seen:** Sessions do not wait for the boot. The distribution's systemd-binfmt registers
-    the `binfmt_misc` entries for Mach-O files from `/run/binfmt.d` about 200 ms after the agent
-    accepts the first session, and Rosetta's entry in the same run, after them, so a Mach-O file
-    under `/mnt/mac` or an x86_64 program executed in that moment, as the first command of a
-    stopped distribution, is not recognized. `mac` is not affected.
-  - **Evidence:** The first integration run of phase 09 A, 2026-11-29: the entries were
-    registered after 2 polls of 100 ms; a test that ran a Mach-O file in the first session
-    after the test daemon was killed failed with status 126. Part 1 of phase 10, 2026-12-05:
-    the Mach-O entries appeared 0.3 to 43.7 ms (median 28.5 ms) after the first session's shell
-    started, in five boots ([decision record 0028](decisions/0028-rosetta.md)).
-  - **Phase:** 12, with the boot's ordering: holding sessions until systemd-binfmt has run, or
-    the agent registering the entries itself before it is ready, both unmeasured.
-
-- **What a clipboard or open request sees while the Mac sleeps is not measured.**
-  - **Seen:** Nothing handles sleep. The machine pauses while the Mac sleeps; a request made just
-    before is expected to be answered after the wake, and refused if the screen is locked by
-    then. Neither was measured.
-  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5.
-  - **Phase:** 12, with sleep and wake.
-- **`BROWSER` reaches only maw's sessions.**
-  - **Seen:** The agent sets `BROWSER=xdg-open` in the sessions that maw starts. An ssh session
-    into the distribution and a systemd service do not get it, so Python's `webbrowser` and
-    `sensible-browser` find no browser there; programs that call `xdg-open` or `x-www-browser`
-    are not affected.
-  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 1. Only
-    a file under `/etc` could set it for every process.
-  - **Phase:** 12, with `/etc/maw.conf`.
-
-## Phase 12b: Hardening
-
+  - **Phase:** 12b. Holding sessions until `systemd-tmpfiles-setup.service` has finished resolves
+    it, but made a cold start 145.6 ms slower in Part 1 of phase 12, against the owner's target of
+    50 ms ([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 8).
 - **`maw --cd` to a directory that the share leaves out starts the machine first.**
   - **Seen:** `maw` learns the machine's share from the session's reply, so with `macShare =
     off` or `folders`, `maw --cd` to a Mac directory outside the share boots a stopped

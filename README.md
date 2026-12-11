@@ -575,7 +575,8 @@ vmIdleTimeout = 5m
 | `rosetta` | `true` | `false` switches Rosetta off |
 | `macShare` | `readWrite` | `readOnly`, `off`, or `folders`: what `/mnt/mac` holds (below) |
 | `macShareFolders` | empty | with `macShare = folders`, the folders to share, such as `Projects, src` |
-| `swap`, `dnsTunneling` | `0`, `true` | read, but only the default for now |
+| `swap` | `0` | the size of each distribution's swap file, `1MB` to `64GB`; it takes that much of the Mac's disk |
+| `dnsTunneling` | `true` | `false` leaves DNS to the virtual network's server instead of the Mac's resolver |
 
 Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take `ms`, `s`,
 `m`, or `h`, and a plain number is milliseconds. Keys and `true` and `false` may be in any case.
@@ -594,6 +595,8 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
 - **What keeps a machine running.** A session, an open connection to a forwarded port, or a
   running Mac program, clipboard, or open request. A server that only listens does not, and the
   time while the Mac sleeps does not count.
+- **Newer guest files.** A value of `swap` or `dnsTunneling` that the installed guest files cannot
+  apply stops the start as a mistake does; `scripts/fetch-guest.sh` installs the current ones.
 - **The share of your home directory** (`macShare`):
   - `readWrite` is `/mnt/mac` as before.
   - `readOnly` mounts it read-only: `findmnt /mnt/mac` shows `ro`, and a write fails with
@@ -619,7 +622,36 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
     as you.
   - `maw --status` and `maw --list --verbose` say which applies.
 
-[docs/decisions/0029-settings.md](docs/decisions/0029-settings.md) describes the design.
+#### In the distribution: `/etc/maw.conf`
+
+Each distribution's `/etc/maw.conf`, like WSL's `wsl.conf`, applies from its next start
+(`maw --terminate <name>` first). It can turn a feature off, never on against the Mac's setting.
+
+```ini
+[user]
+default = ayse
+[automount]
+enabled = false
+[interop]
+enabled = false
+rosetta = false
+browser = false
+[boot]
+command = "service postgresql start"
+```
+
+- `[user] default` is the user of a session without `-u`.
+- `[automount] enabled = false` leaves `/mnt/mac` out; `[interop] enabled = false` turns Mac
+  programs, the clipboard, and opening on the Mac off; `rosetta = false` turns x86_64 programs off.
+- `[boot] command` runs as root through `/bin/sh` at every start; no session waits for it.
+- `browser = false` stops maw from setting `BROWSER=xdg-open`, which maw's own sessions and
+  systemd's services, the user's included, have. Programs that ssh or cron starts do not have it.
+  For ssh and login shells, add `BROWSER=xdg-open` to `/etc/environment`; for cron, add the same
+  line at the top of the crontab.
+- `maw --list --verbose` shows what a running distribution turned off.
+
+[0029](docs/decisions/0029-settings.md) and [0030](docs/decisions/0030-guest-settings-and-lifecycle.md)
+describe the design.
 
 ## Booting the guest on your Mac
 

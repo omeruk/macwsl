@@ -460,8 +460,9 @@ a complete line that names the file's line. README.md, "Settings", lists the set
 [decision record 0029](decisions/0029-settings.md) holds the decisions.
 
 The order of precedence, from lowest to highest: the defaults, the file, a distribution's
-`interop` and `rosetta` in `distro.json`, and the hidden options of `mawd serve`. The
-provisioning machine of an installation, an export, or an import reads no settings.
+`interop` and `rosetta` in `distro.json`, and the hidden options of `mawd serve`; a
+running distribution's `/etc/maw.conf` can only turn features off ([0030](decisions/0030-guest-settings-and-lifecycle.md)).
+The provisioning machine of an installation, an export, or an import reads no settings.
 - **SIGTERM.** On SIGTERM (from launchd, `mawd install`, or `mawd uninstall`), SIGINT, or
   SIGHUP, it stops every machine cleanly before it exits.
 - **Running or not.** It holds an exclusive `flock` on
@@ -523,7 +524,7 @@ there is no negotiation.
 | `install(InstallRequest)` | `installed(InstallSummary)` | Installs a distribution. The reply comes when the installation has finished; meanwhile the daemon sends `installProgress` events. `InstallRequest` holds the catalog name, an optional name to install under, the user, the password as a `Secret`, and the Mac's locale. |
 | `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. From interface version 12, `checkInstall`, `install`, and `import` fail with `invalidSettings` while the settings have errors. |
 | `cancel` | `cancelled(wasRunning:)` | Cancels this connection's installation, export, or import, and replies once its traces are removed; the operation's own reply is then `failure(installationCancelled)`, `failure(exportCancelled)`, or `failure(importCancelled)`. An installation or an import that has already registered the distribution finishes instead, and `wasRunning` is false; so is it for one that had already ended, successfully or not. The daemon sends the installation's own reply before this one, but in `maw` the two replies resume different tasks, which run in either order. When `wasRunning` is false, `maw` therefore waits up to 500 ms for the installation's reply and reports what it says: installed, or the failure. Without the reply, it reports that whether the distribution was installed is not known (`installationOutcomeUnknown`). |
-| `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` (`stopped`, `starting`, `running`, or `stopping`) and the switches in effect from its next start, for Mac programs (`interop`) and, from interface version 12, for Rosetta (`rosetta`): its own, or the settings' where it has none (maw's defaults while the settings file has errors, which `invalidSettings`, from interface version 12, then names), whether the switches hold (`switches`, from interface version 13), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
+| `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` (`stopped`, `starting`, `running`, or `stopping`) and the switches in effect from its next start, for Mac programs (`interop`) and, from interface version 12, for Rosetta (`rosetta`): its own, or the settings' where it has none (maw's defaults while the settings file has errors, which `invalidSettings`, from interface version 12, then names), whether the switches hold (`switches`, from interface version 13), what a running one's `/etc/maw.conf` turned off (`offInGuest`, from interface version 14), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
 | `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`), atomically; from interface version 12, `true` is stored as well, so that it holds whatever the settings say. It starts no machine; turning it off ends the distribution's running Mac programs. The reply carries the stored spelling. Interface version 10. |
 | `setRosetta(DistroName, enabled:)` | `rosettaSet(DistroName, enabled:)` | The same for Rosetta (`rosetta` in `distro.json`), from the machine's next start. Interface version 12. |
 | `setDefault(DistroName)` | `defaultSet(DistroName)` | Resolves the name (see "Machines") and records the stored spelling in `state.json`, which is written atomically. The reply carries the stored spelling. It starts no machine. |
@@ -749,7 +750,7 @@ default, and its figures, and follows them
 
 - **The snapshot.** `DistributionSnapshot` holds a sequence number, the default distribution,
   and one `DistributionFigures` per installed distribution, sorted by name. Each has its name,
-  its state, the default user from `distro.json`, the disk image's path, and, when they can be
+  its state, the default user (the running guest's answer, or `distro.json`'s), the disk image's path, and, when they can be
   read, the image's allocated size and size on the Mac. KERNEL is the running guest's release,
   or otherwise `kernel.release` in the installed guest files' `manifest.json`. A running
   distribution adds its run identifier, uptime, time from start to agent, memory size, and the
@@ -940,7 +941,8 @@ log stream --predicate 'subsystem == "dev.maw"'
 `scripts/integration-test.sh` registers a second daemon with the hidden options of
 `mawd install`: the label and Mach service `dev.maw.mawd.integration-test`, logs in a temporary
 directory, a machine idle timeout of 3 seconds, and a settings file in that directory, which
-the tests write. It sets `MAW_DAEMON_LABEL` so that the
+the tests write. With `MAW_TEST_KERNEL_DIRECTORY`, that daemon and `mawd debug-boot` start the guest
+files of that directory instead of the installed ones. It sets `MAW_DAEMON_LABEL` so that the
 `maw` processes of the tests connect to it, and removes the agent when it exits, also when a
 test fails or the script is interrupted. `MAW_DAEMON_LABEL` is not meant for users.
 

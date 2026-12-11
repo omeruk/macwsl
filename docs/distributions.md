@@ -130,10 +130,18 @@ directory, `/run/systemd/system`, it writes the drop-in
 `systemd-timesyncd`, and the unit `maw-network-dns.service` with the drop-in
 `/run/systemd/resolved.conf.d/99-maw-dns.conf` for DNS through the Mac, with
 `stub-resolv.conf` and `resolv.conf` in `/run/systemd/resolve` for the lookups before
-systemd-resolved starts (see "DNS"). All of them
-are gone when the machine stops, and none is written into the distribution's own files. The agent starts
-with systemd, so that a session can begin while other units still start. Each machine gets every
-CPU of the Mac and half of its memory, and reaches the network through NAT.
+systemd-resolved starts (see "DNS"), and what `/etc/maw.conf` asks for (below). All of them
+are gone when the machine stops, and none is written into the distribution's own files. The agent
+starts with systemd, and a session can begin as soon as systemd-binfmt has finished, while other
+units still start. Each machine gets every CPU of the Mac and half of its memory, unless
+`~/.mawconfig` says otherwise, and reaches the network through NAT.
+
+`/init` applies `/etc/maw.conf` at every start ([README.md](../README.md), "Settings";
+[decision record 0030](decisions/0030-guest-settings-and-lifecycle.md)), and writes only to
+`/run`: `maw-session-hold.service`; `maw-boot-command.service` for `[boot] command`; and, unless
+`browser = false`, `10-maw-browser.conf` in `systemd/system.conf.d` and `environment.d`. The
+console log, `~/Library/Logs/maw/<distribution>.log`, has a line for each mistake in the file. The
+one file that maw keeps on the disk is `/var/lib/maw/swap`, while `swap` in `~/.mawconfig` is not 0.
 
 Measured on an M1 Pro, median of 5: a cold `maw -e true` in 593 ms, a cold `maw` to a prompt in
 865 ms, a warm `maw -e true` in 29 ms, and a warm `maw` to a prompt in 132 ms. 30 seconds after
@@ -247,6 +255,8 @@ Mac's VPNs, its scoped resolvers under `/etc/resolver/`, and its other DNS setti
   and the next lookup tries again. There is no other server to fall back to.
 - **Nothing is written to the distribution's disk.** Everything above lives in `/run` and is gone
   when the machine stops.
+- **With `dnsTunneling = false`** in `~/.mawconfig`, none of this applies: the distribution uses
+  the server that DHCP gives it, `192.168.64.1`, or those of its own configuration.
 - **Without systemd-resolved**, as in an imported Debian, `/etc/resolv.conf` leads to the stub
   file that the initramfs writes and nothing replaces, so lookups go to the agent's server
   directly, without a cache. A distribution that replaced the link with a file of its own uses
