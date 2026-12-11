@@ -94,7 +94,7 @@ platform does").
    Programs that reach a browser only through `BROWSER`, Python's `webbrowser` without a display
    and `sensible-browser`, need that variable, which only `/etc` could set for every process.
    The agent sets `BROWSER=xdg-open` in the environment of maw's sessions when the request does
-   not carry one; ssh sessions into the guest and systemd services do not get it.
+   not carry one; ssh sessions into the guest do not get it, and systemd's services do since 0030.
 
    The binary starts the agent's server only when the last component of `argv[0]` is
    `maw-agent`, and runs a subcommand only under that name or `-maw-agent`, the name that

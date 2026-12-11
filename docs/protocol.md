@@ -484,8 +484,8 @@ guest to host:  {"sampled":{"defaultUser":"ayse","ipv4Address":"192.168.64.3","m
   mask 0, flag `RTF_UP`) with the lowest metric, and replies with the first IPv4 address of its
   interface, from `getifaddrs`. Without a default route, or without an IPv4 address on its
   interface, `ipv4Address` is absent.
-- **Default user.** `defaultUser` is the user that a session without `-u` runs as now, or `root`
-  when `/etc/maw.conf` names none that exists. The host shows it only if it is a valid user name.
+- **Default user.** `defaultUser` is the user that a session without `user` runs as: `[user]
+  default` of `/etc/maw.conf`, or `root`. The host shows it only if it is a valid user name.
 - The agent reads these files and calls `getifaddrs` on the connection's thread. It starts
   no process.
 - **The host decodes the reply strictly.** Both memory fields and `defaultUser` are required, the available

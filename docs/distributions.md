@@ -82,7 +82,7 @@ one download: the second waits for the first's.
 | The user's password, set with `chpasswd` | It travels only as `chpasswd`'s standard input. |
 | `~/.sudo_as_admin_successful`, empty and owned by the user | Ubuntu's `/etc/bash.bashrc` prints "To run a command as administrator (user "root"), use "sudo <command>"." at every login until this file exists, which `sudo` creates after its first successful use. The first prompt stays quiet; `sudo` itself is unchanged and asks for the password. |
 | `/var/lib/systemd/linger/<user>` | The user manager runs from boot, so that a shell does not wait for it ([0015](decisions/0015-sessions-through-pam.md)). |
-| `/etc/maw.conf` with `[user] default = <user>` | Sessions run as this user unless `-u` names another. |
+| `/etc/maw.conf` with `[user] default = <user>` | Sessions run as this user unless `-u` names another. The file's other settings are yours (see "Booting"). |
 | The Mac's locale generated with `locale-gen`, if the image supports it, and `/etc/default/locale` set to it; `LANG=C.UTF-8` otherwise | A UTF-8 character type in every session. |
 | `/etc/netplan/50-maw.yaml` (mode 600): DHCP through systemd-networkd on the `virtio_net` device; `/etc/resolv.conf` linked to systemd-resolved's stub resolver | The network ([0014](decisions/0014-network-in-phase-05.md)). |
 | `/etc/systemd/journald.conf.d/50-maw.conf`: `SystemMaxUse=256M` | journald's default allows 10% of the 256 GiB disk, at most 4 GB, which would stay allocated on the Mac. |
@@ -543,7 +543,7 @@ result already in place.
 | What the archive brings | What it would do in maw | What the import does |
 |-------------------------|-------------------------|----------------------|
 | `[boot] systemd=true` in `/etc/wsl.conf`, or no such line | Nothing: maw reads only `[user] default` from `/etc/wsl.conf`, and always boots `/sbin/init` | Nothing; `/sbin/init` must lead to systemd |
-| `[boot] command`, `[automount]`, `[network]`, `[interop]` in `/etc/wsl.conf` | Nothing: maw does not apply them | Keeps the file as it is |
+| `[boot] command`, `[automount]`, `[network]`, `[interop]` in `/etc/wsl.conf` | Nothing: maw applies these settings only from `/etc/maw.conf` | Keeps the file as it is |
 | `/etc/resolv.conf` written by WSL, or a link to `/mnt/wsl/resolv.conf` | Windows' DNS server, or no DNS | Replaces it with the link to systemd-resolved's stub resolver |
 | `/etc/hosts` and `/etc/hostname` with the Windows host's name | The wrong host name | Replaces them |
 | A drvfs line in `/etc/fstab`, such as `C: /mnt/c drvfs defaults 0 0` | A mount of a device that maw does not have | Replaces the file |

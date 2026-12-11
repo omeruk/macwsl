@@ -254,16 +254,19 @@ extension DaemonServiceTests {
         try distros.install("Zeta")
         let daemon = Daemon(
             factory: FakeFactory(
-                shareState: MacShareState(mode: .off), featuresOff: [.interop, .browser]),
+                shareState: MacShareState(mode: .off),
+                featuresOff: [.automount, .interop, .browser]),
             store: distros.store, settings: settings.reader)
         let client = try await daemon.connect()
         defer { client.close() }
-        _ = try await client.openSession(on: .distribution(Self.name("Alpha")))
+        let session = try await client.openSession(on: .distribution(Self.name("Alpha")))
+        #expect(session.info.share?.offInGuest == true)
         let list = try await client.listDistributions()
         #expect(
             list.distributions == [
                 DistributionEntry(
-                    name: Self.name("Alpha"), state: .running, offInGuest: [.interop, .browser]),
+                    name: Self.name("Alpha"), state: .running,
+                    offInGuest: [.automount, .interop, .browser]),
                 DistributionEntry(name: Self.name("Zeta"), state: .stopped),
             ])
         #expect(list.switches == .interopOn([Self.name("Alpha"), Self.name("Zeta")]))

@@ -55,7 +55,9 @@ at a start, and the sessions' wait for systemd-binfmt. Pull request D adds sleep
      the command that started the machine. An export leaves the file out.
 
 7. **`BROWSER=xdg-open` for services** comes from runtime drop-ins for the system manager
-   (`DefaultEnvironment=`) and the users' managers (`environment.d`). Login shells that PAM starts
+   (`DefaultEnvironment=`) and the users' managers (`environment.d`). A file of a later name in
+   `/etc/systemd/system.conf.d` or `/etc/environment.d` wins over them; `/etc/systemd/system.conf`,
+   which systemd reads first, does not. Login shells that PAM starts
    (ssh, cron) read neither; only files in `/etc` reach them, which maw does not write. `README.md`
    says how to set it there.
 
@@ -72,8 +74,9 @@ at a start, and the sessions' wait for systemd-binfmt. Pull request D adds sleep
    `setClock` with the Mac's time, and the agent steps the clock when it is more than 25 ms off,
    which is above the spread of the request's own delay. No session waits for it.
 
-10. **The figures name the default user that the guest reports**, from `/etc/maw.conf` at each
-    sample, validated as a user name; `distro.json`'s is shown while the machine is stopped.
+10. **The figures name the default user that the guest reports**, the one that a session would run
+    as, at each sample. `distro.json`'s is shown while the machine is stopped, and when the name is
+    not one that maw itself would give a user, as it comes from the guest.
 
 11. **"The switches hold"** (0029, decision 12) ignores `/etc/maw.conf`: what a guest switched off,
     it can switch on again.

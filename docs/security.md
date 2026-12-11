@@ -725,7 +725,10 @@ forwarding channel, and the daemon binds nothing on the Mac for it
   pages stay in `disk.img` on the Mac until the file is deleted, protected as that file is.
 - **What the guest reports**, the features that are off, the swap file's state, and the default
   user, only changes what maw displays, except that the daemon then starts no Mac programs for it.
-- **`setClock`** carries the Mac's time to the guest, which every guest has from its start.
+- **`setClock`** carries the Mac's time to the guest on a connection that the daemon opens, and
+  nothing in the guest can send it. A process that holds the agent's port ("Known gaps") learns
+  the time, and can keep the clock from being set until systemd-timesyncd corrects it.
+- **The provisioning machine** applies none of this file: no boot command and no swap.
 
 ### DNS through the Mac
 
@@ -1043,7 +1046,7 @@ any Rosetta argument ([decision record 0029](decisions/0029-settings.md)).
     version and carries one request:
     - `info`, without a payload, which the daemon sends only while it waits for the agent at
       the machine's start;
-    - `sample`, without a payload, while a client watches the distributions;
+    - `sample`, without a payload, while a client watches the distributions, and `setClock`;
     - `shutdown`, without a payload;
     - `dialBack`, whose payload is the 32-byte nonce of a session that is opening.
 

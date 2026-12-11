@@ -265,25 +265,16 @@ enum SessionPlanner {
         return path.isEmpty ? directory : path + ":" + directory
     }
 
-    /// The user that a session runs as when it names none, for `sample`: `[user] default` of
-    /// `/etc/maw.conf` if `/etc/passwd` has it, and otherwise root.
+    /// The user that a session runs as when it names none: `[user] default` of
+    /// `/etc/maw.conf`, also if it does not exist and the session then fails, or root.
     static func defaultUser(system: GuestSystem) -> String {
-        guard
-            let name = system.readFile("/etc/maw.conf").flatMap({ MawConf(parsing: $0).defaultUser }
-            ),
-            UserDatabase.account(
-                named: name, passwd: system.readFile("/etc/passwd") ?? "", group: "") != nil
-        else { return "root" }
-        return name
+        system.readFile("/etc/maw.conf").flatMap { MawConf(parsing: $0).defaultUser } ?? "root"
     }
 
     private static func account(for request: ExecRequest, system: GuestSystem)
         throws(SpawnFailure) -> Account
     {
-        let name =
-            request.user
-            ?? system.readFile("/etc/maw.conf").flatMap { MawConf(parsing: $0).defaultUser }
-            ?? "root"
+        let name = request.user ?? defaultUser(system: system)
         guard
             let account = UserDatabase.account(
                 named: name, passwd: system.readFile("/etc/passwd") ?? "",

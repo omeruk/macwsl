@@ -113,6 +113,14 @@ struct GuestSettingsIntegrationTests {
                     "\(maw.distribution): its /etc/maw.conf turns off /mnt/mac and BROWSER."),
                 "\(list.output)")
 
+            // Nothing may start in the empty mount point.
+            let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
+            let given = try await maw.session(["--cd", home, "-e", "pwd"])
+            #expect(given.status != 0 && given.output == "", "\(given.output)")
+            #expect(
+                given.standardError.contains("/etc/maw.conf turns /mnt/mac off"),
+                "\(given.standardError)")
+
             // An edit applies from the next start, also when the agent starts again.
             let edit = try await maw.guestShell(
                 "sed -i 's/= false/= true/' /etc/maw.conf", root: true)
@@ -123,6 +131,29 @@ struct GuestSettingsIntegrationTests {
             #expect(
                 on.output == "virtiofs\nmount=0\nmac=0\nbrowser=xdg-open\nrosetta=0\n",
                 "\(on.output)")
+        }
+    }
+
+    /// What the Mac turned off stays off, whatever `/etc/maw.conf` says.
+    @Test func turnsOnNothingThatTheMacTurnedOff() async throws {
+        let text = """
+
+            [automount]
+            enabled = true
+            [interop]
+            enabled = true
+            rosetta = true
+            """
+        try await withGuestFile("/etc/maw.conf", text) {
+            try await settings.withSettings(
+                "[maw]\nmacShare = off\ninterop = false\nrosetta = false\n"
+            ) {
+                try settings.clearSwitches()
+                let off = try await maw.guestShell(
+                    "findmnt /mnt/mac; echo \"mount=$?\"; mac /usr/bin/true; echo \"mac=$?\"; "
+                        + "test -e /run/maw/rosetta/rosetta; echo \"rosetta=$?\"")
+                #expect(off.output == "mount=1\nmac=126\nrosetta=1\n", "\(off.output)")
+            }
         }
     }
 
@@ -139,7 +170,7 @@ struct GuestSettingsIntegrationTests {
                 pgrep -u root -fx 'sleep 987' > /dev/null; echo "left=$?"
                 systemctl is-active maw-boot-command.service
                 systemctl show -P ActiveEnterTimestampMonotonic multi-user.target
-                systemctl show -P ActiveEnterTimestampMonotonic maw-boot-command.service
+                systemctl show -P ExecMainExitTimestampMonotonic maw-boot-command.service
                 """)
             let lines = result.lines.filter { !$0.isEmpty }
             #expect(lines.prefix(3) == ["root 42%n", "left=0", "active"], "\(result.output)")
@@ -187,8 +218,8 @@ struct GuestSettingsIntegrationTests {
             let off = try await maw.guestShell(check)
             #expect(off.output.hasPrefix("inactive\n0\n"), "\(off.output)")
             #expect(off.output.contains(#/\): [0-9]+\./#), "\(off.output)")
-            let status = try await maw.run(["--status"])
-            #expect(status.status == 0, "\(status.standardError)")
+            let lookup = try await maw.guestShell("resolvectl query github.com")
+            #expect(lookup.status == 0, "\(lookup.output)\(lookup.standardError)")
         }
         try await waitForBoot()
         let on = try await maw.guestShell(check)

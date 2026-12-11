@@ -34,6 +34,9 @@ import Testing
         #expect(settings.off == [.automount, .interop, .rosetta])
         #expect(settings.bootCommand == "service start; echo $HOME")
         #expect(BootSettings.parse("") == BootSettings.parse("[boot]\ncommand =\n"))
+        // Quotes that belong to the command stay.
+        let quoted = #""/opt/my app/start" --name "db""#
+        #expect(BootSettings.parse("[boot]\ncommand = \(quoted)\n").0.bootCommand == quoted)
     }
 
     @Test func namesEachProblemWithItsLineAndKeepsTheMacsSetting() {
@@ -234,7 +237,8 @@ import Testing
                 system: .testing(files: ["/etc/passwd": passwd, "/etc/maw.conf": conf ?? ""]))
         }
         #expect(user("[user]\ndefault = ayse\n") == "ayse")
-        #expect(user("[user]\ndefault = nobody-here\n") == "root")
+        // A session of it fails, so the figures must not name another.
+        #expect(user("[user]\ndefault = nobody-here\n") == "nobody-here")
         #expect(user(nil) == "root")
     }
 }

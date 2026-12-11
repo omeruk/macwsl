@@ -7,6 +7,9 @@
         public var mode: MacShare.Mode
         /// Under `folders`, the shared folders directly in the home directory.
         public var folders: [String]
+        /// In a session's reply, whether the distribution's `/etc/maw.conf` left `/mnt/mac`
+        /// unmounted at this start; `nil` when it did not. Interface version 14.
+        public var offInGuest: Bool?
 
         public init(mode: MacShare.Mode, folders: [String] = []) {
             self.mode = mode

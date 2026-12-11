@@ -143,8 +143,8 @@ public enum BootPreparation {
 
         """
 
-    /// `[boot] command`. With `DefaultDependencies=no`, multi-user.target does not wait for it;
-    /// `RemainAfterExit` keeps the processes that it leaves in the background.
+    /// `[boot] command`. With `Type=exec`, the boot is finished while a command in the foreground
+    /// still runs; `RemainAfterExit` keeps the processes that it leaves in the background.
     static let commandUnit = """
         [Unit]
         Description=maw: [boot] command of /etc/maw.conf
@@ -156,7 +156,7 @@ public enum BootPreparation {
         Before=shutdown.target
 
         [Service]
-        Type=oneshot
+        Type=exec
         RemainAfterExit=yes
         ExecStart=/run/maw/maw-agent boot-command
 
@@ -184,7 +184,7 @@ public enum BootPreparation {
             let setting = "BROWSER=\(SessionPlanner.browser)"
             // Services of the system manager, and those of each user's
             // (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 7). The names sort
-            // before the distribution's own files, which then win.
+            // before the distribution's own files in the same directories of /etc, which win.
             files += [
                 (
                     "/run/systemd/system.conf.d/10-maw-browser.conf",

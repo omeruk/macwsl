@@ -150,9 +150,13 @@
                         // machine, also after a stop that was in progress.
                         let started = await registry.currentStart(of: machine) != startBefore
                         let warnings = started ? await startWarnings(of: machine) : nil
-                        let share = await registry.machines().first {
+                        let handle = await registry.machines().first {
                             $0.status.machine == machine
-                        }?.handle.shareState
+                        }?.handle
+                        var share = handle?.shareState
+                        if handle?.featuresOff.contains(.automount) == true {
+                            share?.offInGuest = true
+                        }
                         reply = .sessionOpened(
                             SessionInfo(
                                 sessionID: lease.id, machine: machine, settingsWarnings: warnings,

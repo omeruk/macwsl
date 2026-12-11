@@ -43,7 +43,10 @@ public struct MawConf: Equatable, Sendable {
             } else if let equals = line.firstIndex(of: "=") {
                 let key = trimmed(line[..<equals]).lowercased()
                 var value = trimmed(line[line.index(after: equals)...])
-                if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+                // One pair of quotes around the whole value, not `"a b" --name "c"` of a command.
+                if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\""),
+                    !value.dropFirst().dropLast().contains("\"")
+                {
                     value = String(value.dropFirst().dropLast())
                 }
                 content = .setting(key: "\(section).\(key)", value: value)
