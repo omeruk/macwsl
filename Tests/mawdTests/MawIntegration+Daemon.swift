@@ -15,7 +15,8 @@ extension MawIntegration {
         let agent = LaunchAgent(
             label: label, program: mawd, logDirectory: logDirectory,
             machineIdleTimeout: machineIdleTimeout ?? self.machineIdleTimeout,
-            imageCacheDirectory: imageCache, settingsFile: settingsFile)
+            imageCacheDirectory: imageCache, settingsFile: settingsFile,
+            kernelDirectory: Self.testKernelDirectory)
         var list = agent.propertyList
         // Always with the test pasteboard, the recording opener, and the session file, so that
         // no registration of the test daemon reaches the owner's clipboard or opens anything
@@ -27,6 +28,23 @@ extension MawIntegration {
         try Launchctl.bootout(label)
         try await Launchctl.waitUntilRemoved(label)
         try Launchctl.bootstrap(plist)
+    }
+
+    /// Where scripts/integration-test.sh found the guest files for this run
+    /// (`MAW_TEST_KERNEL_DIRECTORY`), or `nil` for the installed ones.
+    static var testKernelDirectory: URL? {
+        environment["MAW_TEST_KERNEL_DIRECTORY"].flatMap {
+            $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory)
+        }
+    }
+
+    /// The guest files that the test daemon uses.
+    var kernelDirectory: URL { Self.testKernelDirectory ?? paths.kernelDirectory }
+
+    /// `option`, `--kernel-directory` for `mawd install` and `--kernel-dir` for
+    /// `mawd debug-boot`, with that directory; nothing for the installed files.
+    static func kernelDirectoryOptions(_ option: String) -> [String] {
+        testKernelDirectory.map { [option, $0.path(percentEncoded: false)] } ?? []
     }
 
     /// The test daemon's settings file, in place of `~/.mawconfig`, in the run's log directory
@@ -59,6 +77,7 @@ extension MawIntegration {
             imageCache.path(percentEncoded: false), "--settings-file",
             settingsFile.path(percentEncoded: false),
         ]
+        install.arguments? += Self.kernelDirectoryOptions("--kernel-directory")
         try install.run()
         install.waitUntilExit()
         try #require(install.terminationStatus == 0, "mawd install failed")

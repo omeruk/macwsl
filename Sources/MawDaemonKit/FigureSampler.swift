@@ -49,6 +49,8 @@
         private let interval: Duration
         private let registry: MachineRegistry<C>
         private let store: DistributionStore?
+        /// Where the guest files are that the next start uses.
+        private let kernelDirectory: URL?
         private let processes: any ProcessTable
         private let log: DaemonLog
         private var watchers = 0
@@ -61,13 +63,14 @@
 
         public init(
             clock: C, registry: MachineRegistry<C>, store: DistributionStore?,
-            processes: any ProcessTable = DarwinProcessTable(),
+            kernelDirectory: URL? = nil, processes: any ProcessTable = DarwinProcessTable(),
             interval: Duration = defaultInterval, log: DaemonLog = DaemonLog()
         ) {
             self.clock = clock
             self.interval = interval
             self.registry = registry
             self.store = store
+            self.kernelDirectory = kernelDirectory ?? store?.paths.kernelDirectory
             self.processes = processes
             self.log = log
         }
@@ -338,7 +341,7 @@
                     registered[name] = machine
                 }
             }
-            let nextKernel = (try? GuestFiles(directory: store.paths.kernelDirectory))?
+            let nextKernel = kernelDirectory.flatMap { try? GuestFiles(directory: $0) }?
                 .manifest?.kernel.release
             return store.installed().map { metadata in
                 let name = metadata.name

@@ -157,4 +157,28 @@ import Testing
                     "/tmp/h") == nil)
         }
     }
+
+    /// `--kernel-directory` is for a test daemon only: `dev.maw.mawd` always starts the
+    /// installed guest files (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 12).
+    @Test func refusesAKernelDirectoryForMawsOwnLabel() throws {
+        let refusal =
+            "--kernel-directory is only for a test daemon under its own --label; dev.maw.mawd "
+            + "always uses the installed guest files."
+        for command in ["serve", "install"] {
+            #expect(failure(command, "--kernel-directory", "/tmp/k") == refusal)
+            #expect(
+                failure(command, "--label", "dev.maw.mawd", "--kernel-directory", "/tmp/k")
+                    == refusal)
+            #expect(
+                failure(
+                    command, "--label", "dev.maw.mawd.integration-test", "--kernel-directory",
+                    "/tmp/k") == nil)
+        }
+        let serve = try #require(
+            try Mawd.parseAsRoot([
+                "serve", "--label", "dev.maw.mawd.integration-test", "--kernel-directory", "k",
+            ]) as? Serve)
+        let directory = try #require(serve.settings.kernelDirectoryOverride)
+        #expect(directory.path(percentEncoded: false).hasPrefix("/"))
+    }
 }

@@ -61,6 +61,10 @@
 # daemon's log and every console log, without the image cache), and prints where it is. It
 # also keeps the directory when the run left something behind. Otherwise it deletes it.
 #
+# With MAW_TEST_KERNEL_DIRECTORY, the test daemon and `mawd debug-boot` start the guest files of
+# that directory, such as a branch's, instead of the installed ones, which stay as they are
+# (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 12).
+#
 # Requires an Apple silicon Mac that is not itself a virtual machine, the guest files from
 # scripts/fetch-guest.sh, and a network connection for apt and, on a first run, the download.
 #
@@ -76,6 +80,14 @@ cd "$(dirname "$0")/.."
 
 label="dev.maw.mawd.integration-test"
 machine_idle_timeout=3
+kernel_directory=${MAW_TEST_KERNEL_DIRECTORY:-}
+case $kernel_directory in
+    "" | /*) ;;
+    *)
+        echo "integration-test.sh: MAW_TEST_KERNEL_DIRECTORY must be an absolute path." >&2
+        exit 64
+        ;;
+esac
 
 swift build --build-tests
 scripts/sign-dev.sh
@@ -391,7 +403,8 @@ done
 
 "$bin_path/mawd" install --label "$label" --log-directory "$log_directory" \
     --machine-idle-timeout "$machine_idle_timeout" --image-cache-directory "$image_cache" \
-    --settings-file "$settings_file" > /dev/null
+    --settings-file "$settings_file" \
+    ${kernel_directory:+--kernel-directory "$kernel_directory"} > /dev/null
 
 echo "integration-test.sh: installing the test distribution $test_distribution"
 if ! printf '%s\n' "$test_password" | MAW_DAEMON_LABEL="$label" "$bin_path/maw" --install \
@@ -414,7 +427,8 @@ with_test_environment() {
         MAW_TEST_MACHINE_IDLE_TIMEOUT="$machine_idle_timeout" \
         MAW_TEST_DISTRIBUTION="$test_distribution" MAW_TEST_USER="$test_user" \
         MAW_TEST_PASSWORD="$test_password" MAW_TEST_IMAGE_CACHE="$image_cache" \
-        MAW_TEST_PREFIX="$prefix" MAW_TEST_EXPORT_DIRECTORY="$export_directory" "$@"
+        MAW_TEST_PREFIX="$prefix" MAW_TEST_EXPORT_DIRECTORY="$export_directory" \
+        MAW_TEST_KERNEL_DIRECTORY="$kernel_directory" "$@"
 }
 status=0
 if [ "$#" -eq 0 ]; then

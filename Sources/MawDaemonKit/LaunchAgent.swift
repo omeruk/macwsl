@@ -23,13 +23,17 @@
         public var settingsFile: URL?
         /// The directory that a test daemon shares as the home directory (decision 14).
         public var macShareHome: URL?
+        /// The guest files of a test daemon, in place of the installed ones
+        /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 12).
+        public var kernelDirectory: URL?
 
         public init(
             label: String = DaemonInterface.defaultLabel, program: String,
             logDirectory: URL = MawPaths().logsDirectory, machineIdleTimeout: Int? = nil,
             daemonIdleTimeout: Int? = nil, imageCacheDirectory: URL? = nil,
-            settingsFile: URL? = nil, macShareHome: URL? = nil
+            settingsFile: URL? = nil, macShareHome: URL? = nil, kernelDirectory: URL? = nil
         ) {
+            self.kernelDirectory = kernelDirectory
             self.macShareHome = macShareHome
             self.label = label
             self.program = program
@@ -65,6 +69,9 @@
             }
             if let macShareHome {
                 arguments += ["--mac-share-home", macShareHome.path(percentEncoded: false)]
+            }
+            if let kernelDirectory {
+                arguments += ["--kernel-directory", kernelDirectory.path(percentEncoded: false)]
             }
             return arguments
         }

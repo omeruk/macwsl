@@ -36,7 +36,7 @@ struct FigureIntegrationTests {
             $0.state == .running && $0.memoryUsedBytes != nil && $0.cpuPercent != nil
                 && $0.hostMemoryBytes != nil && $0.ipv4Address != nil
         }
-        let manifest = try GuestFiles(directory: maw.paths.kernelDirectory).manifest
+        let manifest = try GuestFiles(directory: maw.kernelDirectory).manifest
         #expect(running.figures.kernelRelease == manifest?.kernel.release)
         #expect(running.figures.bootMilliseconds != nil && running.figures.run != nil)
         #expect(running.figures.uptimeMilliseconds != nil)
