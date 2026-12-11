@@ -179,8 +179,10 @@ case .releaseSessions:
 
 case .bootCommand:
     guard let command = BootSettings.recorded().bootCommand else { exit(0) }
-    var arguments = ["/bin/sh", "-c", command].map { strdup($0) } + [nil]
-    execv("/bin/sh", &arguments)
+    let arguments: [UnsafeMutablePointer<CChar>?] = [
+        strdup("/bin/sh"), strdup("-c"), strdup(command), nil,
+    ]
+    execv("/bin/sh", arguments)
     writeLine("maw-agent: cannot run [boot] command: \(String(cString: strerror(errno)))")
     exit(126)
 
