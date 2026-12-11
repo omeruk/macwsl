@@ -74,8 +74,7 @@ public struct GuestAgentClient: Sendable {
         }
     }
 
-    /// Tells the agent the Mac's time, read once the connection exists (docs/protocol.md,
-    /// "Clock").
+    /// Tells the agent the Mac's time, read once the connection exists.
     public func setClock(
         now: @escaping @Sendable () -> Int64 = { maw_wall_clock() }
     ) async throws(MawError) -> ClockAdjustment {
