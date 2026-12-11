@@ -164,7 +164,8 @@ struct SettingsMeasurements {
             _ = try await maw.run(["--terminate", maw.distribution])
             try await Task.sleep(for: .seconds(2))
         }
-        for _ in 1...(Self.runs * 2) {
+        // Twenty of each: the wait is near the target, and single cold starts differ by as much.
+        for _ in 1...(Self.runs * 4) {
             for holds in [true, false] {
                 try await maw.registerDaemon(holds ? [] : ["--without-session-hold"])
                 _ = try await maw.run(["--status"])
