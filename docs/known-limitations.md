@@ -58,6 +58,17 @@ from `main`.
   - **Phase:** 12b. The daemon could report the share that a machine would start with before
     it starts it.
 
+- **`mac` prints its working-directory notice before it is refused.**
+  - **Seen:** With Mac programs switched off in `/etc/maw.conf`, `mac` first prints "mac:
+    /home/<user> is not shared with the Mac; starting in the Mac's home directory." and only
+    then refuses with the message that Mac programs are switched off in the distribution's
+    `/etc/maw.conf`. The notice serves no purpose when no program will run.
+  - **Evidence:** The owner's check 9b in pull request #56. `MacClient.plan` in
+    `Sources/MawAgentKit/MacClient.swift` collects the notice before the request is sent, and
+    the refusal comes in the reply.
+  - **Phase:** 12b. It was not changed in pull request #56, because a change to guest code would
+    have required another install and measurement round.
+
 - **The share cannot be set for one distribution.**
   - **Seen:** `macShare` and `macShareFolders` apply to every distribution. No switch, such
     as `maw --manage <name> --set-mac-share`, gives one distribution a share other than the
