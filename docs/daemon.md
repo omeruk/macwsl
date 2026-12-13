@@ -413,7 +413,9 @@ A dial-back can fail in three ways, each with its own error:
 - **The simulated sleep.** For the tests, `simulateSleep(name, seconds)` pauses a running
   distribution machine with `VZVirtualMachine.pause()` for 1 to 600 seconds, with the idle
   timers stopped, then resumes it and sets the clocks as after `didWake`. The guest's clocks
-  stand still while it is paused, as they do while the Mac sleeps. The pause, the wait, and the
+  stand still while it is paused, as they do while the Mac sleeps. The wait has a tolerance of
+  10 ms (`SleepCoordinator.simulatedSleepTolerance`); without one, Dispatch could end it up to a
+  tenth of its length late. The pause, the wait, and the
   resume run on a task of their own, so that the resume follows the pause even if the client
   leaves; a stop during the pause resumes the machine first. Only a daemon started with the
   hidden `--allow-simulated-sleep` carries it out; any other replies `refused(notAllowed)`. It
