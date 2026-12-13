@@ -51,7 +51,6 @@ extension MawIntegration {
     }
 }
 
-/// One reading of the guest's clock against the Mac's.
 /// The parts of the time from a simulated sleep's resume to an idle machine's stop, from the
 /// times in mawd.log: what the idle timer had left when the timers stopped, how much later than
 /// that time after the resume it fired, and the clean stop. `idleSince` is when the test's
@@ -89,6 +88,7 @@ struct IdleStopParts: CustomStringConvertible {
     }
 }
 
+/// One reading of the guest's clock against the Mac's.
 struct ClockReading: CustomStringConvertible {
     /// The guest's time less the midpoint of the two Mac readings that bracket it, in seconds.
     var offset: Double
@@ -116,13 +116,20 @@ final class ClockReader: @unchecked Sendable {
     init(process: DebugBootProcess, input: Pipe) {
         self.process = process
         self.input = input
+        // A session that ended makes the write below fail, not end the test run by SIGPIPE.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
     }
 
     /// Asks the guest for its time between two readings of the Mac's, both
     /// `clock_gettime(CLOCK_REALTIME)`. The offset is the guest's time less their midpoint.
     func read(timeout: Duration = .seconds(10)) async throws -> ClockReading {
         let before = Self.macTime()
-        input.fileHandleForWriting.write(Data("r\n".utf8))
+        do {
+            try input.fileHandleForWriting.write(contentsOf: Data("r\n".utf8))
+        } catch {
+            Issue.record("the clock's session is gone: \(error); \(process.standardError)")
+            throw error
+        }
         let index = answered
         let arrived = await process.waitForLine(
             where: { _ in Self.answers(self.process.output).count > index },
@@ -142,8 +149,11 @@ final class ClockReader: @unchecked Sendable {
         _ = await process.waitForExit(timeout: .seconds(30))
     }
 
+    /// The answers in the complete lines of `output`; a line whose newline has not arrived yet
+    /// may hold only part of a time.
     private static func answers(_ output: String) -> [Double] {
-        DebugBootProcess.lines(of: output).compactMap { line in
+        guard let end = output.lastIndex(of: "\n") else { return [] }
+        return DebugBootProcess.lines(of: String(output[..<end])).compactMap { line in
             line.hasPrefix("t ") ? Double(line.dropFirst(2)) : nil
         }
     }
@@ -253,6 +263,38 @@ struct SleepIntegrationTests {
         } else {
             Issue.record("mawd.log lacks a line of the idle stop:\n\(log.joined(separator: "\n"))")
         }
+    }
+
+    /// A stop during a simulated sleep ends it at once: the machine stops cleanly, the simulated
+    /// sleep fails with that reason, and the idle timers go on.
+    @Test func aStopDuringASimulatedSleepEndsIt() async throws {
+        let start = try await maw.session(["--", "true"])
+        try #require(start.status == 0, "\(start.standardError)")
+        let marker = "paused for a simulated sleep of 600 s"
+        let probe = try IntegrationProbe(
+            maw: maw, arguments: ["--simulate-sleep", maw.distribution, "600"])
+        defer { probe.stop() }
+        let paused = await maw.eventually(within: .seconds(30)) {
+            (try? maw.daemonLogLines(since: marker))?.isEmpty == false
+        }
+        try #require(paused, "the machine was not paused: \(probe.transcript)")
+
+        let stopping = ContinuousClock.now
+        let terminate = try await maw.run(["--terminate", maw.distribution])
+        #expect(terminate.status == 0, "\(terminate.standardError)")
+        let line = try #require(
+            await probe.result(1, timeout: .seconds(60)), "\(probe.transcript)")
+        let ended = stopping.duration(to: .now)
+        print("sleep: a stop during a simulated sleep of 600 s ended it after \(ended): \(line)")
+        #expect(line.hasPrefix("failed ") && line.contains("stopped during the simulated sleep"))
+        #expect(ended < .seconds(30), "the simulated sleep went on after the stop")
+        #expect(try await maw.machineRow() == "")
+        let log = try maw.daemonLogLines(since: marker)
+        #expect(log.contains { $0.contains("stopped during its simulated sleep") })
+        #expect(log.contains { $0.contains("the idle timers go on: the simulated sleep") })
+        #expect(
+            log.contains { $0.contains("stopped because") && $0.contains("shutdown: clean") },
+            "the machine did not stop cleanly: \(log.joined(separator: "\n"))")
     }
 
     /// A daemon registered without `--allow-simulated-sleep` refuses the request, and the test

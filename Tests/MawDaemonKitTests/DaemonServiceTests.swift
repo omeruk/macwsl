@@ -31,7 +31,7 @@ import Testing
                     Exporter
             )? = nil,
             makeImporter: (@Sendable (DistributionOperations, DaemonLog) -> Importer)? = nil,
-            settings: SettingsReader? = nil
+            settings: SettingsReader? = nil, allowsSimulatedSleep: Bool = false
         ) {
             self.factory = factory
             self.operations = operations
@@ -47,7 +47,11 @@ import Testing
                 store: store, exporter: makeExporter?(registry, operations, lines.log),
                 importer: makeImporter?(operations, lines.log), sampler: sampler,
                 operations: operations,
-                logDirectory: logDirectory, log: lines.log, settings: settings)
+                logDirectory: logDirectory, log: lines.log, settings: settings,
+                sleep: SleepCoordinator(
+                    pauseTimers: {}, resumeTimers: {}, runningMachines: { [] },
+                    sleepAwake: { try await Task.sleep(for: $0) }, waitWhilePaused: { _ in }),
+                allowsSimulatedSleep: allowsSimulatedSleep)
             task = Task { [service, listener] in await service.serve(listener) }
             follower = Task { [sampler] in
                 for await _ in changes {
@@ -74,6 +78,28 @@ import Testing
             connection.activate()
             return connection
         }
+    }
+
+    /// The simulated sleep is refused by a daemon that does not allow it, and by one that does
+    /// for a duration outside 1 to 600 s or a distribution that is not running; neither starts
+    /// a machine.
+    @Test func refusesASimulatedSleepUnlessAllowedRunningAndInRange() async throws {
+        let distros = try TemporaryStore()
+        try distros.install("Copy")
+        let name = try DistroName("Copy")
+        let refusing = Daemon(store: distros.store)
+        let first = try await refusing.connect()
+        defer { first.close() }
+        #expect(try await first.simulateSleep(name, seconds: 30) == .refused(.notAllowed))
+
+        let allowing = Daemon(store: distros.store, allowsSimulatedSleep: true)
+        let second = try await allowing.connect()
+        defer { second.close() }
+        #expect(
+            try await second.simulateSleep(name, seconds: 601)
+                == .refused(.durationOutOfRange(seconds: 601)))
+        #expect(try await second.simulateSleep(name, seconds: 30) == .refused(.notRunning(name)))
+        #expect(refusing.factory.machines.isEmpty && allowing.factory.machines.isEmpty)
     }
 
     @Test func greetsWithItsVersion() async throws {

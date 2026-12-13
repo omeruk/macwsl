@@ -122,22 +122,30 @@ import Testing
         #expect(failures.all.isEmpty)
     }
 
-    /// The same failure with the share and without it, as when Virtualization.framework refuses
-    /// the machine for another reason, is that error itself, with its message and suggested fix.
     /// The clock, the pause, and the resume of the sleep handling reach the machine that
-    /// started; without them, a wake would set no distribution's clock.
-    @Test func passesTheClockPauseAndResumeOn() async throws {
-        let started = try SleepingMachine(Self.name.description)
+    /// started, with the share or, after its start failed, without it; without them, a wake
+    /// would set no distribution's clock.
+    @Test(arguments: [false, true])
+    func passesTheClockPauseAndResumeOn(shareFails: Bool) async throws {
+        let withShare = try SleepingMachine(
+            Self.name.description,
+            startError: shareFails ? .vmStartFailed(reason: "the share") : nil)
+        let without = try SleepingMachine(Self.name.description)
         let handle = try RosettaFallbackHandle(
-            machine: Self.machine, name: Self.name, withShare: { started },
-            withoutShare: { started }, failures: RosettaFailures(), log: LogLines().log)
+            machine: Self.machine, name: Self.name, withShare: { withShare },
+            withoutShare: { without }, failures: RosettaFailures(), log: LogLines().log)
         try await handle.start()
         #expect(await handle.setClock()?.adjusted == true)
         try await handle.pause()
         try await handle.resume()
+        let started = shareFails ? without : withShare
+        let other = shareFails ? withShare : without
         #expect(started.clockCalls == 1 && started.pauses == 1 && started.resumes == 1)
+        #expect(other.clockCalls == 0 && other.pauses == 0 && other.resumes == 0)
     }
 
+    /// The same failure with the share and without it, as when Virtualization.framework refuses
+    /// the machine for another reason, is that error itself, with its message and suggested fix.
     @Test func reportsTheSameErrorOnceAndRecordsNothing() async throws {
         let failures = RosettaFailures()
         let error = MawError.vmStartFailed(reason: "the disk")

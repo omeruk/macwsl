@@ -16,7 +16,11 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
     let macShare: SharedDirectory? = nil
     let unexpectedStops: AsyncStream<String>
     private let adjustment: ClockAdjustment?
+    private let startError: MawError?
     private let pauseError: MawError?
+    private let resumeError: MawError?
+    /// Set by `endPause()`, as a stop of the paused machine ends its pause.
+    private let pauseHasEnded = OSAllocatedUnfairLock(initialState: false)
     private let state = OSAllocatedUnfairLock(
         initialState: (clockCalls: 0, pauses: 0, resumes: 0, timersPausedAtPause: Bool?.none))
     /// Read at the pause, to see whether the timers had stopped by then.
@@ -27,13 +31,16 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
         _ name: String,
         adjustment: ClockAdjustment? = ClockAdjustment(
             offsetNanoseconds: 30_000_000_000, adjusted: true),
-        pauseError: MawError? = nil, timersPaused: @escaping @Sendable () -> Bool = { false },
+        startError: MawError? = nil, pauseError: MawError? = nil, resumeError: MawError? = nil,
+        timersPaused: @escaping @Sendable () -> Bool = { false },
         whileSettingTheClock: @escaping @Sendable () async -> Void = {}
     ) throws {
         self.whileSettingTheClock = whileSettingTheClock
         machine = .distribution(try DistroName(name))
         self.adjustment = adjustment
+        self.startError = startError
         self.pauseError = pauseError
+        self.resumeError = resumeError
         self.timersPaused = timersPaused
         (unexpectedStops, _) = AsyncStream.makeStream(of: String.self)
     }
@@ -43,7 +50,9 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
     var resumes: Int { state.withLock { $0.resumes } }
     var timersPausedAtPause: Bool? { state.withLock { $0.timersPausedAtPause } }
 
-    func start() async throws(MawError) {}
+    func start() async throws(MawError) {
+        if let startError { throw startError }
+    }
     func openSessionConnection() async throws(MawError) -> OwnedDescriptor {
         throw .guestAgentUnavailable(reason: "not in this test")
     }
@@ -69,6 +78,18 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
 
     func resume() async throws(MawError) {
         state.withLock { $0.resumes += 1 }
+        if let resumeError { throw resumeError }
+    }
+
+    /// Ends `pauseEnded()`, as a stop of the paused machine does.
+    func endPause() {
+        pauseHasEnded.withLock { $0 = true }
+    }
+
+    func pauseEnded() async {
+        while !pauseHasEnded.withLock({ $0 }) && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
     }
 }
 
@@ -294,6 +315,71 @@ final class TimerSwitch: Sendable {
         #expect(machine.clockCalls == 1)
         #expect(result.offsetNanoseconds == nil && !result.clockSet)
         #expect(result.correctionMilliseconds == nil)
+    }
+
+    /// A stop that ends the pause ends the wait at once: the timers go on, and the sleep fails
+    /// without a resume of its own.
+    @Test func aStopDuringTheSleepEndsItAndResumesTheTimers() async throws {
+        let machine = try SleepingMachine("One")
+        let coordinator = makeCoordinator([machine])
+        let sleeping = Task { () -> SimulatedSleepFailure? in
+            do throws(SimulatedSleepFailure) {
+                _ = try await coordinator.simulateSleep(
+                    of: machine, name: try! DistroName("One"), seconds: 600)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        try await eventually("the wait starts") { wall.sleeperCount == 1 }
+        #expect(timers.isPaused)
+        machine.endPause()
+        let failure = await sleeping.value
+        guard case .failed(.vmFailed) = failure else {
+            Issue.record("The sleep ended with \(String(describing: failure))")
+            return
+        }
+        #expect(machine.resumes == 0)
+        #expect(!timers.isPaused)
+        try await eventually("the wait is cancelled") { wall.sleeperCount == 0 }
+    }
+
+    /// A resume that fails is reported as such, so that the daemon can stop the machine.
+    @Test func reportsAFailedResume() async throws {
+        let machine = try SleepingMachine("One", resumeError: .vmFailed(reason: "no"))
+        let coordinator = makeCoordinator([machine])
+        let sleeping = Task { () -> SimulatedSleepFailure? in
+            do throws(SimulatedSleepFailure) {
+                _ = try await coordinator.simulateSleep(
+                    of: machine, name: try! DistroName("One"), seconds: 1)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        try await eventually("the wait starts") { wall.sleeperCount == 1 }
+        wall.advance(by: .seconds(1))
+        guard case .resumeFailed(.vmFailed) = await sleeping.value else {
+            Issue.record("The failed resume was not reported as one.")
+            return
+        }
+        #expect(!timers.isPaused)
+    }
+
+    /// The events take effect in the order they arrive: a wake after a sleep leaves the timers
+    /// going.
+    @Test func handlesThePowerEventsInOrder() async throws {
+        let machine = try SleepingMachine("One")
+        let coordinator = makeCoordinator([machine])
+        let (events, sink) = AsyncStream.makeStream(of: SleepCoordinator.PowerEvent.self)
+        sink.yield(.willSleep)
+        sink.yield(.didWake)
+        sink.yield(.willSleep)
+        sink.yield(.screenUnlocked)
+        sink.finish()
+        await coordinator.run(events)
+        #expect(timers.pauses == 2 && timers.resumes == 2 && !timers.isPaused)
+        #expect(machine.clockCalls == 1)
     }
 
     @Test func aFailedPauseResumesTheTimers() async throws {
