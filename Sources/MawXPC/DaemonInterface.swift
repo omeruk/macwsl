@@ -8,7 +8,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 14
+        public static let version: UInt32 = 15
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -100,6 +100,13 @@
         /// ended, or when the import has failed or been cancelled. It cancels the import if this
         /// XPC connection closes before the registration.
         case `import`(ImportRequest)
+        /// For the tests only: pauses the running machine of the installed distribution `name`
+        /// names for `seconds`, with the idle timers stopped, then resumes it and sets the running
+        /// machines' clocks as after the Mac's wake
+        /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17). Refused unless the
+        /// daemon was started with `--allow-simulated-sleep`, which `dev.maw.mawd` refuses. It
+        /// starts no machine. Interface version 15.
+        case simulateSleep(DistroName, seconds: Int)
 
         /// How the request is named in error messages.
         public var displayName: String {
@@ -122,6 +129,7 @@
             case .checkExport: "checking the export"
             case .export: "the export"
             case .import: "the import"
+            case .simulateSleep: "the simulated sleep"
             }
         }
     }
@@ -304,6 +312,9 @@
         /// The reply to `import`, once the distribution is registered and its first start has
         /// ended, whether or not that start succeeded.
         case imported(ImportSummary)
+        /// The reply to `simulateSleep`, once the machine has resumed and its clock was set, or
+        /// at once if it was refused.
+        case simulatedSleep(SimulatedSleepOutcome)
         case failure(MawError)
     }
 
@@ -551,6 +562,78 @@
         public init(wasRunning: Bool, endedSessions: Int) {
             self.wasRunning = wasRunning
             self.endedSessions = endedSessions
+        }
+    }
+
+    /// The reply to `simulateSleep`.
+    public enum SimulatedSleepOutcome: Codable, Equatable, Sendable {
+        case slept(SimulatedSleepResult)
+        case refused(SimulatedSleepRefusal)
+    }
+
+    /// What a simulated sleep measured.
+    public struct SimulatedSleepResult: Codable, Equatable, Sendable {
+        /// From the end of the pause to the end of the resume.
+        public var pausedMilliseconds: UInt64
+        /// The Mac's time less the guest's that the agent found after the resume, before it set
+        /// the clock; `nil` if the agent could not be asked.
+        public var offsetNanoseconds: Int64?
+        /// Whether the agent set the guest's clock.
+        public var clockSet: Bool
+        /// From the end of the resume to the agent's reply; `nil` if the agent could not be asked.
+        public var correctionMilliseconds: UInt64?
+        /// `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` at the end of the resume, which a client on
+        /// the same Mac can compare with its own readings.
+        public var resumedAtUptimeNanoseconds: UInt64
+
+        public init(
+            pausedMilliseconds: UInt64, offsetNanoseconds: Int64?, clockSet: Bool,
+            correctionMilliseconds: UInt64?, resumedAtUptimeNanoseconds: UInt64
+        ) {
+            self.resumedAtUptimeNanoseconds = resumedAtUptimeNanoseconds
+            self.pausedMilliseconds = pausedMilliseconds
+            self.offsetNanoseconds = offsetNanoseconds
+            self.clockSet = clockSet
+            self.correctionMilliseconds = correctionMilliseconds
+        }
+    }
+
+    /// Why the daemon refused a simulated sleep before it paused anything.
+    public enum SimulatedSleepRefusal: Error, Codable, Equatable, Sendable, LocalizedError {
+        /// The daemon was not started with `--allow-simulated-sleep`.
+        case notAllowed
+        /// The distribution's machine is not running.
+        case notRunning(DistroName)
+        /// The distribution's machine is already in a simulated sleep.
+        case alreadySleeping(DistroName)
+        /// The duration is outside 1 to 600 seconds.
+        case durationOutOfRange(seconds: Int)
+
+        public var errorDescription: String? {
+            switch self {
+            case .notAllowed:
+                "This daemon does not simulate sleeps."
+            case .notRunning(let name):
+                "\(name) is not running."
+            case .alreadySleeping(let name):
+                "\(name) is already in a simulated sleep."
+            case .durationOutOfRange(let seconds):
+                "A simulated sleep of \(seconds) seconds is outside 1 to 600 seconds."
+            }
+        }
+
+        public var recoverySuggestion: String? {
+            switch self {
+            case .notAllowed:
+                "Only a test daemon registered with mawd install --allow-simulated-sleep under its "
+                    + "own --label simulates sleeps."
+            case .notRunning:
+                "Start the distribution first, for example with maw -d <name> -- true."
+            case .alreadySleeping:
+                "Wait for the first simulated sleep to end."
+            case .durationOutOfRange:
+                "Give a duration of 1 to 600 seconds."
+            }
         }
     }
 

@@ -57,6 +57,17 @@ import Testing
         #expect(agent.propertyList["StandardErrorPath"] as? String == "/tmp/logs/mawd.log")
     }
 
+    /// A test daemon registered with `--allow-simulated-sleep` gets it in its arguments; no other
+    /// daemon does.
+    @Test func passesTheSimulatedSleepOnlyWhenAllowed() {
+        let allowed = LaunchAgent(
+            label: "dev.maw.mawd.integration-test", program: "/tmp/mawd",
+            allowsSimulatedSleep: true)
+        #expect(allowed.arguments.last == "--allow-simulated-sleep")
+        let plain = LaunchAgent(label: "dev.maw.mawd.integration-test", program: "/tmp/mawd")
+        #expect(!plain.arguments.contains("--allow-simulated-sleep"))
+    }
+
     /// `--sample-interval-ms` and `--sample-with-info` are for the measurements only; no plist
     /// that `mawd install` writes carries them.
     @Test func neverPassesTheMeasurementOptions() {

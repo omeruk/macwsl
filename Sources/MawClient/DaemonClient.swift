@@ -269,6 +269,24 @@
             return summary
         }
 
+        /// For the tests only: pauses the running machine of the installed distribution that
+        /// `name` names for `seconds`, then resumes it and sets the clocks as after the Mac's wake
+        /// (docs/daemon.md, "Sleep and wake"). Returns once the machine has resumed, or at once
+        /// with the refusal.
+        public func simulateSleep(_ name: DistroName, seconds: Int) async throws(MawError)
+            -> SimulatedSleepOutcome
+        {
+            guard
+                case .simulatedSleep(let outcome) = try await send(
+                    .simulateSleep(name, seconds: seconds)
+                ).reply
+            else {
+                throw .daemonProtocolError(
+                    reason: "the reply to simulateSleep is not simulatedSleep")
+            }
+            return outcome
+        }
+
         /// Returns the first snapshot of the distributions whose sequence is greater than
         /// `after`, waiting for the next sample or change if there is none yet; pass 0 for the
         /// first. The first call makes this connection a watcher until it is closed, which keeps

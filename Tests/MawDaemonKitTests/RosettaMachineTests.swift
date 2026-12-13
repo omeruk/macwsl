@@ -124,6 +124,20 @@ import Testing
 
     /// The same failure with the share and without it, as when Virtualization.framework refuses
     /// the machine for another reason, is that error itself, with its message and suggested fix.
+    /// The clock, the pause, and the resume of the sleep handling reach the machine that
+    /// started; without them, a wake would set no distribution's clock.
+    @Test func passesTheClockPauseAndResumeOn() async throws {
+        let started = try SleepingMachine(Self.name.description)
+        let handle = try RosettaFallbackHandle(
+            machine: Self.machine, name: Self.name, withShare: { started },
+            withoutShare: { started }, failures: RosettaFailures(), log: LogLines().log)
+        try await handle.start()
+        #expect(await handle.setClock()?.adjusted == true)
+        try await handle.pause()
+        try await handle.resume()
+        #expect(started.clockCalls == 1 && started.pauses == 1 && started.resumes == 1)
+    }
+
     @Test func reportsTheSameErrorOnceAndRecordsNothing() async throws {
         let failures = RosettaFailures()
         let error = MawError.vmStartFailed(reason: "the disk")

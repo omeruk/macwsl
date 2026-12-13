@@ -62,6 +62,15 @@
         /// The features that the distribution's `/etc/maw.conf` turned off at this start, as the
         /// guest reported them: for display only.
         var featuresOff: [GuestFeature] { get }
+
+        /// Sets the guest's clock from the Mac's, as after a start, and returns what the agent
+        /// did; `nil` if it could not be asked, which is logged.
+        func setClock() async -> ClockAdjustment?
+        /// Pauses the machine for a simulated sleep: its processors stop, and its clocks with
+        /// them, as when the Mac sleeps.
+        func pause() async throws(MawError)
+        /// Resumes a paused machine.
+        func resume() async throws(MawError)
     }
 
     extension MachineHandle {
@@ -72,6 +81,13 @@
         public var startSettings: SettingsFile? { nil }
         public var shareState: MacShareState? { nil }
         public var featuresOff: [GuestFeature] { [] }
+        public func setClock() async -> ClockAdjustment? { nil }
+        public func pause() async throws(MawError) {
+            throw .vmFailed(reason: "this machine cannot be paused")
+        }
+        public func resume() async throws(MawError) {
+            throw .vmFailed(reason: "this machine cannot be resumed")
+        }
     }
 
     /// Counts what keeps a machine busy without a session (docs/decisions/0029-settings.md,

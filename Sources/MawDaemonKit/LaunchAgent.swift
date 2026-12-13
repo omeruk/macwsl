@@ -26,13 +26,18 @@
         /// The guest files of a test daemon, in place of the installed ones
         /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 12).
         public var kernelDirectory: URL?
+        /// For a test daemon: it carries out simulated sleeps
+        /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17).
+        public var allowsSimulatedSleep: Bool
 
         public init(
             label: String = DaemonInterface.defaultLabel, program: String,
             logDirectory: URL = MawPaths().logsDirectory, machineIdleTimeout: Int? = nil,
             daemonIdleTimeout: Int? = nil, imageCacheDirectory: URL? = nil,
-            settingsFile: URL? = nil, macShareHome: URL? = nil, kernelDirectory: URL? = nil
+            settingsFile: URL? = nil, macShareHome: URL? = nil, kernelDirectory: URL? = nil,
+            allowsSimulatedSleep: Bool = false
         ) {
+            self.allowsSimulatedSleep = allowsSimulatedSleep
             self.kernelDirectory = kernelDirectory
             self.macShareHome = macShareHome
             self.label = label
@@ -72,6 +77,9 @@
             }
             if let kernelDirectory {
                 arguments += ["--kernel-directory", kernelDirectory.path(percentEncoded: false)]
+            }
+            if allowsSimulatedSleep {
+                arguments.append("--allow-simulated-sleep")
             }
             return arguments
         }

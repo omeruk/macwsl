@@ -456,7 +456,8 @@
 
         /// Sets the guest's clock from the Mac's. A failure is only logged: the guest's own time
         /// synchronization goes on either way.
-        func setClock() async {
+        @discardableResult
+        public func setClock() async -> ClockAdjustment? {
             let client = virtualMachine.agentClient(
                 connectTimeout: Self.sampleTimeout, replyTimeout: Self.sampleTimeout)
             do throws(MawError) {
@@ -465,9 +466,19 @@
                 log.notice(
                     "\(machine): its clock was \(milliseconds) ms off"
                         + (adjustment.adjusted ? " and was set" : ""))
+                return adjustment
             } catch {
                 log.notice("\(machine): its clock was not set: \(error.description)")
+                return nil
             }
+        }
+
+        public func pause() async throws(MawError) {
+            try await virtualMachine.pause()
+        }
+
+        public func resume() async throws(MawError) {
+            try await virtualMachine.resume()
         }
 
         /// Opens the interop channel, last and on a task of its own, off the path of every

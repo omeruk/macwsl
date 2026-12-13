@@ -176,12 +176,47 @@ import XPC
         #expect(try InterfaceCoding.decode(DaemonEvent.self, from: message, as: .client) == event)
     }
 
-    /// Version 12 adds `setRosetta`, `rosettaSet`, each distribution's and the import's
-    /// `rosetta`, `DaemonStatus.settings`, `SessionInfo.settingsWarnings`, and
-    /// `PortForwarding.off` (docs/decisions/0029-settings.md); version 11 added
-    /// `DaemonStatus.rosetta` (docs/decisions/0028-rosetta.md).
-    @Test func isInterfaceVersion14() {
-        #expect(DaemonInterface.version == 14)
+    /// Version 15 adds `simulateSleep` and `simulatedSleep`
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17). Version 12 added
+    /// `setRosetta`, `rosettaSet`, each distribution's and the import's `rosetta`,
+    /// `DaemonStatus.settings`, `SessionInfo.settingsWarnings`, and `PortForwarding.off`
+    /// (docs/decisions/0029-settings.md); version 11 added `DaemonStatus.rosetta`
+    /// (docs/decisions/0028-rosetta.md).
+    @Test func isInterfaceVersion15() {
+        #expect(DaemonInterface.version == 15)
+    }
+
+    /// The simulated sleep's request, its result, and each refusal survive the coding, and each
+    /// refusal has a message and a suggested fix.
+    @Test func carriesTheSimulatedSleep() throws {
+        let name = try DistroName("Ubuntu-24.04")
+        let request = DaemonRequest.simulateSleep(name, seconds: 30)
+        #expect(
+            try InterfaceCoding.decode(
+                DaemonRequest.self, from: try InterfaceCoding.encode(request), as: .daemon)
+                == request)
+        let refusals: [SimulatedSleepRefusal] = [
+            .notAllowed, .notRunning(name), .alreadySleeping(name),
+            .durationOutOfRange(seconds: 601),
+        ]
+        let outcomes: [SimulatedSleepOutcome] =
+            [
+                .slept(
+                    SimulatedSleepResult(
+                        pausedMilliseconds: 30_012, offsetNanoseconds: 30_005_000_000,
+                        clockSet: true, correctionMilliseconds: 3,
+                        resumedAtUptimeNanoseconds: 123_456_789))
+            ] + refusals.map { .refused($0) }
+        for outcome in outcomes {
+            let reply = DaemonReply.simulatedSleep(outcome)
+            let message = try InterfaceCoding.encode(reply)
+            #expect(
+                try InterfaceCoding.decode(DaemonReply.self, from: message, as: .client) == reply)
+        }
+        for refusal in refusals {
+            #expect(refusal.errorDescription?.isEmpty == false)
+            #expect(refusal.recoverySuggestion?.isEmpty == false)
+        }
     }
 
     @Test func carriesTheSettingsAndTheRosettaSwitch() throws {

@@ -216,9 +216,10 @@ struct Serve: AsyncParsableCommand {
         if let file = settingsReader.file {
             log.notice("reading the settings from \(file.path(percentEncoded: false))")
         }
-        // Uptimes count time asleep; the idle timers do not (decision 7).
+        // Uptimes count time asleep; the idle timers do not (decision 7), and stand still from
+        // the Mac's willSleep until its wake.
         let clock = ContinuousClock()
-        let idleClock = SuspendingClock()
+        let idleClock = PausableClock(base: SuspendingClock())
         let lifetime = DaemonLifetime(
             clock: clock, idleClock: idleClock,
             readIdleTimeout: { [settings] in
@@ -268,6 +269,25 @@ struct Serve: AsyncParsableCommand {
                 withoutSessionHold: withoutSessionHold),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
+        // Sleep and wake (decisions 13 to 17 of decision record 0030): the idle timers stand
+        // still from willSleep until the wake, and each wake and clock gap sets the clocks.
+        let sleep = SleepCoordinator(timers: idleClock, registry: registry, log: log)
+        let powerMonitor = await MainActor.run {
+            PowerNotificationMonitor(
+                willSleep: { Task { await sleep.willSleep() } },
+                didWake: { Task { await sleep.didWake() } })
+        }
+        // Its own observer of the unlock, which also a test daemon without the lock monitor
+        // above has: one of the fallbacks when didWake does not arrive.
+        let unlockMonitor = await MainActor.run {
+            ScreenLockMonitor { locked in
+                if !locked { Task { await sleep.screenUnlocked() } }
+            }
+        }
+        defer { withExtendedLifetime((powerMonitor, unlockMonitor)) {} }
+        Task {
+            await ClockGapDetector.watch { gap in await sleep.clockGap(gap) }
+        }
         let sampler = FigureSampler(
             clock: clock, registry: registry, store: store, kernelDirectory: kernelDirectory,
             interval: sampleInterval.map { .milliseconds($0) }
@@ -333,7 +353,8 @@ struct Serve: AsyncParsableCommand {
                         availability: rosettaPlatform.availability(),
                         translationIsPartOfMacOS: rosettaPlatform.translationIsPartOfMacOS,
                         shareFailures: rosettaFailures.all.filter { store.isInstalled($0) })
-            }, settings: settingsReader)
+            }, settings: settingsReader, sleep: sleep,
+            allowsSimulatedSleep: settings.allowSimulatedSleep)
 
         let signals = SignalMonitor([SIGTERM, SIGINT, SIGHUP])
         Task {
@@ -419,6 +440,11 @@ struct DaemonSettings: ParsableArguments {
     @Option(name: .customLong("kernel-directory"), help: .hidden)
     var kernelDirectory: String?
 
+    /// For a test daemon only: it carries out the `simulateSleep` request, which pauses one of
+    /// its machines (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17).
+    @Flag(name: .customLong("allow-simulated-sleep"), help: .hidden)
+    var allowSimulatedSleep = false
+
     func validate() throws {
         do {
             _ = try DaemonLabel(label)
@@ -440,6 +466,11 @@ struct DaemonSettings: ParsableArguments {
             throw ValidationError(
                 "--kernel-directory is only for a test daemon under its own --label; "
                     + "\(DaemonInterface.defaultLabel) always uses the installed guest files.")
+        }
+        if allowSimulatedSleep, label == DaemonInterface.defaultLabel {
+            throw ValidationError(
+                "--allow-simulated-sleep is only for a test daemon under its own --label; "
+                    + "\(DaemonInterface.defaultLabel) never pauses its machines.")
         }
         for (name, value) in [
             ("--machine-idle-timeout", machineIdleTimeout),

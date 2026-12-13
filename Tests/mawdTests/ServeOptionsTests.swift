@@ -181,4 +181,29 @@ import Testing
         let directory = try #require(serve.settings.kernelDirectoryOverride)
         #expect(directory.path(percentEncoded: false).hasPrefix("/"))
     }
+
+    /// `--allow-simulated-sleep` is for a test daemon only: `dev.maw.mawd` refuses it, whether
+    /// its label is given or left at its default
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17).
+    @Test func refusesSimulatedSleepForMawsOwnLabel() throws {
+        let refusal =
+            "--allow-simulated-sleep is only for a test daemon under its own --label; "
+            + "dev.maw.mawd never pauses its machines."
+        for command in ["serve", "install"] {
+            #expect(failure(command, "--allow-simulated-sleep") == refusal)
+            #expect(
+                failure(command, "--label", "dev.maw.mawd", "--allow-simulated-sleep") == refusal)
+            #expect(
+                failure(
+                    command, "--label", "dev.maw.mawd.integration-test", "--allow-simulated-sleep")
+                    == nil)
+        }
+        let serve = try #require(
+            try Mawd.parseAsRoot([
+                "serve", "--label", "dev.maw.mawd.integration-test", "--allow-simulated-sleep",
+            ]) as? Serve)
+        #expect(serve.settings.allowSimulatedSleep)
+        let plain = try #require(try Mawd.parseAsRoot(["serve"]) as? Serve)
+        #expect(!plain.settings.allowSimulatedSleep)
+    }
 }

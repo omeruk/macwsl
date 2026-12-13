@@ -107,6 +107,8 @@
         private var forwardingListener: (VZVirtioSocketListener, DialBackListenerDelegate)?
         private var interopListener: (VZVirtioSocketListener, DialBackListenerDelegate)?
         private var hasStarted = false
+        /// Whether `pause()` paused the machine, for a simulated sleep.
+        private var isPaused = false
         private var stopWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
         private let logger = Logger.virtualization
 
@@ -241,6 +243,8 @@
             guard machine != nil, state == .running || state == .starting else {
                 return .alreadyStopped
             }
+            // A paused guest cannot answer the agent's request or power off.
+            if isPaused { try? await resume() }
             let clock = ContinuousClock()
             let start = clock.now
             transition(to: .stopping)
@@ -325,6 +329,46 @@
             guard stopped, self.machine != nil else { return }
             console.note("shutdown: forced at once because \(reason)")
             didStop(.stopped)
+        }
+
+        // MARK: Pausing
+
+        /// Pauses the running machine for a simulated sleep: its processors, and with them the
+        /// guest's clocks, stop until `resume()`, as when the Mac sleeps.
+        public func pause() async throws(MawError) {
+            guard let machine, state == .running, !isPaused else {
+                throw .vmFailed(reason: "\(name) is not running")
+            }
+            guard machine.canPause else {
+                throw .vmFailed(reason: "Virtualization.framework cannot pause \(name) now")
+            }
+            do {
+                try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<Void, any Error>) in
+                    machine.pause { result in continuation.resume(with: result) }
+                }
+            } catch {
+                throw VirtualizationErrors.map(error, during: .run)
+            }
+            isPaused = true
+            console.note("paused")
+        }
+
+        /// Resumes a machine that `pause()` paused.
+        public func resume() async throws(MawError) {
+            guard let machine, isPaused else {
+                throw .vmFailed(reason: "\(name) is not paused")
+            }
+            do {
+                try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<Void, any Error>) in
+                    machine.resume { result in continuation.resume(with: result) }
+                }
+            } catch {
+                throw VirtualizationErrors.map(error, during: .run)
+            }
+            isPaused = false
+            console.note("resumed")
         }
 
         private func noteCleanStop(after elapsed: Duration, via request: StopRequest)
@@ -466,6 +510,7 @@
 
         /// Enters a final state, wakes everyone waiting for the stop, and releases the machine.
         private func didStop(_ finalState: State) {
+            isPaused = false
             transition(to: finalState)
             dialBackGate.close()
             forwardingGate.close()
