@@ -243,4 +243,46 @@ struct SettingsMeasurements {
         Self.report("1,000 flushed files, diskSync = full", times["full"] ?? [])
         Self.report("1,000 flushed files, diskSync = fsync", times["fsync"] ?? [])
     }
+
+    /// The guest's clock after a simulated sleep of 30 s
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decisions 16 and 17), five times:
+    /// the offset read within 1 s of the resume (target: under 50 ms), and the time from the
+    /// resume to the agent's correction (reported). Each offset is the guest's time, read
+    /// through an open session, less the midpoint of two Mac readings that bracket it; half
+    /// their difference is its uncertainty, and the target holds when the offset's size plus
+    /// that uncertainty is under 50 ms.
+    @Test func measuresTheClockAfterASimulatedSleep() async throws {
+        let reader = try await maw.clockReader()
+        var offsets: [Double] = []
+        var bounds: [Double] = []
+        var corrections: [Double] = []
+        var readings: [Double] = []
+        for run in 1...Self.runs {
+            let before = try await reader.read()
+            let result = try await maw.simulateSleep(seconds: SleepIntegrationTests.sleepSeconds)
+                .get()
+            let reading = try await reader.read()
+            let correction = try #require(result.correctionMilliseconds, "the agent was not asked")
+            let sinceResume =
+                Double(reading.uptimeNanoseconds - result.resumedAtUptimeNanoseconds) / 1e6
+            print(
+                "measurement: run \(run): before, \(before); paused for "
+                    + "\(result.pausedMilliseconds) ms; after, \(reading), read "
+                    + "\(String(format: "%.1f", sinceResume)) "
+                    + "ms after the resume; the agent found "
+                    + "\((result.offsetNanoseconds ?? 0) / 1_000_000) ms and set the clock "
+                    + "\(correction) ms after the resume")
+            offsets.append(reading.offset * 1e3)
+            bounds.append(reading.bound * 1e3)
+            corrections.append(Double(correction))
+            readings.append(sinceResume)
+        }
+        await reader.close()
+        Self.report("offset after a simulated sleep of 30 s", offsets)
+        Self.report("offset size plus uncertainty", bounds)
+        Self.report("time from the resume to the correction", corrections)
+        Self.report("time from the resume to the reading", readings)
+        #expect(bounds.allSatisfy { $0 < 50 }, "\(bounds)")
+        #expect(readings.allSatisfy { $0 < 1_000 }, "\(readings)")
+    }
 }

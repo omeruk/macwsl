@@ -5,6 +5,11 @@
 //
 // Usage: maw-integration-probe <distribution>
 //        maw-integration-probe --watch
+//        maw-integration-probe --simulate-sleep <distribution> <seconds>
+//
+// With --simulate-sleep, it opens no session: it sends one `simulateSleep` request and prints
+// `slept <JSON>` with the result, `refused <JSON>` with the refusal, or `failed <message>`, and
+// exits.
 //
 // With --watch, it opens no session: it prints `watching <time>` just before it connects, then
 // repeats `watchDistributions` and prints each snapshot as `snapshot <time> <JSON>`, where <time> is `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` when the
@@ -190,6 +195,26 @@
         }
     }
 
+    /// `--simulate-sleep`: one simulated sleep, and its outcome.
+    func simulateSleep(_ distribution: DistroName, seconds: Int) async -> Never {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        do {
+            let client = try await DaemonClient.connect(label: testDaemonLabel)
+            let outcome = try await client.simulateSleep(distribution, seconds: seconds)
+            client.close()
+            switch outcome {
+            case .slept(let result):
+                respond("slept \(String(decoding: try encoder.encode(result), as: UTF8.self))")
+            case .refused(let refusal):
+                respond("refused \(String(decoding: try encoder.encode(refusal), as: UTF8.self))")
+            }
+            exit(0)
+        } catch {
+            fail("\(error)")
+        }
+    }
+
     guard ProcessInfo.processInfo.environment["MAW_DAEMON_LABEL"] == testDaemonLabel else {
         fail("MAW_DAEMON_LABEL must be \(testDaemonLabel); the probe talks only to the test daemon")
     }
@@ -197,8 +222,18 @@
     if arguments == ["--watch"] {
         await watch()
     }
+    if arguments.first == "--simulate-sleep" {
+        let rest = Array(arguments.dropFirst())
+        guard rest.count == 2, let name = try? DistroName(rest[0]), let seconds = Int(rest[1])
+        else {
+            fail("usage: maw-integration-probe --simulate-sleep <distribution> <seconds>")
+        }
+        await simulateSleep(name, seconds: seconds)
+    }
     guard arguments.count == 1, let distribution = try? DistroName(arguments.first ?? "") else {
-        fail("usage: maw-integration-probe <distribution> | --watch")
+        fail(
+            "usage: maw-integration-probe <distribution> | --watch | "
+                + "--simulate-sleep <distribution> <seconds>")
     }
     // The session's connection may close before a write; that must not end the probe.
     signal(SIGPIPE, SIG_IGN)

@@ -10,13 +10,16 @@ extension MawIntegration {
     /// Registers the test daemon again with `mawd serve` options that `mawd install` does not
     /// accept: the plist that `mawd install` would write, with `options` added. The daemon
     /// restarts. Without `machineIdleTimeout`, the settings file's `vmIdleTimeout` applies.
-    func registerDaemon(_ options: [String], machineIdleTimeout: Int?? = .none) async throws {
+    /// `allowsSimulatedSleep` is false only for the test of the refusal.
+    func registerDaemon(
+        _ options: [String], machineIdleTimeout: Int?? = .none, allowsSimulatedSleep: Bool = true
+    ) async throws {
         let mawd = try #require(Self.environment["MAWD_PATH"])
         let agent = LaunchAgent(
             label: label, program: mawd, logDirectory: logDirectory,
             machineIdleTimeout: machineIdleTimeout ?? self.machineIdleTimeout,
             imageCacheDirectory: imageCache, settingsFile: settingsFile,
-            kernelDirectory: Self.testKernelDirectory)
+            kernelDirectory: Self.testKernelDirectory, allowsSimulatedSleep: allowsSimulatedSleep)
         var list = agent.propertyList
         // Always with the test pasteboard, the recording opener, and the session file, so that
         // no registration of the test daemon reaches the owner's clipboard or opens anything
@@ -75,7 +78,7 @@ extension MawIntegration {
             logDirectory.path(percentEncoded: false), "--machine-idle-timeout",
             String(machineIdleTimeout), "--image-cache-directory",
             imageCache.path(percentEncoded: false), "--settings-file",
-            settingsFile.path(percentEncoded: false),
+            settingsFile.path(percentEncoded: false), "--allow-simulated-sleep",
         ]
         install.arguments? += Self.kernelDirectoryOptions("--kernel-directory")
         try install.run()
