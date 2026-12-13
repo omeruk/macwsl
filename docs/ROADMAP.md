@@ -21,7 +21,7 @@ pass on a real Apple Silicon Mac.
 | 11b | Linux sessions in the app    | Distribution tabs and profiles, the distributions screen's list and actions, through the daemon | Done    |
 | 11c | Distributions screen figures | Live memory, CPU, disk, uptime, and kernel, the details box, and the memory chart | Done    |
 | 11 | Terminal app                   | SwiftUI + SwiftTerm app: tabs, distro profiles, themes, settings         | Done    |
-| 12 | Configuration and lifecycle    | `.mawconfig`, `maw.conf`, idle shutdown, sleep/wake clock sync, a `.mawconfig` setting to choose `.fsync` disk synchronization ([0013](decisions/0013-systemd-and-the-agent.md)) | Planned |
+| 12 | Configuration and lifecycle    | `.mawconfig`, `maw.conf`, idle shutdown, sleep/wake clock sync, a `.mawconfig` setting to choose `.fsync` disk synchronization ([0013](decisions/0013-systemd-and-the-agent.md)) | Done    |
 | 12b | Hardening                    | Close the limitations recorded in [`docs/known-limitations.md`](known-limitations.md), long-running and sleep/wake soak tests, `docs/security.md` review, beta testing | Planned |
 | 13 | Packaging and release          | Signed, notarized app; Homebrew cask; auto-update                        | Planned |
 
@@ -36,4 +36,6 @@ directory at `/mnt/mac`, and the second (#35) translates the working directory, 
 shells in a directory with `systemd-logind`, and adds `mawpath`. Phase 08 is delivered in two
 pull requests: the first (#36) forwards `localhost`, and the second (#37) answers the guest's
 DNS with the Mac's resolver. Phase 09 is delivered in two pull requests: the first (#41) runs Mac
-programs from Linux, and the second (#45) adds the clipboard and `open`.
+programs from Linux, and the second (#45) adds the clipboard and `open`. Phase 12 is delivered in
+four pull requests: the first (#54) adds the settings, the second (#55) the Mac share,
+the third (#56) the guest's settings and the boot, and the fourth (#57) sleep and wake.

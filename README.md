@@ -593,8 +593,9 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
   also with `--import`, store `true` or `false` for that distribution, whatever `~/.mawconfig`
   says; `maw --list --verbose` shows the values in effect.
 - **What keeps a machine running.** A session, an open connection to a forwarded port, or a
-  running Mac program, clipboard, or open request. A server that only listens does not, and the
-  time while the Mac sleeps does not count.
+  running Mac program, clipboard, or open request. A server that only listens does not. The idle
+  timeout stands still from the moment the Mac starts to go to sleep until it wakes, its brief
+  dark wakes included, and after the wake maw sets each running distribution's clock.
 - **Newer guest files.** A value of `swap` or `dnsTunneling` that the installed guest files cannot
   apply stops the start as a mistake does; `scripts/fetch-guest.sh` installs the current ones.
 - **The share of your home directory** (`macShare`):
@@ -652,6 +653,67 @@ command = "service postgresql start"
 
 [0029](docs/decisions/0029-settings.md) and [0030](docs/decisions/0030-guest-settings-and-lifecycle.md)
 describe the design.
+
+### VS Code Remote-SSH
+
+VS Code's Remote-SSH extension, and any ssh client, can work in a distribution through an ssh
+server that you install in it. maw installs nothing for this, on the Mac or in Linux. The
+examples use `Ubuntu-24.04`; `MAW` stands for maw's full path, which `command -v maw` prints,
+because VS Code may start ssh without your shell's `PATH`.
+
+**In the distribution.** First a drop-in that keeps the server on Linux's own loopback address
+and refuses passwords, then the server. Without the drop-in, the server listens on every address
+of the distribution, including the one that every user of your Mac can reach, and accepts
+passwords:
+
+```sh
+maw -d Ubuntu-24.04 -u root -e sh -c 'mkdir -p /etc/ssh/sshd_config.d &&
+  printf "ListenAddress 127.0.0.1\nPasswordAuthentication no\n" > /etc/ssh/sshd_config.d/maw-local.conf'
+maw -d Ubuntu-24.04 -u root -e apt-get update
+maw -d Ubuntu-24.04 -u root -e apt-get install -y openssh-server
+```
+
+**A key.** Create one on the Mac, and add its public half to your Linux account:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/maw_ubuntu
+maw -d Ubuntu-24.04 -e sh -c 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys' < ~/.ssh/maw_ubuntu.pub
+```
+
+**(b) Through maw, the recommended way.** Add this to `~/.ssh/config`, with your Linux user name
+and maw's full path:
+
+```
+Host maw-ubuntu
+    User <your Linux user>
+    IdentityFile ~/.ssh/maw_ubuntu
+    IdentitiesOnly yes
+    ProxyCommand /path/to/maw -d Ubuntu-24.04 -e nc 127.0.0.1 22
+```
+
+`ssh maw-ubuntu` then connects, and VS Code lists `maw-ubuntu` under "Remote-SSH: Connect to
+Host…". The connection is a maw session: it opens no port on the Mac, works with `localhost`
+forwarding switched off, starts the distribution if it is stopped, and keeps it running while VS
+Code is connected.
+
+**(a) Through `localhost` forwarding.** The server can also listen on a second port of 1024 or
+above, which maw forwards to the Mac while the distribution runs:
+
+```sh
+maw -d Ubuntu-24.04 -u root -e sh -c 'printf "Port 22\nPort 2222\n" >> /etc/ssh/sshd_config.d/maw-local.conf &&
+  systemctl daemon-reload && systemctl restart ssh.socket'
+ssh -p 2222 -i ~/.ssh/maw_ubuntu <your Linux user>@localhost
+```
+
+Every user of your Mac can reach a forwarded port, so the key is then the only protection. The
+distribution must already be running, as with any forwarded server, and a connection keeps it
+running.
+
+**Removing it.** `maw -d Ubuntu-24.04 -u root -e apt-get purge -y openssh-server`, then delete
+`/etc/ssh/sshd_config.d/maw-local.conf`, which the package does not own, the key's line in
+`~/.ssh/authorized_keys`, and the `Host` entry.
+[docs/security.md](docs/security.md), "ssh into a distribution", describes who can reach the
+server.
 
 ## Booting the guest on your Mac
 

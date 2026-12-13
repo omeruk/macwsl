@@ -20,21 +20,27 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
-## Phase 12: Configuration and lifecycle
-
-- **What a request to run a Mac program sees while the Mac sleeps is not measured.**
-  - **Seen:** Nothing handles sleep. A request made just before the Mac sleeps is expected to
-    wait until it wakes, and a running Mac program to go on afterwards; neither was measured.
-  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "The security model",
-    item 8.
-  - **Phase:** 12.
-- **What a clipboard or open request sees while the Mac sleeps is not measured.**
-  - **Seen:** Nothing handles sleep. The machine pauses while the Mac sleeps; a request made just
-    before is expected to be answered after the wake, and refused if the screen is locked by
-    then. Neither was measured.
-  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5.
-  - **Phase:** 12, with sleep and wake.
 ## Phase 12b: Hardening
+
+- **An open request across a sleep is not measured on its own.**
+  - **Seen:** Phase 12 measured paste across the owner's sleep: it was refused with "the Mac's
+    screen is locked" from the sleep until the unlock, and worked afterwards. Open requests go
+    through the same gate, `SessionGate`, and are expected to behave the same, but none was made
+    across a sleep.
+  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5;
+    [decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), Context.
+  - **Phase:** 12b. An open request in a later sleep procedure, with the test daemon's recording
+    opener, would measure it without opening anything on the Mac.
+- **A dark wake longer than five minutes resumes the idle timers.**
+  - **Seen:** The idle timers stand still from `willSleep` until `didWake`. If `didWake` does not
+    arrive, they go on after five minutes awake without a clock gap, so that a lost notification
+    cannot keep every machine running for ever. A dark wake that lasts longer than five minutes
+    would therefore let them run before the Mac wakes, as on `main` before pull request D. The
+    dark wakes in phase 12's measurement lasted about 10 to 12 seconds.
+  - **Evidence:** [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
+    decision 13; `SleepCoordinator.wakeFallback` in `Sources/MawDaemonKit/SleepCoordinator.swift`.
+  - **Phase:** 12b. Recording the dark wakes' lengths over longer sleeps would show whether five
+    minutes is ever reached.
 
 - **A file that a session writes in `/tmp` early in a boot is deleted.**
   - **Seen:** Sessions wait for systemd-binfmt only, and start about 0.3 s into the boot. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
@@ -534,18 +540,22 @@ from `main`.
     "Verification".
   - **Phase:** 12b. Repeating the test on a loaded machine with the shell's output and the
     session's state recorded at the deadline would show which of the two it is.
-- **`LocalShellSessionTests.reportsAForegroundProcess` failed once in CI to get a
-  pseudo-terminal.**
+- **`LocalShellSessionTests` failed twice in CI to get a pseudo-terminal.**
   - **Seen:** In CI run 47682219351, at `a335e79` on `main`, job "Terminal app", step `swift test
     -Xswiftc -warnings-as-errors --skip "/Latency/"`, the log shows:
     `✘ Test reportsAForegroundProcess() recorded an issue at LocalShellSessionTests.swift:83:6:
     Caught error: .startFailed(reason: "no pseudo-terminal is available: Device not
-    configured")`. The local shell's session did not start, because opening a pseudo-terminal
-    failed with `ENXIO`; the other 289 tests of the run passed. The cause is not known: the
+    configured")`. In the first attempt of CI run 49066168663, at `e229509` on `main`, job
+    "Terminal app", `theShellsControllingTerminalIsThePseudoTerminal(_:)` failed at
+    `LocalShellSessionTests.swift:128` with "no pseudo-terminal is available: Device not
+    configured"; the second attempt passed. Each time the local shell's session did not start,
+    because opening a pseudo-terminal failed with `ENXIO`; the other 289 tests of the first run
+    passed. The cause is not known: the
     runner may have run out of pseudo-terminals while other tests held theirs, or failed to
     give one for another reason.
-  - **Evidence:** CI run 47682219351, job "Terminal app";
-    `App/MawTerminalKit/Tests/MawTerminalKitTests/LocalShellSessionTests.swift:83`.
+  - **Evidence:** CI run 47682219351, job "Terminal app"; CI run 49066168663, first attempt, job
+    "Terminal app";
+    `App/MawTerminalKit/Tests/MawTerminalKitTests/LocalShellSessionTests.swift:83` and `:128`.
   - **Phase:** 12b. Recording how many pseudo-terminals the test process holds when a start
     fails, and the runner's limit, would show whether the tests exhaust them.
 

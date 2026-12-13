@@ -7,7 +7,35 @@
 
 Pull requests A and B of phase 12 gave the Mac its settings ([0029](0029-settings.md)). This
 record holds the decisions of pull request C: `/etc/maw.conf`, `swap`, `dnsTunneling`, the clock
-at a start, and the sessions' wait for systemd-binfmt. Pull request D adds sleep and wake.
+at a start, and the sessions' wait for systemd-binfmt (decisions 1 to 12). Decisions 13 to 18
+are pull request D's: sleep and wake, and VS Code's Remote-SSH.
+
+Phase 12's Part 1 measured the owner's sleep procedure, an Apple-menu sleep of seven minutes
+with a distribution running, a test daemon, and four dark wakes:
+
+- **Notifications.** NSWorkspace's `willSleep` and IOKit's `kIOMessageSystemWillSleep` arrived
+  together, on the main thread, five seconds before the sleep. At the wake, IOKit's
+  `kIOMessageSystemWillPowerOn` and `kIOMessageSystemHasPoweredOn` came first, then
+  NSWorkspace's `didWake`. The dark wakes, of about 10 to 12 seconds each, brought no
+  notification. A check of the difference between `ContinuousClock` and `SuspendingClock` every
+  few seconds saw each of them, as gaps of 139.1, 92.3, 38.6, and 25.9 seconds, and 65.4
+  seconds before the wake.
+- **The guest's clock** stood still while the Mac slept. It was 30.6 ms behind before the sleep,
+  139.2, 231.5, and 296.0 seconds behind after the dark wakes, and 361.4 seconds behind after the
+  wake: each time the sum of the gaps so far. Two minutes after the wake it was still 361.4
+  seconds behind, because systemd-timesyncd's poll interval of 4 minutes 16 seconds runs on the
+  guest's clock too.
+- **What ran across the sleep** went on: an open session, a running `mac /bin/sleep 600`, a
+  `mac /bin/sleep 3` always in flight and a loop of `mac /usr/bin/true`, all 85 DNS queries, and
+  a forwarded connection pinged every second. `pbpaste` was refused with "the Mac's screen is
+  locked" from the sleep until the unlock, and worked afterwards.
+- **The idle timers.** A machine idle for about a minute was stopped "because it was idle" at
+  the first dark wake (0029, Context).
+- **A paused machine.** `VZVirtualMachine.pause()` for 30 seconds took 12 ms, and the resume
+  2 ms. The guest's `CLOCK_REALTIME`, `CLOCK_MONOTONIC`, and `CLOCK_BOOTTIME` all stood still
+  during the pause, so the guest's clock was 30,688 ms behind 123 ms after the resume, as after
+  a sleep. Forwarding, DNS, a Mac program, and the open session survived the pause. Setting the
+  clock with `clock_settime` took 0.013 to 0.059 ms in the guest.
 
 ## Decision
 
@@ -84,8 +112,53 @@ at a start, and the sessions' wait for systemd-binfmt. Pull request D adds sleep
 12. **A test daemon can start other guest files** with the hidden `--kernel-directory`
     (`MAW_TEST_KERNEL_DIRECTORY` for `scripts/integration-test.sh`), which `dev.maw.mawd` refuses.
 
+13. **The idle timers stand still from `willSleep` until the wake.** The machines' and the
+    daemon's idle timers run on a clock that stops at `willSleep` and goes on at `didWake`
+    (`PausableClock`, over `SuspendingClock`). Each timer keeps the time it had left, and one that
+    would start meanwhile starts when the clock goes on. If `didWake` does not arrive, the clock
+    goes on at the screen's unlock notification, or after five minutes awake without a clock
+    gap, whichever comes first; a dark wake in Part 1 lasted 10 to 12 seconds, and each gap
+    starts the five minutes again. A machine is therefore never stopped as idle in a dark wake.
+    0029, decision 7, still holds: `never` is allowed, and what keeps a machine busy keeps it
+    running.
+
+14. **How the daemon learns of a sleep.** It observes NSWorkspace's `willSleep` and `didWake` on
+    the main thread, which the daemon runs for 0026's lock notifications. A clock gap is a source
+    of its own, because dark wakes bring no notification: every 2 seconds on `ContinuousClock`,
+    so that the first check after a wake comes at once, the daemon compares how far
+    `ContinuousClock` and `SuspendingClock` have advanced since the last check. They differ only
+    by time asleep, and the guest's clock falls behind by about the gap, so a gap above 25 ms,
+    the threshold of decision 9, counts as a sleep. IOKit's power messages, which can also
+    delay a sleep, are not used.
+
+15. **Nothing is done before a sleep.** Machines are not paused or stopped at `willSleep`:
+    everything that ran across the sleep in Part 1 went on, and the guest's clock stands still
+    while the Mac sleeps whatever the daemon does.
+
+16. **`setClock` after `didWake` and after each clock gap**, to every running machine at once,
+    with the threshold of decision 9, which stays at 25 ms: a running guest's clock differed by
+    1 to 15 ms in Part 1. A wake that both `didWake` and a gap report sends two requests; the
+    second finds the clock set and leaves it. A stopped machine gets none, and a machine that is
+    starting sets its clock at the end of its start, as before.
+
+17. **The simulated sleep.** A test daemon registered with the hidden `--allow-simulated-sleep`,
+    which `mawd install` and `mawd serve` refuse for `dev.maw.mawd`, carries out the request
+    `simulateSleep(name, seconds)` (daemon interface version 15): it stops the idle timers,
+    pauses the machine for 1 to 600 seconds, resumes it, and sets the clocks as after `didWake`.
+    The resume follows the pause even when the client leaves. Its refusals are a typed
+    `SimulatedSleepRefusal` in `MawXPC`, not a `MawError` case, so that no guest file changes.
+    No automated test puts the Mac to sleep; the owner's acceptance check does.
+
+18. **VS Code's Remote-SSH** reaches a distribution through an ssh server that the user installs
+    in it. README.md documents two ways, (b) first: a `ProxyCommand` that runs
+    `maw -d <distro> -e nc 127.0.0.1 22`, which opens no port on the Mac and keeps the machine
+    running while VS Code is connected; and (a), sshd on a second port of 1024 or above, which
+    `localhost` forwarding makes reachable at `localhost:<port>` to every user of the Mac. For
+    both, a drop-in in `/etc/ssh/sshd_config.d/` limits sshd to `127.0.0.1` and turns password
+    authentication off. maw installs nothing for VS Code on the Mac or in the guest.
+
 ## Consequences
 
-- The guest protocol is version 13 and the daemon interface version 14, so the guest files and
-  `mawd` must be installed together.
+- The guest protocol is version 13 and, from pull request D, the daemon interface version 15,
+  so the guest files and `mawd` must be installed together. D changes no guest file.
 - A cold start takes as long as systemd-binfmt needs; the pull request records the measurement.
