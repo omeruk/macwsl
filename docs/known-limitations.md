@@ -42,6 +42,19 @@ from `main`.
   - **Phase:** 12b. Recording the dark wakes' lengths over longer sleeps would show whether five
     minutes is ever reached.
 
+- **Three review notes on the test daemon's simulated sleep remain open.**
+  - **Seen:** The second `/code-review` of phase 12's pull request D found these; each concerns
+    only the simulated sleep, which only a test daemon carries out, or its tests:
+    - a machine that starts to stop just after the daemon checks that it runs makes the request
+      fail with "is not running" instead of the refusal `notRunning`;
+    - the figure sampler and the clock requests still try to reach the agent of a paused
+      machine, and each attempt waits 1 s before it fails;
+    - the negative checks of `PausableClockTests` and `IdleTimersAsleepTests` read effects that
+      arrive a few task switches after `TestClock.advance`, so they would also pass if a timer
+      fired early.
+  - **Evidence:** Pull request D's description, "Notes for reviewers".
+  - **Phase:** 12b. The sampler and the clock requests can skip a paused machine, and the
+    tests can check `TestClock.sleeperCount`, which `advance` updates at once.
 - **A command that starts a distribution runs before the distribution's services have started.**
   - **Seen:** Sessions do not wait for the boot, apart from systemd-binfmt, so a command that
     starts a stopped distribution runs about 0.3 s into the boot. In phase 12's ssh trial,
