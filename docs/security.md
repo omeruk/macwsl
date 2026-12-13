@@ -998,8 +998,8 @@ started.
   (`kCGSessionOnConsoleKey`), or a missing session dictionary, refuses too. macOS itself opens
   URLs while the screen is locked (decision record 0026). When the two signals disagree for
   5 seconds or more, `mawd.log` says so. When the screen locks with a sleep, these requests are
-  refused until the unlock, as phase 12 measured for paste; fast user switching, and an open
-  request across a sleep on its own, were not measured.
+  refused until the unlock, as phase 12 measured for paste; fast user switching, and a copy or
+  open request across a sleep on its own, were not measured.
 - **The opener reads a file as `mawd`.** To find a Mach-O header, the daemon reads the first
   bytes of the file it is asked to open, with the privacy permissions that the owner gave
   `mawd`, as `/mnt/mac` does.
@@ -1075,8 +1075,8 @@ any Rosetta argument ([decision record 0029](decisions/0029-settings.md)).
 - The refusal of processes in containers was shown with `unshare` only; Docker was not
   available in the image.
 - The screen lock is read partly from an undocumented key, fast user switching was not
-  measured, and an open request across a sleep was not measured on its own (see "The clipboard
-  and opening, from Linux").
+  measured, and a copy or open request across a sleep was not measured on its own (see "The
+  clipboard and opening, from Linux").
 - **The agent's port while the agent restarts.**
   - **The window.** On a distribution's machine, systemd restarts the agent 100 ms after it
     exits (`Restart=always`, `RestartSec=100ms`, `Guest/initramfs/init`). Its vsock port, 19799

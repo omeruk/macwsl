@@ -384,7 +384,7 @@ on 2026-12-04. The only macOS prompt was the "App Background Activity" notice af
 - The four links stay on the distribution's disk and dangle while it does not run, as `mac`
   and `mawpath` do.
 - The lock key is undocumented, and in the daemon's first moments a lock relies on it alone.
-  Fast user switching was not measured, nor an open request across a sleep on its own
+  Fast user switching was not measured, nor a copy or open request across a sleep on its own
   ([known limitations](../known-limitations.md)).
 - `BROWSER` reaches maw's sessions and, since [0030](0030-guest-settings-and-lifecycle.md),
   systemd's services.

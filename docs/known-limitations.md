@@ -22,15 +22,16 @@ from `main`.
 
 ## Phase 12b: Hardening
 
-- **An open request across a sleep is not measured on its own.**
+- **A copy or open request across a sleep is not measured on its own.**
   - **Seen:** Phase 12 measured paste across the owner's sleep: it was refused with "the Mac's
-    screen is locked" from the sleep until the unlock, and worked afterwards. Open requests go
-    through the same gate, `SessionGate`, and are expected to behave the same, but none was made
-    across a sleep.
+    screen is locked" from the sleep until the unlock, and worked afterwards. Copy and open
+    requests go through the same gate, `SessionGate`, and are expected to behave the same, but
+    none was made across a sleep.
   - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5;
     [decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), Context.
-  - **Phase:** 12b. An open request in a later sleep procedure, with the test daemon's recording
-    opener, would measure it without opening anything on the Mac.
+  - **Phase:** 12b. A copy and an open request in a later sleep procedure, with the test daemon's
+    own pasteboard and recording opener, would measure them without writing the Mac's clipboard
+    or opening anything on the Mac.
 - **A dark wake longer than five minutes resumes the idle timers.**
   - **Seen:** The idle timers stand still from `willSleep` until `didWake`. If `didWake` does not
     arrive, they go on after five minutes awake without a clock gap, so that a lost notification
