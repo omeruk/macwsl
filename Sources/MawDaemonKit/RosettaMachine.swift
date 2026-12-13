@@ -205,5 +205,9 @@
         func resume() async throws(MawError) {
             try await active.resume()
         }
+
+        func pauseEnded() async {
+            await active.pauseEnded()
+        }
     }
 #endif

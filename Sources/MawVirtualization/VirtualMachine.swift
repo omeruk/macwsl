@@ -109,9 +109,12 @@
         private var hasStarted = false
         /// Whether `pause()` paused the machine, for a simulated sleep.
         private var isPaused = false
-        /// Whether a pause is in progress; a stop waits for it to finish.
+        /// Whether a pause or a resume is in progress; a stop waits for it to finish.
         private var pausing = false
-        private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
+        private var resuming = false
+        private var transitionWaiters: [CheckedContinuation<Void, Never>] = []
+        /// Those waiting in `pauseEnded()`.
+        private var pauseEndWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
         private var stopWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
         private let logger = Logger.virtualization
 
@@ -247,10 +250,10 @@
                 return .alreadyStopped
             }
             transition(to: .stopping)
-            // A paused guest cannot answer the agent's request or power off: a pause in progress
-            // is waited for, and a paused machine is resumed first.
-            if pausing {
-                await withCheckedContinuation { pauseWaiters.append($0) }
+            // A paused guest cannot answer the agent's request or power off: a pause or resume in
+            // progress is waited for, and a paused machine is resumed first.
+            while pausing || resuming {
+                await withCheckedContinuation { transitionWaiters.append($0) }
             }
             if let machine = self.machine, machine.state == .paused {
                 do throws(MawError) {
@@ -350,8 +353,11 @@
         /// Pauses the running machine for a simulated sleep: its processors, and with them the
         /// guest's clocks, stop until `resume()`, as when the Mac sleeps.
         public func pause() async throws(MawError) {
-            guard let machine, state == .running, !isPaused, !pausing else {
+            guard let machine, state == .running else {
                 throw .vmFailed(reason: "\(name) is not running")
+            }
+            guard !isPaused, !pausing, !resuming else {
+                throw .vmFailed(reason: "\(name) is already paused, or being paused or resumed")
             }
             guard machine.canPause else {
                 throw .vmFailed(reason: "Virtualization.framework cannot pause \(name) now")
@@ -359,9 +365,7 @@
             pausing = true
             defer {
                 pausing = false
-                let waiters = pauseWaiters
-                pauseWaiters = []
-                for waiter in waiters { waiter.resume() }
+                transitionEnded()
             }
             do {
                 try await withCheckedThrowingContinuation {
@@ -381,13 +385,52 @@
 
         /// Resumes a machine that `pause()` paused.
         public func resume() async throws(MawError) {
-            guard let machine, isPaused else {
-                throw .vmFailed(reason: "\(name) is not paused")
+            guard let machine, isPaused, !resuming else {
+                throw .vmFailed(reason: "\(name) is no longer paused: a stop resumed it")
             }
             try await resumeMachine(machine)
         }
 
+        /// Returns once the pause that `pause()` made has ended, by a resume or a stop, or at
+        /// once if the machine is not paused, or when the task is cancelled.
+        public func pauseEnded() async {
+            guard isPaused else { return }
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if !isPaused || Task.isCancelled {
+                        continuation.resume()
+                    } else {
+                        pauseEndWaiters[id] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.endPauseWait(id) }
+            }
+        }
+
+        private func endPauseWait(_ id: UUID) {
+            pauseEndWaiters.removeValue(forKey: id)?.resume()
+        }
+
+        private func pauseEndedNow() {
+            let waiters = pauseEndWaiters
+            pauseEndWaiters = [:]
+            for waiter in waiters.values { waiter.resume() }
+        }
+
+        private func transitionEnded() {
+            let waiters = transitionWaiters
+            transitionWaiters = []
+            for waiter in waiters { waiter.resume() }
+        }
+
         private func resumeMachine(_ machine: VZVirtualMachine) async throws(MawError) {
+            resuming = true
+            defer {
+                resuming = false
+                transitionEnded()
+            }
             do {
                 try await withCheckedThrowingContinuation {
                     (continuation: CheckedContinuation<Void, any Error>) in
@@ -397,6 +440,7 @@
                 throw VirtualizationErrors.map(error, during: .run)
             }
             isPaused = false
+            pauseEndedNow()
             console.note("resumed")
         }
 
@@ -540,6 +584,7 @@
         /// Enters a final state, wakes everyone waiting for the stop, and releases the machine.
         private func didStop(_ finalState: State) {
             isPaused = false
+            pauseEndedNow()
             transition(to: finalState)
             dialBackGate.close()
             forwardingGate.close()

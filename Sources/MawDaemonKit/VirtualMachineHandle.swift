@@ -481,6 +481,10 @@
             try await virtualMachine.resume()
         }
 
+        public func pauseEnded() async {
+            await virtualMachine.pauseEnded()
+        }
+
         /// Opens the interop channel, last and on a task of its own, off the path of every
         /// session (docs/decisions/0025-mac-commands.md).
         private func startMacPrograms() async {

@@ -25,9 +25,18 @@
         /// 1.5 s longer.
         public static let simulatedSleepTolerance = Duration.milliseconds(10)
 
+        /// What NSWorkspace and the screen lock report, in the order they arrive.
+        public enum PowerEvent: Sendable, Equatable {
+            case willSleep
+            case didWake
+            case screenUnlocked
+        }
+
         /// One machine's clock after a wake: what the agent did, and when its reply came.
         public struct ClockResult: Sendable {
             public var machine: MachineID
+            /// The handle that was asked, so that a result matches one start of the machine.
+            public var handle: ObjectIdentifier
             public var adjustment: ClockAdjustment?
             public var completed: ContinuousClock.Instant
         }
@@ -93,6 +102,20 @@
         }
 
         // MARK: The Mac's sleep
+
+        /// Handles each event in the order it arrives, until the stream ends. The notifications
+        /// come on the main thread, and one stream keeps their order, which a task per event
+        /// would not: a `willSleep` handled after its `didWake` would stop the timers on an awake
+        /// Mac until the fallback.
+        public func run(_ events: AsyncStream<PowerEvent>) async {
+            for await event in events {
+                switch event {
+                case .willSleep: willSleep()
+                case .didWake: await didWake()
+                case .screenUnlocked: screenUnlocked()
+                }
+            }
+        }
 
         /// The Mac is going to sleep (NSWorkspace's `willSleep`).
         public func willSleep() {
@@ -179,7 +202,8 @@
                     group.addTask {
                         let adjustment = await handle.setClock()
                         return ClockResult(
-                            machine: handle.machine, adjustment: adjustment,
+                            machine: handle.machine, handle: ObjectIdentifier(handle),
+                            adjustment: adjustment,
                             completed: ContinuousClock.now)
                     }
                 }
@@ -221,11 +245,28 @@
             }
             let paused = clock.now
             log.notice("\(machine): paused for a simulated sleep of \(seconds) s")
-            try? await waitWhilePaused(.seconds(seconds))
+            // The wait ends early if the pause ends otherwise, as when a stop resumes the machine.
+            let stoppedMeanwhile = await withTaskGroup(of: Bool.self) { group in
+                group.addTask { [waitWhilePaused] in
+                    try? await waitWhilePaused(.seconds(seconds))
+                    return false
+                }
+                group.addTask {
+                    await handle.pauseEnded()
+                    return !Task.isCancelled
+                }
+                let first = await group.next() ?? false
+                group.cancelAll()
+                return first
+            }
+            if stoppedMeanwhile {
+                log.notice("\(machine): stopped during its simulated sleep")
+                throw .failed(.vmFailed(reason: "\(name) stopped during the simulated sleep"))
+            }
             do throws(MawError) {
                 try await handle.resume()
             } catch {
-                throw .failed(error)
+                throw .resumeFailed(error)
             }
             let resumed = clock.now
             let resumedUptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
@@ -233,7 +274,7 @@
                 "\(machine): resumed after \(paused.duration(to: resumed).milliseconds) ms")
             simulated.remove(machine)
             applyTimers(because: "the simulated sleep of \(machine) ended")
-            let mine = await setClocks().first { $0.machine == machine }
+            let mine = await setClocks().first { $0.handle == ObjectIdentifier(handle) }
             return SimulatedSleepResult(
                 pausedMilliseconds: UInt64(max(0, paused.duration(to: resumed).milliseconds)),
                 offsetNanoseconds: mine?.adjustment?.offsetNanoseconds,
@@ -245,10 +286,12 @@
         }
     }
 
-    /// Why a simulated sleep did not complete: refused before the pause, or failed during it.
+    /// Why a simulated sleep did not complete: refused before the pause, failed before the
+    /// resume, or failed to resume, which leaves the machine paused.
     public enum SimulatedSleepFailure: Error, Sendable {
         case refused(SimulatedSleepRefusal)
         case failed(MawError)
+        case resumeFailed(MawError)
     }
 
     /// Watches for clock gaps: a difference between the time that `ContinuousClock` and
@@ -261,6 +304,8 @@
         /// How often the daemon checks, on `ContinuousClock`, so that its first check after a
         /// wake comes at once.
         public static let interval = Duration.seconds(2)
+        /// How long reading both clocks may take for the reading to count.
+        static let readingLimit = Duration.milliseconds(5)
 
         private var last: (continuous: Duration, suspending: Duration)?
 
@@ -283,9 +328,15 @@
             let suspendingOrigin = suspending.now
             var detector = ClockGapDetector()
             while !Task.isCancelled {
-                if let gap = detector.check(
-                    continuous: continuousOrigin.duration(to: continuous.now),
-                    suspending: suspendingOrigin.duration(to: suspending.now))
+                // A reading counts only if the thread ran between the two clocks' readings:
+                // a preemption there would look like a gap.
+                let before = continuous.now
+                let suspendingNow = suspending.now
+                let after = continuous.now
+                if before.duration(to: after) < Self.readingLimit,
+                    let gap = detector.check(
+                        continuous: continuousOrigin.duration(to: before),
+                        suspending: suspendingOrigin.duration(to: suspendingNow))
                 {
                     await onGap(gap)
                 }

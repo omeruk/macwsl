@@ -272,19 +272,23 @@ struct Serve: AsyncParsableCommand {
         // Sleep and wake (decisions 13 to 17 of decision record 0030): the idle timers stand
         // still from willSleep until the wake, and each wake and clock gap sets the clocks.
         let sleep = SleepCoordinator(timers: idleClock, registry: registry, log: log)
+        // One stream, so that the coordinator handles the notifications in the order they come.
+        let (powerEvents, powerEventSink) = AsyncStream.makeStream(
+            of: SleepCoordinator.PowerEvent.self)
         let powerMonitor = await MainActor.run {
             PowerNotificationMonitor(
-                willSleep: { Task { await sleep.willSleep() } },
-                didWake: { Task { await sleep.didWake() } })
+                willSleep: { powerEventSink.yield(.willSleep) },
+                didWake: { powerEventSink.yield(.didWake) })
         }
         // Its own observer of the unlock, which also a test daemon without the lock monitor
         // above has: one of the fallbacks when didWake does not arrive.
         let unlockMonitor = await MainActor.run {
             ScreenLockMonitor { locked in
-                if !locked { Task { await sleep.screenUnlocked() } }
+                if !locked { powerEventSink.yield(.screenUnlocked) }
             }
         }
         defer { withExtendedLifetime((powerMonitor, unlockMonitor)) {} }
+        Task { await sleep.run(powerEvents) }
         Task {
             await ClockGapDetector.watch { gap in await sleep.clockGap(gap) }
         }

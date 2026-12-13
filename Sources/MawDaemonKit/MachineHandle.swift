@@ -71,6 +71,9 @@
         func pause() async throws(MawError)
         /// Resumes a paused machine.
         func resume() async throws(MawError)
+        /// Returns once the pause that `pause()` made has ended, by a resume or a stop, or when
+        /// the task is cancelled; a machine that cannot be paused returns only when cancelled.
+        func pauseEnded() async
     }
 
     extension MachineHandle {
@@ -87,6 +90,9 @@
         }
         public func resume() async throws(MawError) {
             throw .vmFailed(reason: "this machine cannot be resumed")
+        }
+        public func pauseEnded() async {
+            try? await Task.sleep(for: .seconds(1 << 30))
         }
     }
 

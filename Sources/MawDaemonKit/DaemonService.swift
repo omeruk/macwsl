@@ -414,6 +414,11 @@
             case .success(let slept): return .slept(slept)
             case .failure(.refused(let refusal)): return .refused(refusal)
             case .failure(.failed(let error)): throw error
+            case .failure(.resumeFailed(let error)):
+                // A paused machine that the registry lists as running would hang every session.
+                _ = await registry.terminate(
+                    machine, reason: "its resume after a simulated sleep failed")
+                throw error
             }
         }
 
