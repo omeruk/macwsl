@@ -20,6 +20,10 @@
         public static let wakeFallback = Duration.seconds(300)
         /// The longest simulated sleep, in seconds.
         public static let simulatedSleepLimit = 1...600
+        /// How late a simulated sleep's wait may end. Without a tolerance, Dispatch may end a
+        /// wait up to a tenth of its length late, which made a simulated sleep of 30 s last up to
+        /// 1.5 s longer.
+        public static let simulatedSleepTolerance = Duration.milliseconds(10)
 
         /// One machine's clock after a wake: what the agent did, and when its reply came.
         public struct ClockResult: Sendable {
@@ -61,7 +65,8 @@
             runningMachines: @escaping @Sendable () async -> [any MachineHandle],
             sleepAwake: @escaping @Sendable (Duration) async throws -> Void,
             waitWhilePaused: @escaping @Sendable (Duration) async throws -> Void = {
-                try await ContinuousClock().sleep(for: $0)
+                try await ContinuousClock().sleep(
+                    for: $0, tolerance: SleepCoordinator.simulatedSleepTolerance)
             },
             log: DaemonLog = DaemonLog()
         ) {
