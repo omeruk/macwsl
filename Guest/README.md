@@ -99,7 +99,7 @@ reference build.
 | `Image` | the kernel |
 | `initramfs.cpio.gz` | the initramfs |
 | `kernel.config` | the final kernel configuration |
-| `manifest.json` | kernel version and source sha256, initramfs component versions, the agent's sha256, `SOURCE_DATE_EPOCH`, git commit, builder image |
+| `manifest.json` | kernel version and source sha256, initramfs component versions, the agent's sha256, `SOURCE_DATE_EPOCH`, git commit, builder image, and `bootArguments`: the kernel arguments of `~/.mawconfig`'s settings that `/init` applies (a test compares them with the daemon's) |
 | `SHA256SUMS` | sha256 of the four files above |
 
 To use a CI build instead of building locally, run `scripts/fetch-guest.sh [<branch>]` from

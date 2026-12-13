@@ -19,6 +19,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -27,6 +28,7 @@
 #if defined(__linux__)
 #include <stdio.h>
 #include <sys/mount.h>
+#include <sys/swap.h>
 #include <sys/syscall.h>
 #include <linux/vm_sockets.h>
 // musl does not wrap these system calls; their numbers are the same on every architecture.
@@ -1161,6 +1163,55 @@ int maw_openat(int directory, const char *path, int flags, int *fd) {
     }
     *fd = result;
     return 0;
+}
+
+int maw_create_at(int directory, const char *name, mode_t mode, int *fd) {
+    int result;
+    do {
+        result = openat(directory, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0) {
+        return errno;
+    }
+    *fd = result;
+    return 0;
+}
+
+int maw_allocate(int fd, int64_t size) {
+#if defined(__linux__)
+    int result;
+    do {
+        result = fallocate(fd, 0, 0, size);
+    } while (result < 0 && errno == EINTR);
+    return result == 0 ? 0 : errno;
+#else
+    (void)fd;
+    (void)size;
+    return ENOSYS;
+#endif
+}
+
+int maw_swap_on(int fd) {
+#if defined(__linux__)
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+    return swapon(path, SWAP_FLAG_DISCARD) == 0 ? 0 : errno;
+#else
+    (void)fd;
+    return ENOSYS;
+#endif
+}
+
+int64_t maw_wall_clock(void) {
+    struct timespec now = {0};
+    clock_gettime(CLOCK_REALTIME, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+int maw_set_wall_clock(int64_t nanoseconds) {
+    struct timespec time = {.tv_sec = nanoseconds / 1000000000,
+                            .tv_nsec = nanoseconds % 1000000000};
+    return clock_settime(CLOCK_REALTIME, &time) == 0 ? 0 : errno;
 }
 
 static int mount_virtiofs(const char *tag, int directory, const char *options,

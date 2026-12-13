@@ -82,7 +82,7 @@ one download: the second waits for the first's.
 | The user's password, set with `chpasswd` | It travels only as `chpasswd`'s standard input. |
 | `~/.sudo_as_admin_successful`, empty and owned by the user | Ubuntu's `/etc/bash.bashrc` prints "To run a command as administrator (user "root"), use "sudo <command>"." at every login until this file exists, which `sudo` creates after its first successful use. The first prompt stays quiet; `sudo` itself is unchanged and asks for the password. |
 | `/var/lib/systemd/linger/<user>` | The user manager runs from boot, so that a shell does not wait for it ([0015](decisions/0015-sessions-through-pam.md)). |
-| `/etc/maw.conf` with `[user] default = <user>` | Sessions run as this user unless `-u` names another. |
+| `/etc/maw.conf` with `[user] default = <user>` | Sessions run as this user unless `-u` names another. The file's other settings are yours (see "Booting"). |
 | The Mac's locale generated with `locale-gen`, if the image supports it, and `/etc/default/locale` set to it; `LANG=C.UTF-8` otherwise | A UTF-8 character type in every session. |
 | `/etc/netplan/50-maw.yaml` (mode 600): DHCP through systemd-networkd on the `virtio_net` device; `/etc/resolv.conf` linked to systemd-resolved's stub resolver | The network ([0014](decisions/0014-network-in-phase-05.md)). |
 | `/etc/systemd/journald.conf.d/50-maw.conf`: `SystemMaxUse=256M` | journald's default allows 10% of the 256 GiB disk, at most 4 GB, which would stay allocated on the Mac. |
@@ -130,10 +130,18 @@ directory, `/run/systemd/system`, it writes the drop-in
 `systemd-timesyncd`, and the unit `maw-network-dns.service` with the drop-in
 `/run/systemd/resolved.conf.d/99-maw-dns.conf` for DNS through the Mac, with
 `stub-resolv.conf` and `resolv.conf` in `/run/systemd/resolve` for the lookups before
-systemd-resolved starts (see "DNS"). All of them
-are gone when the machine stops, and none is written into the distribution's own files. The agent starts
-with systemd, so that a session can begin while other units still start. Each machine gets every
-CPU of the Mac and half of its memory, and reaches the network through NAT.
+systemd-resolved starts (see "DNS"), and what `/etc/maw.conf` asks for (below). All of them
+are gone when the machine stops, and none is written into the distribution's own files. The agent
+starts with systemd, and a session can begin as soon as systemd-binfmt has finished, while other
+units still start. Each machine gets every CPU of the Mac and half of its memory, unless
+`~/.mawconfig` says otherwise, and reaches the network through NAT.
+
+`/init` applies `/etc/maw.conf` at every start ([README.md](../README.md), "Settings";
+[decision record 0030](decisions/0030-guest-settings-and-lifecycle.md)), and writes only to
+`/run`: `maw-session-hold.service`; `maw-boot-command.service` for `[boot] command`; and, unless
+`browser = false`, `10-maw-browser.conf` in `systemd/system.conf.d` and `environment.d`. The
+console log, `~/Library/Logs/maw/<distribution>.log`, has a line for each mistake in the file. The
+one file that maw keeps on the disk is `/var/lib/maw/swap`, while `swap` in `~/.mawconfig` is not 0.
 
 Measured on an M1 Pro, median of 5: a cold `maw -e true` in 593 ms, a cold `maw` to a prompt in
 865 ms, a warm `maw -e true` in 29 ms, and a warm `maw` to a prompt in 132 ms. 30 seconds after
@@ -247,6 +255,8 @@ Mac's VPNs, its scoped resolvers under `/etc/resolver/`, and its other DNS setti
   and the next lookup tries again. There is no other server to fall back to.
 - **Nothing is written to the distribution's disk.** Everything above lives in `/run` and is gone
   when the machine stops.
+- **With `dnsTunneling = false`** in `~/.mawconfig`, none of this applies: the distribution uses
+  the server that DHCP gives it, `192.168.64.1`, or those of its own configuration.
 - **Without systemd-resolved**, as in an imported Debian, `/etc/resolv.conf` leads to the stub
   file that the initramfs writes and nothing replaces, so lookups go to the agent's server
   directly, without a cache. A distribution that replaced the link with a file of its own uses
@@ -533,7 +543,7 @@ result already in place.
 | What the archive brings | What it would do in maw | What the import does |
 |-------------------------|-------------------------|----------------------|
 | `[boot] systemd=true` in `/etc/wsl.conf`, or no such line | Nothing: maw reads only `[user] default` from `/etc/wsl.conf`, and always boots `/sbin/init` | Nothing; `/sbin/init` must lead to systemd |
-| `[boot] command`, `[automount]`, `[network]`, `[interop]` in `/etc/wsl.conf` | Nothing: maw does not apply them | Keeps the file as it is |
+| `[boot] command`, `[automount]`, `[network]`, `[interop]` in `/etc/wsl.conf` | Nothing: maw applies these settings only from `/etc/maw.conf` | Keeps the file as it is |
 | `/etc/resolv.conf` written by WSL, or a link to `/mnt/wsl/resolv.conf` | Windows' DNS server, or no DNS | Replaces it with the link to systemd-resolved's stub resolver |
 | `/etc/hosts` and `/etc/hostname` with the Windows host's name | The wrong host name | Replaces them |
 | A drvfs line in `/etc/fstab`, such as `C: /mnt/c drvfs defaults 0 0` | A mount of a device that maw does not have | Replaces the file |

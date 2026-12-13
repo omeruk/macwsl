@@ -106,6 +106,26 @@ import Testing
         expectWithinEightyColumns(result.output)
     }
 
+    @Test func namesWhatTheDistributionTurnedOffItself() {
+        var list = Self.two
+        list.distributions[0].offInGuest = [.automount, .interop, .browser]
+        #expect(
+            run(list, ListOptions(verbose: true)).output == """
+                The installed distributions. * marks the default, which maw opens without -d.
+
+                    NAME           STATE    INTEROP                    ROSETTA
+                  * Ubuntu-24.04   Running  on (off in /etc/maw.conf)  on
+                    maw-test-work  Stopped  off                        off
+
+                Ubuntu-24.04: its /etc/maw.conf turns off /mnt/mac and BROWSER.
+
+                """)
+        // The Mac's switch is what counts where it is off.
+        list.distributions[0].interop = false
+        #expect(run(list, ListOptions(verbose: true)).output.contains("Running  off      on\n"))
+        #expect(run(list, ListOptions()).output == run(Self.two, ListOptions()).output)
+    }
+
     @Test func namesEveryState() {
         #expect(
             run(Self.everyState, ListOptions(verbose: true)).output == """

@@ -59,6 +59,62 @@ import Testing
         #expect(!configuration(.readWrite).commandLine.contains("maw.share.mode"))
     }
 
+    /// `swap` and `dnsTunneling` reach the guest as kernel arguments, and only when they differ
+    /// from their defaults.
+    @Test func passesSwapAndDNSToTheGuest() {
+        func commandLine(_ change: (inout MawSettings) -> Void) -> String {
+            var settings = MawSettings()
+            change(&settings)
+            return VirtualMachineHandle.distributionConfiguration(
+                Self.base, disk: URL(filePath: "/d/disk.img"), metadata: Self.metadata,
+                macHome: nil, settings: settings, now: Date(timeIntervalSince1970: 0)
+            ).commandLine
+        }
+        let plain = "console=hvc0 maw.root=/dev/vda maw.clock=0"
+        #expect(commandLine { _ in } == plain)
+        #expect(
+            commandLine {
+                $0.swap = .gibibytes(4)
+                $0.dnsTunneling = false
+            } == plain + " maw.dns=off maw.swap=4096")
+    }
+
+    /// The guest files name the arguments that they apply, and older ones name none.
+    @Test func readsTheGuestFilesArguments() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "maw-kernel-\(UUID().uuidString)", directoryHint: .isDirectory)
+        // Without guest files the start itself names what is missing.
+        #expect(GuestFiles.bootArguments(in: directory) == [.dns, .swap])
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for file in ["Image", "initramfs.cpio.gz", "manifest.json"] {
+            try Data().write(to: directory.appending(path: file))
+        }
+        #expect(GuestFiles.bootArguments(in: directory) == [])
+        for (list, expected) in [
+            ("", Set<BootArgument>()), (#""bootArguments":["maw.swap","maw.new"],"#, [.swap]),
+        ] {
+            let manifest =
+                #"{\#(list)"guestVersion":"1","gitCommit":"a","kernel":{"release":"6"}}"#
+            try Data(manifest.utf8).write(to: directory.appending(path: "manifest.json"))
+            #expect(GuestFiles.bootArguments(in: directory) == expected)
+        }
+    }
+
+    /// What `manifest.json` promises is what the build writes and `/init` and the agent read.
+    @Test func promisesOnlyWhatTheGuestApplies() throws {
+        let guest = URL(filePath: #filePath).deletingLastPathComponent()
+            .appending(path: "../../Guest").standardizedFileURL
+        let build = try String(
+            contentsOf: guest.appending(path: "container-build.sh"), encoding: .utf8)
+        let names = BootArgument.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
+        #expect(build.contains("\"bootArguments\": [\(names)],"))
+        let initialization = try String(
+            contentsOf: guest.appending(path: "initramfs/init"), encoding: .utf8)
+        #expect(initialization.contains("\"$(argument maw.dns)\" = off"))
+        #expect(initialization.contains("maw-agent prepare-boot /sysroot"))
+    }
+
     /// Each folder is checked without following a link, just before the share is built.
     @Test func checksEachFolderWithoutFollowingALink() throws {
         let home = FileManager.default.temporaryDirectory.appending(
@@ -188,12 +244,13 @@ import Testing
             try VirtualMachineHandle.readSettings(reader, for: machine, log: lines.log)
                 == SettingsFile())
         try Data("[maw]\nnetworkingMode = mirrored\nprocessors = 0\n".utf8).write(to: file)
+        let host = SettingsHost.testing
         #expect(
             throws: MawError.invalidSettings(
                 file: "~/.mawconfig",
                 problems: [
                     "~/.mawconfig:3: \"0\" is not a value of processors. Use a whole number from 1 "
-                        + "to \(SettingsHost.current.maximumProcessors)."
+                        + "to \(host.maximumProcessors)."
                 ])
         ) {
             try VirtualMachineHandle.readSettings(reader, for: machine, log: lines.log)

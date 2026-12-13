@@ -37,7 +37,9 @@ distribution when maw updates it.
    and is not stopped before the final kill at power-off; `KillMode=process`, so that a
    restarted agent keeps its sessions; `Restart=always`; and its output goes to the journal and
    the console.
-3. **Sessions do not wait for the boot.** The daemon opens sessions once the agent answers.
+3. **Sessions do not wait for the boot**, except, since
+   [0030](0030-guest-settings-and-lifecycle.md), for systemd-binfmt. The daemon opens sessions
+   once the agent answers.
    Commands run at once; a login shell waits at most 2 seconds for the system bus, so that
    `pam_systemd` can register it (decision record 0015).
 4. **Shutdown.** The agent sends PID 1 SIGRTMIN+4, which starts `poweroff.target`. systemd is

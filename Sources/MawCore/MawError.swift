@@ -510,7 +510,7 @@ extension MawError: LocalizedError {
                 + "or --cd '~'."
         case .directoryNotInShare:
             "Give a directory that the share holds, or a Linux path, such as --cd '~'; or change "
-                + "macShare in ~/.mawconfig and run maw --terminate on the distribution."
+                + "the setting and run maw --terminate on the distribution."
         case .currentDirectoryUnreadable:
             "Change to an existing directory, or give an absolute path."
         case .noDistributionInstalled:

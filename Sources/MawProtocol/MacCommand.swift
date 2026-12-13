@@ -13,6 +13,8 @@ public enum MacCaller: String, Codable, Equatable, Sendable {
 public enum MacRefusal: String, Codable, Equatable, Sendable, CaseIterable, Error {
     /// The distribution's switch on the Mac is off.
     case switchedOff
+    /// `[interop] enabled = false` in the distribution's own `/etc/maw.conf`.
+    case switchedOffInGuest
     /// A guest user other than root and the default user asked.
     case userNotAllowed
     /// A process in another namespace, as in a container, asked.

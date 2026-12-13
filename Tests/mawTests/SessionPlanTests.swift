@@ -66,6 +66,12 @@ import Testing
         ) { try given.directory(under: elsewhere) }
         // A Linux path is the user's own.
         #expect(try plan("--cd", "/tmp").directory(under: .init(mode: .off)) == ("/tmp", nil))
+        // `[automount] enabled = false`: the Mac shares it, and the guest did not mount it.
+        var unmounted = MacShareState(mode: .readWrite)
+        unmounted.offInGuest = true
+        #expect(
+            try current.directory(under: unmounted).notice?.contains("/etc/maw.conf turns") == true)
+        #expect(throws: MawError.self) { try given.directory(under: unmounted) }
     }
 
     @Test func runsACommandThroughTheUsersShell() throws {

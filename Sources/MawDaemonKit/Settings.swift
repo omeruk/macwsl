@@ -19,7 +19,7 @@
         public var memory: ByteSize?
         /// The machine's CPUs; `nil` means every CPU of the Mac.
         public var processors: Int?
-        /// The swap file's size; until pull request C, only 0.
+        /// The swap file's size in whole mebibytes; 0 means none.
         public var swap = ByteSize(bytes: 0)
         public var vmIdleTimeout = IdleTimeout.after(DaemonTimeouts.machineIdle)
         public var daemonIdleTimeout = DaemonTimeouts.daemonIdle
@@ -71,18 +71,27 @@
         public var cpuCount: Int
         public var memory: ByteSize
         public var limits: VMConfiguration.Limits
+        /// The kernel arguments that the guest files apply
+        /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 4).
+        public var bootArguments: Set<BootArgument>
 
-        public init(cpuCount: Int, memory: ByteSize, limits: VMConfiguration.Limits) {
+        public init(
+            cpuCount: Int, memory: ByteSize, limits: VMConfiguration.Limits,
+            bootArguments: Set<BootArgument> = Set(BootArgument.allCases)
+        ) {
+            self.bootArguments = bootArguments
             self.cpuCount = cpuCount
             self.memory = memory
             self.limits = limits
         }
 
-        public static var current: SettingsHost {
+        /// This Mac, with the guest files in `kernelDirectory`.
+        public static func current(kernelDirectory: URL) -> SettingsHost {
             SettingsHost(
                 cpuCount: max(1, ProcessInfo.processInfo.processorCount),
                 memory: ByteSize(bytes: ProcessInfo.processInfo.physicalMemory),
-                limits: VMConfiguration.Limits.host)
+                limits: VMConfiguration.Limits.host,
+                bootArguments: GuestFiles.bootArguments(in: kernelDirectory))
         }
 
         /// The largest `processors`: the Mac's CPU count, within the framework's limit.
@@ -248,8 +257,13 @@
                 guard size <= .gibibytes(64) else {
                     return "\(shown(value)) is too large for swap. Use at most 64GB."
                 }
-                swap = size
-                if size.bytes != 0 { return Self.notYet(key, "set it to 0") }
+                guard size.bytes == 0 || size.bytes >= 1 << 20 else {
+                    return "\(shown(value)) is too small for swap. Use 1MB or more, or 0 for none."
+                }
+                swap = size.roundedDownToMebibytes
+                if swap.bytes != 0, !host.bootArguments.contains(.swap) {
+                    return Self.notApplied(key, "set it to 0")
+                }
             case .vmIdleTimeout:
                 if value.lowercased() == "never" {
                     vmIdleTimeout = .never
@@ -297,7 +311,9 @@
                 case .localhostForwarding: localhostForwarding = enabled
                 case .dnsTunneling:
                     dnsTunneling = enabled
-                    if !enabled { return Self.notYet(key, "set it to true") }
+                    if !enabled, !host.bootArguments.contains(.dns) {
+                        return Self.notApplied(key, "set it to true")
+                    }
                 case .interop: interop = enabled
                 default: rosetta = enabled
                 }
@@ -403,11 +419,11 @@
             return "\(shown(value)) is not a value of \(key.rawValue). Use \(list)."
         }
 
-        /// A setting that this version reads but cannot apply yet, set to anything but its
-        /// default: an error, so that it is never ignored in silence.
-        static func notYet(_ key: Key, _ alternative: String?) -> String {
-            "this version of maw cannot apply \(key.rawValue) yet. Remove the line"
-                + (alternative.map { ", or \($0)." } ?? ".")
+        /// A setting other than its default that the installed guest files are too old to apply:
+        /// an error, so that it is never ignored in silence.
+        static func notApplied(_ key: Key, _ alternative: String) -> String {
+            "the installed guest files cannot apply \(key.rawValue). Install the current guest "
+                + "files with scripts/fetch-guest.sh, or \(alternative)."
         }
     }
 

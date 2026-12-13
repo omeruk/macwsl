@@ -36,7 +36,7 @@ extension DaemonServiceTests {
         let settings = try SettingsFixture()
         let distros = try TemporaryStore()
         try distros.install("Ubuntu-24.04")
-        let started = MawSettings.parse("[maw]\nprocessors = 2\n", file: "f", host: .current)
+        let started = MawSettings.parse("[maw]\nprocessors = 2\n", file: "f", host: .testing)
         let daemon = Daemon(
             factory: FakeFactory(startSettings: started), store: distros.store,
             settings: settings.reader)
@@ -75,7 +75,7 @@ extension DaemonServiceTests {
         try distros.install("Ubuntu-24.04")
         let name = Self.name("Ubuntu-24.04")
         try distros.store.set(.interop, false, for: name)
-        var started = MawSettings.parse("[maw]\n", file: "f", host: .current)
+        var started = MawSettings.parse("[maw]\n", file: "f", host: .testing)
         started.settings.interop = false
         let daemon = Daemon(
             factory: FakeFactory(startSettings: started), store: distros.store,
@@ -154,7 +154,7 @@ extension DaemonServiceTests {
     /// The warnings reach the command whose request started the machine, and only it.
     @Test func givesTheStartsWarningsToTheSessionThatStartedTheMachine() async throws {
         let started = MawSettings.parse(
-            "[maw]\nunknown = 1\n", file: "~/.mawconfig", host: .current)
+            "[maw]\nunknown = 1\n", file: "~/.mawconfig", host: .testing)
         let daemon = Daemon(factory: FakeFactory(startSettings: started))
         let client = try await daemon.connect()
         defer { client.close() }
@@ -169,7 +169,7 @@ extension DaemonServiceTests {
     /// warnings of the new start.
     @Test func givesTheWarningsToASessionThatRestartsAStoppingMachine() async throws {
         let started = MawSettings.parse(
-            "[maw]\nunknown = 1\n", file: "~/.mawconfig", host: .current)
+            "[maw]\nunknown = 1\n", file: "~/.mawconfig", host: .testing)
         let factory = FakeFactory(holdsStop: true, startSettings: started)
         let distros = try TemporaryStore()
         try distros.install("Ubuntu-24.04")
@@ -242,5 +242,33 @@ extension DaemonServiceTests {
         await #expect(throws: MawError.distributionNotInstalled(Self.name("Gone"))) {
             try await client.setRosetta(Self.name("Gone"), enabled: false)
         }
+    }
+
+    /// What a running distribution's own /etc/maw.conf turned off is listed beside the Mac's
+    /// switches, and is never taken for them: the guest can change it.
+    @Test func listsWhatTheGuestTurnedOffBesideTheSwitches() async throws {
+        let settings = try SettingsFixture()
+        try settings.write("[maw]\nmacShare = off\n")
+        let distros = try TemporaryStore()
+        try distros.install("Alpha")
+        try distros.install("Zeta")
+        let daemon = Daemon(
+            factory: FakeFactory(
+                shareState: MacShareState(mode: .off),
+                featuresOff: [.automount, .interop, .browser]),
+            store: distros.store, settings: settings.reader)
+        let client = try await daemon.connect()
+        defer { client.close() }
+        let session = try await client.openSession(on: .distribution(Self.name("Alpha")))
+        #expect(session.info.share?.offInGuest == true)
+        let list = try await client.listDistributions()
+        #expect(
+            list.distributions == [
+                DistributionEntry(
+                    name: Self.name("Alpha"), state: .running,
+                    offInGuest: [.automount, .interop, .browser]),
+                DistributionEntry(name: Self.name("Zeta"), state: .stopped),
+            ])
+        #expect(list.switches == .interopOn([Self.name("Alpha"), Self.name("Zeta")]))
     }
 }

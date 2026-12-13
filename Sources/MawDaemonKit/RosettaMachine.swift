@@ -176,6 +176,7 @@
         var activity: MachineActivity? { active.activity }
         var startSettings: SettingsFile? { active.startSettings }
         var shareState: MacShareState? { active.shareState }
+        var featuresOff: [GuestFeature] { active.featuresOff }
 
         func openSessionConnection() async throws(MawError) -> OwnedDescriptor {
             try await active.openSessionConnection()

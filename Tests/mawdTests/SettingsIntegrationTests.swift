@@ -208,8 +208,8 @@ struct SettingsIntegrationTests {
         try await maw.withMacDirectory { mac, linux in
             try RosettaIntegrationTests.copyFixtures(to: mac)
             let run = "\(linux)/x86_64-fixture; echo \"status=$?\""
-            // systemd-binfmt registers Rosetta's entry a moment after the first session can
-            // start (docs/known-limitations.md), so each run waits for it first.
+            // The check needs systemd-binfmt to be active, which the sessions' wait for it
+            // (decision record 0030) does not promise after its time limit.
             let rosetta = try RosettaIntegrationTests()
             try await withSettings("[maw]\nrosetta = false\n") {
                 try clearSwitches()

@@ -75,6 +75,9 @@ import Testing
             ExecRequest(program: .argv(["id"]), environment: ["BROWSER": "w3m"]),
             system: Self.ubuntu())
         #expect(own.environment["BROWSER"] == "w3m")
+        let off = try SessionPlanner.plan(
+            ExecRequest(program: .argv(["id"])), system: Self.ubuntu(), setsBrowser: false)
+        #expect(off.environment["BROWSER"] == nil)
     }
 
     @Test func givesTheTerminalToTheUser() throws {

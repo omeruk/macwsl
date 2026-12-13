@@ -1,7 +1,7 @@
 # Host and guest agent protocol
 
 The host (`mawd`, and the client library in `MawProtocol`) talks to the guest agent,
-`maw-agent`, over vsock. This document specifies protocol version **12**. The code is in
+`maw-agent`, over vsock. This document specifies protocol version **13**. The code is in
 `Sources/MawProtocol` (both sides) and `Sources/MawAgentKit` (the agent). Version 2 added the
 user a session runs as, its program (a command, a shell command line, or a login shell), its
 locale, and the input window, with which `signal` and `resize` overtake queued standard input
@@ -24,7 +24,10 @@ connections as framed byte streams, `streamData` and `streamEnd`
 ([0025](decisions/0025-mac-commands.md), [Interop](#interop)). Version 12 adds the clipboard
 and open requests: `macStart`'s programs `clipboard` and `open`, `macAccepted` and
 `macStreams` with no stream, and their refusal codes
-([0026](decisions/0026-clipboard-and-open.md)).
+([0026](decisions/0026-clipboard-and-open.md)). Version 13 adds `setClock`, its `clockSet`
+reply, and `clockFailed`; `agentInfo`'s `featuresOff` and `swapActive`; `sampled`'s
+`defaultUser`; and the refusal `switchedOffInGuest`
+([0030](decisions/0030-guest-settings-and-lifecycle.md)).
 
 ## Transport
 
@@ -120,6 +123,7 @@ names, missing required fields, and wrong types are protocol errors.
 | `exec` | `program`: one of `{"argv": [string]}`, `{"shellCommand": string}`, `{"loginShell": {}}`, required. `user`: string, default: the distribution's default user. `locale`: string, the host's preferred locale, optional. `environment`: {string: string}, default `{}`. `workingDirectory`: string, default: the user's home directory; `~` and `~/<path>` are the home directory and a path under it. `fallsBackToHome`: bool, default `false`, written only when true: the session starts in the home directory if it cannot enter `workingDirectory`. `terminal`: `{"rows": u16, "columns": u16}`, absent for pipe mode. | `started`, then the session; or `error` |
 | `info` | none | `agentInfo` |
 | `sample` | none | `sampled`, or `error` (`sampleFailed`); see [Sample](#sample) |
+| `setClock` | `nanoseconds`: i64, the Mac's time since 1970 | `clockSet`, or `error` (`clockFailed`) |
 | `shutdown` | none | `shutdownAcknowledged`, or `error` (`shutdownFailed`) |
 | `dialBack` | `nonce`: 64 lowercase hexadecimal digits, the 32 bytes of the nonce | `dialedBack`, or `error` (`dialBackFailed`); see [Dial-back](#dial-back) |
 | `forwarding` | none; only on a connection that the agent dialed | `listeners`, then the channel; or `error` (`busy`, `protocolViolation`); see [Forwarding](#forwarding) |
@@ -151,10 +155,11 @@ TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO SYS`.
 |---------|--------|---------|
 | `started` | `pid`: i32, optional `workingDirectoryFallback`: string | The process started; its ID in the guest. `workingDirectoryFallback` is present when the request allowed the fallback and the process started in the home directory instead: `shareNotMounted`, `notFound`, `permissionDenied`, `notADirectory`, or `other`. |
 | `exited` | `code`: i32 (0 to 255), or `signal`: i32 | The process ended. Exactly one field is present. `signal` is the Linux signal number. The last message of a session. |
-| `agentInfo` | `agentVersion`: string, `protocolVersion`: u32, `kernelRelease`: string, `uptimeMilliseconds`: u64, `macShareMounted`: bool | Reply to `info`. `macShareMounted` is true when the last mount at `/mnt/mac` in `/proc/self/mountinfo` is the virtiofs share `maw-mac`; reading the table looks nothing up in the share. |
+| `agentInfo` | `agentVersion`: string, `protocolVersion`: u32, `kernelRelease`: string, `uptimeMilliseconds`: u64, `macShareMounted`: bool, `featuresOff`: [string], `swapActive`: bool | Reply to `info`. `featuresOff` names what `/etc/maw.conf` turned off at this start: `automount`, `interop`, `rosetta`, `browser`. `macShareMounted` is true when the last mount at `/mnt/mac` in `/proc/self/mountinfo` is the virtiofs share `maw-mac`; reading the table looks nothing up in the share. |
 | `shutdownAcknowledged` | none | The agent has asked `init` to power off. The VM stops shortly after. |
 | `dialedBack` | none | Reply to `dialBack`: the agent has connected to the host and sends the nonce first on that connection. |
-| `sampled` | `memoryTotalBytes`: u64, `memoryAvailableBytes`: u64, optional `ipv4Address`: string | Reply to `sample`; see [Sample](#sample). |
+| `sampled` | `memoryTotalBytes`: u64, `memoryAvailableBytes`: u64, optional `ipv4Address`: string, `defaultUser`: string | Reply to `sample`; see [Sample](#sample). |
+| `clockSet` | `offsetNanoseconds`: i64, the Mac's time less the guest's; `adjusted`: bool | Reply to `setClock`. The agent steps the clock, and `adjusted` is true, when it was more than 25 ms off. |
 | `listeners` | `listeners`: at most 1,024 objects `{"address": "anyIPv4" \| "anyIPv6" \| "loopbackIPv4" \| "loopbackIPv6", "port": u16}`, ports from 1 to 65535, no two alike | On the forwarding channel: the guest's TCP listeners on `0.0.0.0`, `::`, `127.0.0.1`, and `::1`, all of them, once when the channel opens and whenever they change. |
 | `connectFailed` | `id`: u32, `reason`: string of at most 256 bytes | On the forwarding channel: `connect` with `id` failed before any dial. The host does not log the reason. |
 | `foregroundProgram` | `id`: u32, optional `processGroup`: i32, optional `name`: string | Reply to `foregroundQuery` with its `id`. `processGroup` is present exactly when a program other than the shell is in the foreground; `name` is its leader's command name, absent when the leader has exited. A `name` without `processGroup` is a protocol violation. |
@@ -173,6 +178,7 @@ Error codes:
 | `busy` | The agent is serving its maximum of 64 connections. It sends its `version` frame and this error without acting on the request. Also the reply to `forwarding` while another forwarding channel is open, or from an agent that cannot forward, and to `dns` while another DNS channel is open, or from an agent that answers no DNS, as on the initramfs machine. | `guestAgentFailed` |
 | `userNotFound` | The requested user, or the default user that `/etc/maw.conf` names, is not in `/etc/passwd`. `user` names it. | `userNotFound` |
 | `sampleFailed` | The agent could not read its memory figures for `sample`: `/proc/meminfo` cannot be read, has no `MemTotal` or no `MemAvailable`, or reports more available memory than its total. The message says which. | `guestAgentFailed` |
+| `clockFailed` | The time of `setClock` is out of range, or the kernel refused it. | `guestAgentFailed` |
 | `dialBackFailed` | The agent could not connect to the host for `dialBack`: no source port below 1024 was free, binding one failed, or the connection failed or did not complete within 2 seconds. The message says which. | `sessionDialBackFailed` |
 
 ## Dial-back
@@ -447,7 +453,7 @@ client        agent                                        host
 | `macResize` | client to agent, agent to host | `id`, `rows`, `columns`: u16 from 1 |
 | `macEnd` | agent to host | `id` |
 
-The refusal codes are `switchedOff`, `userNotAllowed`, `otherNamespace`, `unreachable`,
+The refusal codes are `switchedOff`, `switchedOffInGuest`, `userNotAllowed`, `otherNamespace`, `unreachable`,
 `machineStopping`, `tooManyPrograms`, `tooManyStarts`, `busy`, `argumentsTooLarge`, `notUTF8`,
 `invalidEnvironment`, `notShared`, `notFound` (status 127), `notExecutable`, and `invalidRequest`
 (status 126); the client words each message itself. The clipboard and open requests add
@@ -467,7 +473,7 @@ sent on a connection that the host opens, as `info` is, and needs no session.
 
 ```json
 host to guest:  {"sample":{}}
-guest to host:  {"sampled":{"ipv4Address":"192.168.64.3","memoryAvailableBytes":1984000000,"memoryTotalBytes":2093694976}}
+guest to host:  {"sampled":{"defaultUser":"ayse","ipv4Address":"192.168.64.3","memoryAvailableBytes":1984000000,"memoryTotalBytes":2093694976}}
 ```
 
 - **Memory.** `memoryTotalBytes` and `memoryAvailableBytes` are `MemTotal` and `MemAvailable`
@@ -478,9 +484,11 @@ guest to host:  {"sampled":{"ipv4Address":"192.168.64.3","memoryAvailableBytes":
   mask 0, flag `RTF_UP`) with the lowest metric, and replies with the first IPv4 address of its
   interface, from `getifaddrs`. Without a default route, or without an IPv4 address on its
   interface, `ipv4Address` is absent.
-- The agent reads the two files and calls `getifaddrs` on the connection's thread. It starts
+- **Default user.** `defaultUser` is the user that a session without `user` runs as: `[user]
+  default` of `/etc/maw.conf`, or `root`. The host shows it only if it is a valid user name.
+- The agent reads these files and calls `getifaddrs` on the connection's thread. It starts
   no process.
-- **The host decodes the reply strictly.** Both memory fields are required, the available
+- **The host decodes the reply strictly.** Both memory fields and `defaultUser` are required, the available
   memory must not exceed the total, and `ipv4Address`, if present, must be four decimal
   numbers from 0 to 255 separated by dots. Anything else is a protocol violation of that
   connection. The host shows these values only, never logs them, and treats a failed sample

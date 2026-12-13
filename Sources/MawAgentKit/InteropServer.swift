@@ -24,6 +24,9 @@ public final class InteropServer: @unchecked Sendable {
         public var maximumClients: Int
         public var requestTimeout: Duration
         public var channelWait: Duration
+        /// `[interop] enabled = false` in `/etc/maw.conf`: every request is refused, with a
+        /// message of its own, and the interop channel is not served.
+        public var isOff: Bool
 
         public init(
             callerCheck: InteropCallerCheck,
@@ -33,8 +36,9 @@ public final class InteropServer: @unchecked Sendable {
             },
             maximumClients: Int = AgentProtocol.maximumInteropClients,
             requestTimeout: Duration = AgentProtocol.interopRequestTimeout,
-            channelWait: Duration = AgentProtocol.interopChannelWait
+            channelWait: Duration = AgentProtocol.interopChannelWait, isOff: Bool = false
         ) {
+            self.isOff = isOff
             self.callerCheck = callerCheck
             self.dialHost = dialHost
             self.maximumClients = maximumClients
@@ -196,6 +200,10 @@ public final class InteropServer: @unchecked Sendable {
         case .success(let value): caller = value
         case .failure(let refusal):
             client.send(.macRefused(id: 0, refusal: refusal, reason: nil))
+            return
+        }
+        guard !environment.isOff else {
+            client.send(.macRefused(id: 0, refusal: .switchedOffInGuest, reason: nil))
             return
         }
         guard case (let id, var decoder)? = request(for: client, caller: caller, user: user)

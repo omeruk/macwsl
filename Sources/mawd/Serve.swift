@@ -64,6 +64,13 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("without-rosetta"), help: .hidden)
     var withoutRosetta = false
 
+    /// For the measurements only: the first sessions of a distribution's machine do not wait for
+    /// systemd-binfmt, so that a cold start can be compared with and without the hold
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 8). `mawd install` neither
+    /// accepts nor writes it.
+    @Flag(name: .customLong("without-session-hold"), help: .hidden)
+    var withoutSessionHold = false
+
     /// For the integration tests only: distribution machines start as if Rosetta were not
     /// installed, so that the entry that stands in for it can be tested on any Mac.
     /// `mawd install` neither accepts nor writes it.
@@ -199,11 +206,13 @@ struct Serve: AsyncParsableCommand {
         // The directory that the machines share: the home directory, or a test daemon's own.
         let macHome =
             settings.macShareHomeURL ?? FileManager.default.homeDirectoryForCurrentUser
+        // The guest files: the installed ones, or a test daemon's own.
+        let kernelDirectory = settings.kernelDirectoryOverride ?? paths.kernelDirectory
         // The settings (docs/decisions/0029-settings.md): ~/.mawconfig for dev.maw.mawd, and
         // only the file of --settings-file for any other label.
         let settingsReader = SettingsReader.forDaemon(
             label: label, settingsFile: settings.settingsFileURL, paths: paths,
-            shareHome: macHome)
+            shareHome: macHome, kernelDirectory: kernelDirectory)
         if let file = settingsReader.file {
             log.notice("reading the settings from \(file.path(percentEncoded: false))")
         }
@@ -245,7 +254,7 @@ struct Serve: AsyncParsableCommand {
             clock: clock, idleClock: idleClock, idleTimeout: settings.machineIdleDuration,
             log: log,
             factory: VirtualMachineHandle.factory(
-                kernelDirectory: paths.kernelDirectory, logDirectory: settings.logDirectoryURL,
+                kernelDirectory: kernelDirectory, logDirectory: settings.logDirectoryURL,
                 store: store, log: log, canRunVirtualMachines: canRunVirtualMachines,
                 samplesWithInfo: sampleWithInfo,
                 macHome: withoutMacShare ? nil : macHome,
@@ -255,11 +264,12 @@ struct Serve: AsyncParsableCommand {
                 interop: withoutInterop ? nil : Self.interop(services: services),
                 rosetta: withoutRosetta ? nil : rosettaPlatform, rosettaFailures: rosettaFailures,
                 rosettaShareFails: rosettaShareFails, settings: settingsReader,
-                machineIdleTimeout: settings.machineIdleTimeout.map { .seconds($0) }),
+                machineIdleTimeout: settings.machineIdleTimeout.map { .seconds($0) },
+                withoutSessionHold: withoutSessionHold),
             activityChanged: { activityContinuation.yield($0) },
             stateChanged: { changesContinuation.yield() }, operations: operations)
         let sampler = FigureSampler(
-            clock: clock, registry: registry, store: store,
+            clock: clock, registry: registry, store: store, kernelDirectory: kernelDirectory,
             interval: sampleInterval.map { .milliseconds($0) }
                 ?? FigureSampler<ContinuousClock>.defaultInterval,
             log: log)
@@ -274,7 +284,7 @@ struct Serve: AsyncParsableCommand {
             makeMachine: { (name: DistroName) throws(MawError) -> any ProvisioningMachine in
                 guard canRunVirtualMachines else { throw .virtualizationEntitlementMissing }
                 return VirtualProvisioningMachine(
-                    kernelDirectory: paths.kernelDirectory,
+                    kernelDirectory: kernelDirectory,
                     consoleLog: MawPaths.installLogFile(for: name, in: settings.logDirectoryURL),
                     log: log)
             },
@@ -287,7 +297,7 @@ struct Serve: AsyncParsableCommand {
             makeMachine: { (name: DistroName) throws(MawError) -> any ExportingMachine in
                 guard canRunVirtualMachines else { throw .virtualizationEntitlementMissing }
                 return VirtualProvisioningMachine(
-                    kernelDirectory: paths.kernelDirectory,
+                    kernelDirectory: kernelDirectory,
                     consoleLog: MawPaths.exportLogFile(for: name, in: settings.logDirectoryURL),
                     log: log)
             },
@@ -298,7 +308,7 @@ struct Serve: AsyncParsableCommand {
             makeMachine: { (name: DistroName) throws(MawError) -> any ImportingMachine in
                 guard canRunVirtualMachines else { throw .virtualizationEntitlementMissing }
                 return VirtualProvisioningMachine(
-                    kernelDirectory: paths.kernelDirectory,
+                    kernelDirectory: kernelDirectory,
                     consoleLog: MawPaths.installLogFile(for: name, in: settings.logDirectoryURL),
                     log: log)
             },
@@ -403,6 +413,12 @@ struct DaemonSettings: ParsableArguments {
     @Option(name: .customLong("mac-share-home"), help: .hidden)
     var macShareHome: String?
 
+    /// The guest files that a test daemon starts its machines with, so that a branch's files can
+    /// be tested while the installed ones stay as they are
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 12).
+    @Option(name: .customLong("kernel-directory"), help: .hidden)
+    var kernelDirectory: String?
+
     func validate() throws {
         do {
             _ = try DaemonLabel(label)
@@ -419,6 +435,11 @@ struct DaemonSettings: ParsableArguments {
             throw ValidationError(
                 "--mac-share-home is only for a test daemon under its own --label; "
                     + "\(DaemonInterface.defaultLabel) always shares your home directory.")
+        }
+        if kernelDirectory != nil, label == DaemonInterface.defaultLabel {
+            throw ValidationError(
+                "--kernel-directory is only for a test daemon under its own --label; "
+                    + "\(DaemonInterface.defaultLabel) always uses the installed guest files.")
         }
         for (name, value) in [
             ("--machine-idle-timeout", machineIdleTimeout),
@@ -446,6 +467,13 @@ struct DaemonSettings: ParsableArguments {
     /// `--mac-share-home` as an absolute directory.
     var macShareHomeURL: URL? {
         macShareHome.map {
+            URL(filePath: $0, directoryHint: .isDirectory).absoluteURL.standardizedFileURL
+        }
+    }
+
+    /// `--kernel-directory` as an absolute directory.
+    var kernelDirectoryOverride: URL? {
+        kernelDirectory.map {
             URL(filePath: $0, directoryHint: .isDirectory).absoluteURL.standardizedFileURL
         }
     }

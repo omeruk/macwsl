@@ -64,7 +64,19 @@
         }
 
         public let idleTimeout: MawSettings.IdleTimeout?
-        public let startSettings: SettingsFile?
+        /// The file's settings and warnings, and once the agent has answered, a warning when the
+        /// swap file could not be used.
+        public var startSettings: SettingsFile? {
+            guard boot.withLock({ $0.swapFailed }), var file = fileAtStart else {
+                return fileAtStart
+            }
+            file.warnings.append(
+                "swap is off in \(machine.name): the guest could not make or use its swap file. "
+                    + "\(virtualMachine.consoleLogURL.path(percentEncoded: false)) says why.")
+            return file
+        }
+        public var featuresOff: [GuestFeature] { boot.withLock { $0.featuresOff } }
+        private let fileAtStart: SettingsFile?
         public let activity: MachineActivity? = MachineActivity()
         /// `localhostForwarding = false` at the machine's start.
         private let forwardingTurnedOff: Bool
@@ -84,7 +96,8 @@
         private let forwardingEnded = OSAllocatedUnfairLock(initialState: false)
         private let boot = OSAllocatedUnfairLock(
             initialState: (
-                kernelRelease: String?.none, milliseconds: UInt64?.none, macShareMounted: false
+                kernelRelease: String?.none, milliseconds: UInt64?.none, macShareMounted: false,
+                featuresOff: [GuestFeature](), swapFailed: false
             ))
         private let log: DaemonLog
         /// For the measurements only: `sample()` sends `info` instead (`mawd serve
@@ -173,7 +186,7 @@
         ) throws(MawError) {
             self.machine = machine
             self.idleTimeout = idleTimeout
-            self.startSettings = startSettings
+            fileAtStart = startSettings
             self.forwardingTurnedOff = forwardingTurnedOff
             self.dnsResolver = dnsResolver
             self.interop = interop
@@ -204,7 +217,8 @@
             dnsResolver: (any SystemDNSResolving)? = nil, interop: InteropFactory? = nil,
             rosetta: (any RosettaPlatform)? = nil,
             rosettaFailures: RosettaFailures = RosettaFailures(), rosettaShareFails: Bool = false,
-            settings: SettingsReader? = nil, machineIdleTimeout: Duration? = nil
+            settings: SettingsReader? = nil, machineIdleTimeout: Duration? = nil,
+            withoutSessionHold: Bool = false
         ) -> MachineFactory {
             { (machine: MachineID) throws(MawError) -> any MachineHandle in
                 guard canRunVirtualMachines else {
@@ -230,7 +244,8 @@
                         machine: machine, configuration: configuration, log: log,
                         samplesWithInfo: samplesWithInfo,
                         forwardedPorts: values.localhostForwarding ? forwardedPorts : nil,
-                        forwardingChanged: forwardingChanged, dnsResolver: dnsResolver,
+                        forwardingChanged: forwardingChanged,
+                        dnsResolver: values.dnsTunneling ? dnsResolver : nil,
                         interop: Self.interop(
                             for: machine, factory: interop, store: store,
                             byDefault: values.interop),
@@ -240,9 +255,13 @@
                 }
                 let disk = store.paths.diskImage(for: name)
                 let configure = { (rosetta: Rosetta.Arguments?) in
-                    distributionConfiguration(
+                    var configured = distributionConfiguration(
                         configuration, disk: disk, metadata: metadata, macHome: macHome,
                         settings: values, rosetta: rosetta)
+                    if withoutSessionHold {
+                        configured.commandLine += " \(BootArgument.withoutSessionHold)"
+                    }
+                    return configured
                 }
                 // Rosetta (docs/decisions/0028-rosetta.md): asked at each start; without a
                 // platform (mawd serve --without-rosetta), or switched off for the distribution
@@ -365,6 +384,11 @@
             if macHome != nil, let mode = MacShare.modeCommandLineArgument(settings.macShare) {
                 arguments += " \(mode)"
             }
+            // docs/decisions/0030-guest-settings-and-lifecycle.md, decisions 5 and 6.
+            if !settings.dnsTunneling { arguments += " \(BootArgument.dns.rawValue)=off" }
+            if settings.swap.bytes > 0 {
+                arguments += " \(BootArgument.swap.rawValue)=\(settings.swap.bytes >> 20)"
+            }
             if let rosetta {
                 // docs/decisions/0028-rosetta.md, decision 3.
                 if rosetta == .shareAttached {
@@ -403,7 +427,8 @@
                 $0 = (
                     ForegroundAnswer.displayableName(info.kernelRelease),
                     UInt64(max(0, milliseconds)),
-                    info.macShareMounted
+                    info.macShareMounted, info.featuresOff,
+                    (fileAtStart?.settings.swap.bytes ?? 0) > 0 && !info.swapActive
                 )
             }
             log.notice("\(machine): agent ready after \(milliseconds) ms")
@@ -414,9 +439,35 @@
                         : "\(machine): \(MacShare.linuxPath) is not mounted; its console log says why"
                 )
             }
+            if !info.featuresOff.isEmpty {
+                log.notice(
+                    "\(machine): its /etc/maw.conf turned off "
+                        + info.featuresOff.map(\.rawValue).joined(separator: ", "))
+            }
             await startDNS()
             await startForwarding()
-            await startMacPrograms()
+            if !info.featuresOff.contains(.interop) { await startMacPrograms() }
+            if case .distribution = machine {
+                // Beside the first session, which does not wait for it: the kernel command line
+                // set the clock in whole seconds only (decision record 0030, decision 9).
+                Task { await setClock() }
+            }
+        }
+
+        /// Sets the guest's clock from the Mac's. A failure is only logged: the guest's own time
+        /// synchronization goes on either way.
+        func setClock() async {
+            let client = virtualMachine.agentClient(
+                connectTimeout: Self.sampleTimeout, replyTimeout: Self.sampleTimeout)
+            do throws(MawError) {
+                let adjustment = try await client.setClock()
+                let milliseconds = adjustment.offsetNanoseconds / 1_000_000
+                log.notice(
+                    "\(machine): its clock was \(milliseconds) ms off"
+                        + (adjustment.adjusted ? " and was set" : ""))
+            } catch {
+                log.notice("\(machine): its clock was not set: \(error.description)")
+            }
         }
 
         /// Opens the interop channel, last and on a task of its own, off the path of every

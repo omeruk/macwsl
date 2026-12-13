@@ -15,14 +15,20 @@ struct DNSIntegrationTests {
 
     /// systemd-resolved has the agent's server and nothing else, it replaced the stub file
     /// that the initramfs writes for the lookups before it starts, and the drop-in for maw's
-    /// own network file is in place.
+    /// own network file is in place. `resolvectl` waits for the system bus, as the measurement
+    /// in docs/decisions/0024-dns-through-the-mac.md does.
     @Test func pointsSystemdResolvedAtTheAgentOnly() async throws {
         let stub = "/run/systemd/resolve/stub-resolv.conf"
         let result = try await maw.asRoot(
             """
             for i in $(seq 100); do grep -q '^nameserver 127.0.0.53' \(stub) && break; sleep 0.1; done
             echo "stub: $(grep '^nameserver' \(stub) | tr '\\n' ' ')"
-            resolvectl status --no-pager
+            # resolvectl needs the system bus, which may start after systemd-resolved: until it
+            # does, resolvectl prints its error, which then stays in the output.
+            for i in $(seq 100); do
+                status=$(resolvectl status --no-pager 2>&1) && break; sleep 0.1
+            done
+            echo "$status"
             echo "resolv.conf: $(grep '^nameserver' /run/systemd/resolve/resolv.conf | tr '\\n' ' ')"
             test -f /run/systemd/network/10-netplan-maw.network.d/99-maw-dns.conf && echo drop-in
             """)

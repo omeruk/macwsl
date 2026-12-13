@@ -56,14 +56,14 @@ debug build:
    |---------|---------|--------|--------------|
    | `memory` | half of the Mac's memory | 1 GiB to the Mac's memory less 2 GiB, within the framework's limits | the machine's next start |
    | `processors` | every CPU of the Mac | 1 to the Mac's CPU count, within the framework's limits | the machine's next start |
-   | `swap` | `0` | `0` until pull request C | the machine's next start |
+   | `swap` | `0` | `0`, or 1 MiB to 64 GiB (0030, decision 6) | the machine's next start |
    | `vmIdleTimeout` | 60 seconds | 1 second to 24 hours, or `never` | the machine's next start |
    | `daemonIdleTimeout` | 300 seconds | 30 seconds to 1 hour | the daemon's next idle period |
    | `diskSync` | `full` | `full` or `fsync` | the machine's next start |
    | `macShare` | `readWrite` | `readWrite`, `readOnly`, `off`, or `folders` (decision 10) | the machine's next start |
    | `macShareFolders` | empty | folders directly in the home directory, separated by commas (decision 10) | the machine's next start |
    | `localhostForwarding` | `true` | `true` or `false` | the machine's next start |
-   | `dnsTunneling` | `true` | `true` until pull request C | the machine's next start |
+   | `dnsTunneling` | `true` | `true` or `false` (0030, decision 5) | the machine's next start |
    | `interop` | `true` | `true` or `false`; a distribution's own switch wins | the machine's next start |
    | `rosetta` | `true` | `true` or `false`; a distribution's own switch wins | the machine's next start |
 
@@ -74,7 +74,7 @@ debug build:
 
 3. **Errors and warnings.** An unknown key, a key outside `[maw]` (`[wsl2]` included), and a key
    given twice (the last one counts) are warnings. An invalid value is an error, and so is a
-   setting that this build of maw cannot apply yet, set to anything but its default. A file that
+   setting that the installed guest files cannot apply (0030, decision 4). A file that
    is not a regular file, is larger than 64 KiB, or is not valid UTF-8 is an error as well. A
    missing file is no error: every default applies.
 
@@ -104,8 +104,7 @@ debug build:
    distribution's switch in `distro.json` (`interop` and `rosetta`), where an absent field means
    `~/.mawconfig`'s value; and, for the test daemon only, the hidden options of `mawd serve`
    (`--without-forwarding`, `--without-interop`, `--without-rosetta`, `--machine-idle-timeout`,
-   `--daemon-idle-timeout`, and the others). Pull request C adds `/etc/maw.conf`, which can only
-   turn a feature off.
+   `--daemon-idle-timeout`, and the others). `/etc/maw.conf` can only turn a feature off (0030).
 
 6. **Rosetta's switch per distribution.** `maw --manage <distro> --set-rosetta <true|false>`
    stores `rosetta` in `distro.json`, and `maw --import` takes `--set-rosetta false`, alone or

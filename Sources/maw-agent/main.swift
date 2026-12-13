@@ -16,6 +16,11 @@ import MawProtocol
 //
 //   maw-agent             serve on vsock port AgentProtocol.vsockPort
 //   maw-agent self-test   run the self-test (maw.test=agent); exit 0 on success
+//   maw-agent prepare-boot <root>
+//                         apply /etc/maw.conf and the swap file, and write the boot's runtime
+//                         files, from /init before the steps below (BootPreparation)
+//   maw-agent release-sessions, maw-agent boot-command
+//                         the programs of two of those runtime units
 //   maw-agent mount-mac-share <root> <tag>
 //                         mount the Mac's home directory at <root>/mnt/mac, from /init before
 //                         switch_root; exit 0 if it is mounted
@@ -145,8 +150,11 @@ case .binfmtEntries(let directory, let root):
         close(descriptor)
         return true
     }
-    var written = write(BinfmtEntry.fileContents, to: BinfmtEntry.fileName)
-    if let root {
+    // What /etc/maw.conf turns off gets no entry (decision record 0030).
+    let off = root.map { BootSettings.recorded(under: $0).off } ?? []
+    var written =
+        off.contains(.interop) || write(BinfmtEntry.fileContents, to: BinfmtEntry.fileName)
+    if let root, !off.contains(.rosetta) {
         let commandLine = readText("/proc/cmdline") ?? ""
         let mounted = access("\(root)\(Rosetta.interpreter)", F_OK) == 0
         if let entry = BinfmtEntry.rosettaEntry(
@@ -159,7 +167,30 @@ case .binfmtEntries(let directory, let root):
     }
     exit(written ? 0 : 1)
 
+case .prepareBoot(let root):
+    let result = BootPreparation.run(root: root, commandLine: readText("/proc/cmdline") ?? "")
+    for line in result.lines {
+        writeLine(line)
+    }
+    exit(result.written ? 0 : 1)
+
+case .releaseSessions:
+    exit(BootPreparation.releaseSessions() ? 0 : 1)
+
+case .bootCommand:
+    guard let command = BootSettings.recorded().bootCommand else { exit(0) }
+    let arguments: [UnsafeMutablePointer<CChar>?] = [
+        strdup("/bin/sh"), strdup("-c"), strdup(command), nil,
+    ]
+    execv("/bin/sh", arguments)
+    writeLine("maw-agent: cannot run [boot] command: \(String(cString: strerror(errno)))")
+    exit(126)
+
 case .mountRosettaShare(let root, let tag):
+    if BootSettings.recorded(under: root).off.contains(.rosetta) {
+        writeLine("maw-initramfs: Rosetta is off: /etc/maw.conf sets [interop] rosetta = false")
+        exit(0)
+    }
     let result = RosettaShareMount.mount(root: root, tag: tag)
     for line in result.lines {
         writeLine(line)
@@ -246,6 +277,12 @@ case .serve:
 
 case .mountMacShare(let root, let tag):
     LoggingSystem.bootstrap { _ in ConsoleLogHandler() }
+    if BootSettings.recorded(under: root).off.contains(.automount) {
+        writeLine(
+            "maw-initramfs: \(MacShare.linuxPath) is not mounted: /etc/maw.conf sets "
+                + "[automount] enabled = false")
+        exit(0)
+    }
     let mode = readText("/proc/cmdline").map(MacShare.mode(fromCommandLine:)) ?? .readWrite
     let result = MacShareMount.mount(root: root, tag: tag, mode: mode)
     for line in result.lines {
@@ -268,7 +305,7 @@ case .networkDNS:
 
 case .usage(let status):
     writeLine(
-        "usage: maw-agent [self-test | mount-mac-share <root> <tag> | network-dns"
+        "usage: maw-agent [self-test | prepare-boot <root> | mount-mac-share <root> <tag> | network-dns"
             + " | mount-rosetta-share <root> <tag> | binfmt-entries <directory> [<root>]"
             + " | login-shell <directory> fall-back|exact <shell> | --version]")
     exit(status)

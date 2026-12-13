@@ -112,7 +112,8 @@ to port 53 that left it, during the same eight lookups of several kinds in each 
    address, and the agent leaves out its own sockets
    ([0023](0023-localhost-forwarding.md)).
 
-4. **How systemd-resolved is pointed at it, at every boot,** without a write to the
+4. **How systemd-resolved is pointed at it, at every boot** (unless `dnsTunneling = false`,
+   [0030](0030-guest-settings-and-lifecycle.md)), without a write to the
    distribution's `/etc` (`Guest/initramfs/init`):
    - `/run/systemd/resolved.conf.d/99-maw-dns.conf`: `DNS=169.254.77.53`, `Domains=~.`, and
      `ResolveUnicastSingleLabel=yes`.

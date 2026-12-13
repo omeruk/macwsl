@@ -76,6 +76,8 @@ struct SessionPlan: Equatable, Sendable {
         }
         let reason: String
         switch share.mode {
+        case _ where share.offInGuest == true:
+            reason = "the distribution's /etc/maw.conf turns /mnt/mac off ([automount] enabled)"
         case .readWrite, .readOnly:
             return (directory, nil)
         case .off:

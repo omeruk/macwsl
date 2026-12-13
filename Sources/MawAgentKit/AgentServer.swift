@@ -40,6 +40,12 @@ public struct AgentConfiguration: Sendable {
     /// The agent's side of Mac programs, which the interop channel serves, or `nil` where the
     /// agent runs none, as in the initramfs machine and some tests: `interop` is then refused.
     public var interop: InteropServer?
+    /// What `/etc/maw.conf` set at this start.
+    public var settings: BootSettings
+    /// Holds the first sessions until systemd-binfmt has finished, or `nil` where nothing does.
+    public var sessionHold: SessionHold?
+    /// Sets the wall clock, in nanoseconds since 1970; tests supply their own.
+    public var clock: GuestClock
 
     public init(
         maximumConnections: Int = AgentProtocol.maximumConnections,
@@ -54,11 +60,17 @@ public struct AgentConfiguration: Sendable {
         forwarding: ForwardingEnvironment? = nil,
         dns: DNSServer? = nil,
         interop: InteropServer? = nil,
+        settings: BootSettings = BootSettings(),
+        sessionHold: SessionHold? = nil,
+        clock: GuestClock = GuestClock(),
         powerOff: @escaping @Sendable () throws(SystemError) -> Void
     ) {
         self.forwarding = forwarding
         self.dns = dns
         self.interop = interop
+        self.settings = settings
+        self.sessionHold = sessionHold
+        self.clock = clock
         self.maximumConnections = maximumConnections
         self.requestTimeout = requestTimeout
         self.system = system
@@ -66,6 +78,38 @@ public struct AgentConfiguration: Sendable {
         self.dialBack = dialBack
         self.processDirectory = processDirectory
         self.powerOff = powerOff
+    }
+}
+
+/// The guest's wall clock, for `setClock`.
+public struct GuestClock: Sendable {
+    /// Nanoseconds since 1970.
+    public var now: @Sendable () -> Int64
+    /// Returns 0 or an errno value.
+    public var set: @Sendable (Int64) -> Int32
+
+    public init(
+        now: @escaping @Sendable () -> Int64 = { maw_wall_clock() },
+        set: @escaping @Sendable (Int64) -> Int32 = { maw_set_wall_clock($0) }
+    ) {
+        self.now = now
+        self.set = set
+    }
+
+    /// Sets the clock to `time` if it differs by more than `AgentProtocol.clockThreshold`.
+    /// Returns what it did, and 0 or the errno value of a failure, such as `EINVAL` for a time
+    /// that no clock can have.
+    func adjust(to time: Int64) -> (ClockAdjustment, error: Int32) {
+        guard time >= 0 else {
+            return (ClockAdjustment(offsetNanoseconds: 0, adjusted: false), EINVAL)
+        }
+        let offset = time - now()
+        let threshold = AgentProtocol.clockThreshold.components.attoseconds / 1_000_000_000
+        guard offset.magnitude > UInt64(threshold) else {
+            return (ClockAdjustment(offsetNanoseconds: offset, adjusted: false), 0)
+        }
+        let error = set(time)
+        return (ClockAdjustment(offsetNanoseconds: offset, adjusted: error == 0), error)
     }
 }
 
@@ -196,13 +240,29 @@ public final class AgentServer: @unchecked Sendable {
                             protocolVersion: ProtocolVersion.current,
                             kernelRelease: SystemInfo.kernelRelease(),
                             uptimeMilliseconds: SystemInfo.uptimeMilliseconds(),
-                            macShareMounted: macShareMounted() == true))))
+                            macShareMounted: macShareMounted() == true,
+                            featuresOff: GuestFeature.allCases.filter(
+                                configuration.settings.off.contains),
+                            swapActive: configuration.settings.swapActive))))
         case .sample:
-            switch GuestFigures(processDirectory: configuration.processDirectory).sample() {
+            switch GuestFigures(processDirectory: configuration.processDirectory).sample(
+                defaultUser: SessionPlanner.defaultUser(system: configuration.system))
+            {
             case .success(let sample):
                 connection.enqueue(.control(.sampled(sample)))
             case .failure(let unavailable):
                 connection.enqueue(.control(.error(AgentError(.sampleFailed, unavailable.reason))))
+            }
+        case .setClock(let nanoseconds):
+            let (adjustment, error) = configuration.clock.adjust(to: nanoseconds)
+            if error == 0 {
+                if adjustment.adjusted {
+                    logger.info("set the clock, \(adjustment.offsetNanoseconds / 1_000_000) ms off")
+                }
+                connection.enqueue(.control(.clockSet(adjustment)))
+            } else {
+                let reason = "clock_settime: \(SystemError.message(for: error))"
+                connection.enqueue(.control(.error(AgentError(.clockFailed, reason))))
             }
         case .shutdown:
             logger.notice("shutdown requested; powering off")
@@ -267,8 +327,8 @@ public final class AgentServer: @unchecked Sendable {
             return nil
         default:
             throw .unexpectedMessage(
-                "expected a request (exec, info, sample, shutdown, dialBack, forwarding, or "
-                    + "dns), received \(request.name)")
+                "expected a request (exec, info, sample, setClock, shutdown, dialBack, forwarding, "
+                    + "dns, or interop), received \(request.name)")
         }
         try connection.flush(until: .now + configuration.requestTimeout)
         return nil
@@ -346,7 +406,7 @@ public final class AgentServer: @unchecked Sendable {
     /// Serves the machine's one interop channel until it ends. While it is open, its
     /// connection leaves its slot of `maximumConnections` to sessions.
     private func serveInterop(on connection: FrameConnection) throws(ConnectionError) {
-        guard let server = configuration.interop else {
+        guard let server = configuration.interop, !server.environment.isOff else {
             connection.enqueue(
                 .control(.error(AgentError(.busy, "this agent runs no Mac programs"))))
             try connection.flush(until: .now + configuration.requestTimeout)
@@ -389,7 +449,10 @@ public final class AgentServer: @unchecked Sendable {
     private func start(_ request: ExecRequest) throws(SpawnFailure) -> StartedSession {
         let (request, knownFallback) = SessionPlanner.fallingBackEarly(
             request, shareMounted: { macShareMounted() })
-        var plan = try SessionPlanner.plan(request, system: configuration.system)
+        configuration.sessionHold?.wait()
+        var plan = try SessionPlanner.plan(
+            request, system: configuration.system,
+            setsBrowser: !configuration.settings.off.contains(.browser))
         if plan.waitsForSystemBus {
             waitForSystemBus()
         }

@@ -13,9 +13,11 @@
 # 5. With maw.test=agent, runs the guest agent's self-test, which prints
 #    "maw-agent self-test: ok" on success, and powers off. The QEMU smoke test uses this.
 # 6. With maw.root=<device>, boots the distribution on that disk: checks it with
-#    maw-check-root, mounts it, provides the guest agent to it as a runtime systemd unit,
+#    maw-check-root, mounts it, applies its /etc/maw.conf and the swap file with
+#    maw-agent prepare-boot, provides the guest agent to it as a runtime systemd unit,
 #    orders systemd-timesyncd after systemd-resolved with a runtime drop-in, points
-#    systemd-resolved at the agent's DNS server and keeps the network's own DNS servers out,
+#    systemd-resolved at the agent's DNS server and keeps the network's own DNS servers out
+#    unless maw.dns=off,
 #    mounts Rosetta's share at /run/maw/rosetta with maw.rosetta=<tag> and writes the
 #    binfmt_misc entries,
 #    mounts the Mac's home directory at /mnt/mac with maw.share=<tag>, and switches to its
@@ -91,6 +93,12 @@ boot_distribution() {
     mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /sysroot/run || fail_boot "cannot mount /run"
     mkdir -p /sysroot/run/maw /sysroot/run/systemd/system/sysinit.target.wants
     cp /sbin/maw-agent /sysroot/run/maw/maw-agent
+    # /etc/maw.conf and the swap file of maw.swap=<MiB>
+    # (docs/decisions/0030-guest-settings-and-lifecycle.md): the agent records the settings in
+    # /run/maw for the steps below and for itself, and prints what is wrong. Without the record
+    # every feature stays as the Mac set it, and the boot goes on.
+    /sbin/maw-agent prepare-boot /sysroot ||
+        echo "maw-initramfs: could not prepare everything for the boot" >&2
     # Mac programs (docs/decisions/0025-mac-commands.md): the binfmt_misc interpreter of Mach-O
     # files is the agent under the name mac-exec, and systemd-binfmt registers maw's entries
     # from /run/binfmt.d at boot and at every start. A failure costs only the direct execution
@@ -144,6 +152,27 @@ UNIT
         echo "maw-initramfs: could not order systemd-timesyncd after systemd-resolved" >&2
     fi
 
+    # With maw.dns=off (dnsTunneling = false), the distribution's own network settings decide:
+    # nothing below is written, and the agent answers no DNS.
+    [ "$(argument maw.dns)" = off ] || write_dns
+
+    # The Mac's home directory at /mnt/mac, only on a machine that the daemon gave the share.
+    # The agent resolves the default user inside /sysroot, checks /mnt and /mnt/mac without
+    # following links, mounts, and prints the outcome; a failure never stops the boot.
+    share=$(argument maw.share)
+    if [ -n "$share" ]; then
+        /sbin/maw-agent mount-mac-share /sysroot "$share" || true
+    fi
+
+    echo "maw-initramfs: starting systemd at $(cut -d ' ' -f 1 /proc/uptime) s"
+    for directory in dev proc sys; do
+        mount --move "/$directory" "/sysroot/$directory" || fail_boot "cannot move /$directory"
+    done
+    exec switch_root /sysroot /sbin/init
+}
+
+# Points the distribution's systemd-resolved at the agent's DNS server.
+write_dns() {
     # DNS through the Mac (docs/decisions/0024-dns-through-the-mac.md): systemd-resolved asks
     # the agent's server, and before systemd-networkd starts, the agent writes a drop-in for
     # every .network file that turns off the DHCP and router-advertised servers, whatever the
@@ -186,20 +215,6 @@ UNIT
     }; then
         echo "maw-initramfs: could not write the resolver files for the first lookups" >&2
     fi
-
-    # The Mac's home directory at /mnt/mac, only on a machine that the daemon gave the share.
-    # The agent resolves the default user inside /sysroot, checks /mnt and /mnt/mac without
-    # following links, mounts, and prints the outcome; a failure never stops the boot.
-    share=$(argument maw.share)
-    if [ -n "$share" ]; then
-        /sbin/maw-agent mount-mac-share /sysroot "$share" || true
-    fi
-
-    echo "maw-initramfs: starting systemd at $(cut -d ' ' -f 1 /proc/uptime) s"
-    for directory in dev proc sys; do
-        mount --move "/$directory" "/sysroot/$directory" || fail_boot "cannot move /$directory"
-    done
-    exec switch_root /sysroot /sbin/init
 }
 
 case $cmdline in

@@ -1,6 +1,7 @@
 #if os(Linux)
     import CMawSystem
     import Logging
+    import MawCore
     import MawProtocol
 
     #if canImport(Glibc)
@@ -19,8 +20,17 @@
                 var status = stat()
                 return stat(path, &status) == 0 && (status.st_mode & S_IFMT) == S_IFDIR
             }
+            // What /etc/maw.conf and the Mac set for this start (decision record 0030).
+            let settings = BootSettings.recorded()
+            let commandLine =
+                readBytes("/proc/cmdline", limit: 64 << 10).map {
+                    String(decoding: $0, as: UTF8.self)
+                } ?? ""
+            let holds =
+                initSystem == .systemd
+                && !commandLine.contains(" \(BootArgument.withoutSessionHold)")
             var dns: DNSServer?
-            if initSystem == .systemd {
+            if initSystem == .systemd, BootArgument.dns.value(in: commandLine) != "off" {
                 let logger = Logger(label: "dev.maw.agent")
                 do {
                     let server = try DNSServer(environment: .guest(), logger: logger)
@@ -41,7 +51,8 @@
                 let logger = Logger(label: "dev.maw.agent")
                 let server = InteropServer(
                     environment: .init(
-                        callerCheck: InteropCallerCheck(system: .live(guest: .live))),
+                        callerCheck: InteropCallerCheck(system: .live(guest: .live)),
+                        isOff: settings.off.contains(.interop)),
                     logger: logger)
                 do {
                     let listener = try InteropServer.listen()
@@ -54,8 +65,10 @@
                     logger.error("interop: cannot listen: \(error)")
                 }
             }
-            return AgentConfiguration(forwarding: .guest(), dns: dns, interop: interop) {
-                () throws(SystemError) in
+            return AgentConfiguration(
+                forwarding: .guest(), dns: dns, interop: interop, settings: settings,
+                sessionHold: holds ? SessionHold() : nil
+            ) { () throws(SystemError) in
                 let signal = initSystem.powerOffSignal
                 guard kill(1, signal) == 0 else {
                     throw SystemError("kill(1, \(signal))")

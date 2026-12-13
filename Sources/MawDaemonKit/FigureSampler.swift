@@ -22,6 +22,7 @@
         struct Figures: Equatable {
             var memoryUsedBytes: UInt64?
             var ipv4Address: String?
+            var defaultUser: String?
             var cpuPercent: Double?
             var hostMemoryBytes: UInt64?
             var sampleMicroseconds: UInt64?
@@ -49,6 +50,8 @@
         private let interval: Duration
         private let registry: MachineRegistry<C>
         private let store: DistributionStore?
+        /// Where the guest files are that the next start uses.
+        private let kernelDirectory: URL?
         private let processes: any ProcessTable
         private let log: DaemonLog
         private var watchers = 0
@@ -61,13 +64,14 @@
 
         public init(
             clock: C, registry: MachineRegistry<C>, store: DistributionStore?,
-            processes: any ProcessTable = DarwinProcessTable(),
+            kernelDirectory: URL? = nil, processes: any ProcessTable = DarwinProcessTable(),
             interval: Duration = defaultInterval, log: DaemonLog = DaemonLog()
         ) {
             self.clock = clock
             self.interval = interval
             self.registry = registry
             self.store = store
+            self.kernelDirectory = kernelDirectory ?? store?.paths.kernelDirectory
             self.processes = processes
             self.log = log
         }
@@ -276,6 +280,8 @@
             if let guest, guest.0.memoryAvailableBytes <= guest.0.memoryTotalBytes {
                 figures.memoryUsedBytes = guest.0.memoryUsedBytes
                 figures.ipv4Address = guest.0.ipv4Address
+                // The guest can report anything; only what a user name may be is shown.
+                figures.defaultUser = (try? UserName(guest.0.defaultUser))?.rawValue
                 figures.sampleMicroseconds = guest.1
             }
             if let usage = host.usage {
@@ -338,7 +344,7 @@
                     registered[name] = machine
                 }
             }
-            let nextKernel = (try? GuestFiles(directory: store.paths.kernelDirectory))?
+            let nextKernel = kernelDirectory.flatMap { try? GuestFiles(directory: $0) }?
                 .manifest?.kernel.release
             return store.installed().map { metadata in
                 let name = metadata.name
@@ -364,6 +370,7 @@
                 if let run = runs[name], run.id == machine.run {
                     entry.memoryUsedBytes = run.figures.memoryUsedBytes
                     entry.ipv4Address = run.figures.ipv4Address
+                    entry.defaultUser = run.figures.defaultUser ?? entry.defaultUser
                     entry.cpuPercent = run.figures.cpuPercent
                     entry.hostMemoryBytes = run.figures.hostMemoryBytes
                     entry.lastSampleMicroseconds = run.figures.sampleMicroseconds

@@ -23,7 +23,9 @@
 
         public init(
             file: URL?, displayName: String,
-            host: @escaping @Sendable () -> SettingsHost = { .current },
+            host: @escaping @Sendable () -> SettingsHost = {
+                .current(kernelDirectory: MawPaths().kernelDirectory)
+            },
             shareHome: URL = FileManager.default.homeDirectoryForCurrentUser
         ) {
             self.file = file
@@ -36,16 +38,20 @@
         /// `settingsFile` for any other label, and nothing if that is `nil`.
         public static func forDaemon(
             label: String, settingsFile: URL?, paths: MawPaths = MawPaths(),
-            shareHome: URL = FileManager.default.homeDirectoryForCurrentUser
+            shareHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+            kernelDirectory: URL? = nil
         ) -> SettingsReader {
+            let kernelDirectory = kernelDirectory ?? paths.kernelDirectory
+            let host = { @Sendable in SettingsHost.current(kernelDirectory: kernelDirectory) }
             if label == DaemonInterface.defaultLabel {
                 return SettingsReader(
-                    file: paths.globalConfigFile, displayName: "~/.mawconfig", shareHome: shareHome)
+                    file: paths.globalConfigFile, displayName: "~/.mawconfig", host: host,
+                    shareHome: shareHome)
             }
             return SettingsReader(
                 file: settingsFile,
                 displayName: settingsFile?.path(percentEncoded: false) ?? "no settings file",
-                shareHome: shareHome)
+                host: host, shareHome: shareHome)
         }
 
         /// Reads and parses the file now. A missing file gives the defaults.

@@ -150,9 +150,13 @@
                         // machine, also after a stop that was in progress.
                         let started = await registry.currentStart(of: machine) != startBefore
                         let warnings = started ? await startWarnings(of: machine) : nil
-                        let share = await registry.machines().first {
+                        let handle = await registry.machines().first {
                             $0.status.machine == machine
-                        }?.handle.shareState
+                        }?.handle
+                        var share = handle?.shareState
+                        if handle?.featuresOff.contains(.automount) == true {
+                            share?.offInGuest = true
+                        }
                         reply = .sessionOpened(
                             SessionInfo(
                                 sessionID: lease.id, machine: machine, settingsWarnings: warnings,
@@ -449,9 +453,12 @@
                 return DistributionList(distributions: [], defaultDistribution: nil)
             }
             var states: [DistroName: DistributionState] = [:]
-            for machine in await registry.status() {
-                guard case .distribution(let name) = machine.machine else { continue }
-                states[name] = DistributionState(machine.state)
+            var off: [DistroName: [GuestFeature]] = [:]
+            for machine in await registry.machines() {
+                guard case .distribution(let name) = machine.status.machine else { continue }
+                states[name] = DistributionState(machine.status.state)
+                let features = machine.handle.featuresOff
+                if machine.status.state == .running, !features.isEmpty { off[name] = features }
             }
             // The values in effect from each machine's next start; maw's defaults while the file
             // has errors, as no value of the file is in effect then.
@@ -461,7 +468,8 @@
                 DistributionEntry(
                     name: $0.name, state: states[$0.name] ?? .stopped,
                     interop: $0.interopEnabled(byDefault: defaults.interop),
-                    rosetta: $0.rosettaEnabled(byDefault: defaults.rosetta))
+                    rosetta: $0.rosettaEnabled(byDefault: defaults.rosetta),
+                    offInGuest: off[$0.name])
             }
             return DistributionList(
                 distributions: entries, defaultDistribution: store.defaultDistribution(),

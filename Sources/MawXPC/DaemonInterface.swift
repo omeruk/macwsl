@@ -8,7 +8,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 13
+        public static let version: UInt32 = 14
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -518,10 +518,16 @@
         public var interop: Bool
         /// Whether the distribution's machine gets Rosetta, in the same way. Interface version 12.
         public var rosetta: Bool
+        /// The features that the running distribution's own `/etc/maw.conf` turned off, as its
+        /// guest reported them, for display only; `nil` while it does not run. Interface
+        /// version 14.
+        public var offInGuest: [GuestFeature]?
 
         public init(
-            name: DistroName, state: DistributionState, interop: Bool = true, rosetta: Bool = true
+            name: DistroName, state: DistributionState, interop: Bool = true, rosetta: Bool = true,
+            offInGuest: [GuestFeature]? = nil
         ) {
+            self.offInGuest = offInGuest
             self.name = name
             self.state = state
             self.interop = interop
@@ -583,7 +589,8 @@
     public struct DistributionFigures: Codable, Equatable, Sendable {
         public var name: DistroName
         public var state: DistributionState
-        /// The default user from `distro.json`.
+        /// The default user: `/etc/maw.conf`'s as the guest reported it, and `distro.json`'s
+        /// before that and while the distribution does not run. Interface version 14.
         public var defaultUser: String
         public var diskImagePath: String
         /// The space the disk image takes on the Mac, and its size.

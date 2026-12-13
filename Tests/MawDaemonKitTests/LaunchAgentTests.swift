@@ -43,13 +43,14 @@ import Testing
             logDirectory: URL(filePath: "/tmp/logs", directoryHint: .isDirectory),
             machineIdleTimeout: 3, daemonIdleTimeout: 30,
             settingsFile: URL(filePath: "/tmp/logs/settings"),
-            macShareHome: URL(filePath: "/tmp/logs/home"))
+            macShareHome: URL(filePath: "/tmp/logs/home"),
+            kernelDirectory: URL(filePath: "/tmp/kernel", directoryHint: .isDirectory))
         #expect(
             agent.arguments == [
                 "/tmp/mawd", "serve", "--label", "dev.maw.mawd.integration-test",
                 "--log-directory", "/tmp/logs/", "--machine-idle-timeout", "3",
                 "--daemon-idle-timeout", "30", "--settings-file", "/tmp/logs/settings",
-                "--mac-share-home", "/tmp/logs/home",
+                "--mac-share-home", "/tmp/logs/home", "--kernel-directory", "/tmp/kernel/",
             ])
         let services = agent.propertyList["MachServices"] as? [String: Bool]
         #expect(services == ["dev.maw.mawd.integration-test": true])

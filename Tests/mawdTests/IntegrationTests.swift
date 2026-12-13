@@ -283,7 +283,10 @@ final class DebugBootProcess: @unchecked Sendable {
         separateStandardError: Bool = false, environment: [String: String]? = nil
     ) throws {
         try self.init(
-            executable: mawd, arguments: ["debug-boot"] + arguments, standardInput: standardInput,
+            executable: mawd,
+            arguments: ["debug-boot"] + MawIntegration.kernelDirectoryOptions("--kernel-dir")
+                + arguments,
+            standardInput: standardInput,
             separateStandardError: separateStandardError, environment: environment)
     }
 
@@ -431,8 +434,10 @@ final class InteractiveSession: @unchecked Sendable {
         rows: UInt16 = 0, columns: UInt16 = 0
     ) throws {
         try self.init(
-            executable: mawd, arguments: ["debug-boot", mode] + arguments, rows: rows,
-            columns: columns)
+            executable: mawd,
+            arguments: ["debug-boot", mode] + MawIntegration.kernelDirectoryOptions("--kernel-dir")
+                + arguments,
+            rows: rows, columns: columns)
     }
 
     /// Runs any executable on the pseudo-terminal, such as `maw`. Without `collectsOutput`,
