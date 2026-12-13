@@ -734,8 +734,11 @@ reaches it from VS Code's Remote-SSH or any ssh client
   `PasswordAuthentication no` before the package is installed, so that sshd never listens
   beyond the guest's loopback address and accepts only keys. Guest root can remove it, as it can
   start any server.
-- **(b), a `ProxyCommand`.** `ssh` runs `maw -d <distro> -e nc 127.0.0.1 22`, which opens no port
-  on the Mac. The relay is a maw session, which only a process that passes the daemon's peer
+- **(b), a `ProxyCommand`.** `ssh` runs `maw -d <distro> -e sh -c '…; exec nc 127.0.0.1 22'`,
+  which waits up to 5 seconds for sshd's socket and opens no port on the Mac. maw writes only
+  the relayed bytes to its standard output, and its notices, such as the one for a working
+  directory outside the share, to standard error. The relay is a maw session, which only a
+  process that passes the daemon's peer
   validation, a process of the same user, can open; such a process can already run anything in
   the distribution. sshd's own authentication still applies to the connection.
 - **(a), a second port.** sshd also listens on `127.0.0.1` at a port of 1024 or above, which

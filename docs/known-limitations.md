@@ -42,6 +42,22 @@ from `main`.
   - **Phase:** 12b. Recording the dark wakes' lengths over longer sleeps would show whether five
     minutes is ever reached.
 
+- **A command that starts a distribution runs before the distribution's services have started.**
+  - **Seen:** Sessions do not wait for the boot, apart from systemd-binfmt, so a command that
+    starts a stopped distribution runs about 0.3 s into the boot. In phase 12's ssh trial,
+    `maw -d <distro> -e nc 127.0.0.1 22`, used as an ssh `ProxyCommand`, failed in 7 of 7
+    connections that started the distribution: the agent was ready 0.31 s into the boot, before
+    systemd listened on `ssh.socket`, so `nc` found no server and ssh reported "Connection
+    closed". The same command connected whenever the distribution was already running. A
+    command that needs another service of the distribution fails in the same way.
+  - **Evidence:** [Decision record 0013](decisions/0013-systemd-and-the-agent.md), item 3,
+    "Sessions do not wait for the boot"; [decision record
+    0030](decisions/0030-guest-settings-and-lifecycle.md), decision 18. README.md's
+    `ProxyCommand` waits up to 5 seconds for sshd's socket, and connected in 3 of 3 such
+    connections.
+  - **Phase:** 12b, with the next entry: holding sessions until a later point of the boot would
+    resolve both, at a cost to the cold start that has to be measured against the owner's target
+    ([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 8).
 - **A file that a session writes in `/tmp` early in a boot is deleted.**
   - **Seen:** Sessions wait for systemd-binfmt only, and start about 0.3 s into the boot. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
     three cold starts, and empties `/tmp` under the rule `D /tmp 1777 root root 30d`. In each of

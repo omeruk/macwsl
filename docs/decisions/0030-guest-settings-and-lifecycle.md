@@ -153,8 +153,12 @@ with a distribution running, a test daemon, and four dark wakes:
 
 18. **VS Code's Remote-SSH** reaches a distribution through an ssh server that the user installs
     in it. README.md documents two ways, (b) first: a `ProxyCommand` that runs
-    `maw -d <distro> -e nc 127.0.0.1 22`, which opens no port on the Mac and keeps the machine
-    running while VS Code is connected; and (a), sshd on a second port of 1024 or above, which
+    `maw -d <distro> -e sh -c '…; exec nc 127.0.0.1 22'`, which opens no port on the Mac and
+    keeps the machine running while VS Code is connected. Its loop waits up to 5 seconds for
+    sshd's socket, because a session that starts the machine runs before systemd listens on
+    `ssh.socket` (0013, item 3): in phase 12's trial, `nc` alone failed in 7 of 7 connections
+    that started the distribution, and the loop connected in 3 of 3. And (a), sshd on a second
+    port of 1024 or above, which
     `localhost` forwarding makes reachable at `localhost:<port>` to every user of the Mac. For
     both, a drop-in in `/etc/ssh/sshd_config.d/` limits sshd to `127.0.0.1` and turns password
     authentication off. maw installs nothing for VS Code on the Mac or in the guest.
