@@ -6,7 +6,7 @@ import Testing
 import os
 
 /// A machine for the sleep and wake handling: it records its clock requests, pauses, and
-/// resumes. `holdsPause` makes `pause()` wait for `releasePause()`.
+/// resumes. `whileSettingTheClock` runs inside `setClock()`, for a test to hold it there.
 final class SleepingMachine: MachineHandle, @unchecked Sendable {
     let machine: MachineID
     let cpuCount = 2
@@ -21,13 +21,16 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
         initialState: (clockCalls: 0, pauses: 0, resumes: 0, timersPausedAtPause: Bool?.none))
     /// Read at the pause, to see whether the timers had stopped by then.
     let timersPaused: @Sendable () -> Bool
+    private let whileSettingTheClock: @Sendable () async -> Void
 
     init(
         _ name: String,
         adjustment: ClockAdjustment? = ClockAdjustment(
             offsetNanoseconds: 30_000_000_000, adjusted: true),
-        pauseError: MawError? = nil, timersPaused: @escaping @Sendable () -> Bool = { false }
+        pauseError: MawError? = nil, timersPaused: @escaping @Sendable () -> Bool = { false },
+        whileSettingTheClock: @escaping @Sendable () async -> Void = {}
     ) throws {
+        self.whileSettingTheClock = whileSettingTheClock
         machine = .distribution(try DistroName(name))
         self.adjustment = adjustment
         self.pauseError = pauseError
@@ -51,6 +54,7 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
 
     func setClock() async -> ClockAdjustment? {
         state.withLock { $0.clockCalls += 1 }
+        await whileSettingTheClock()
         return adjustment
     }
 
@@ -234,6 +238,62 @@ final class TimerSwitch: Sendable {
         _ = try await first.value
         #expect(machine.resumes == 1)
         #expect(!timers.isPaused)
+    }
+
+    /// The machine stays in its simulated sleep until the call ends: a second one is refused
+    /// also while the first sets the clocks after the resume.
+    @Test func refusesASecondSleepWhileTheFirstSetsTheClocks() async throws {
+        let gate = TestClock()
+        let machine = try SleepingMachine(
+            "One", whileSettingTheClock: { [gate] in try? await gate.sleep(for: .seconds(1)) })
+        let coordinator = makeCoordinator([machine])
+        let name = try DistroName("One")
+        let first = Task {
+            try await coordinator.simulateSleep(of: machine, name: name, seconds: 1)
+        }
+        try await eventually("the wait starts") { wall.sleeperCount == 1 }
+        wall.advance(by: .seconds(1))
+        try await eventually("the clock is being set") { gate.sleeperCount == 1 }
+        #expect(machine.resumes == 1)
+        do throws(SimulatedSleepFailure) {
+            _ = try await coordinator.simulateSleep(of: machine, name: name, seconds: 1)
+            Issue.record("The second simulated sleep was not refused.")
+        } catch {
+            guard case .refused(.alreadySleeping) = error else {
+                Issue.record("Refused with \(error)")
+                return
+            }
+        }
+        #expect(machine.pauses == 1)
+        gate.advance(by: .seconds(1))
+        _ = try await first.value
+        #expect(!timers.isPaused)
+        // Admitted again once the first call has ended.
+        let third = Task {
+            try await coordinator.simulateSleep(of: machine, name: name, seconds: 1)
+        }
+        try await eventually("the third wait starts") { wall.sleeperCount == 1 }
+        wall.advance(by: .seconds(1))
+        try await eventually("the clock is being set again") { gate.sleeperCount == 1 }
+        gate.advance(by: .seconds(1))
+        _ = try await third.value
+        #expect(machine.pauses == 2 && machine.resumes == 2)
+    }
+
+    /// Without the agent's answer, the result carries no offset and no correction time.
+    @Test func reportsNoCorrectionWhenTheAgentDidNotAnswer() async throws {
+        let machine = try SleepingMachine("One", adjustment: nil)
+        let coordinator = makeCoordinator([machine])
+        let sleeping = Task {
+            try await coordinator.simulateSleep(
+                of: machine, name: try DistroName("One"), seconds: 1)
+        }
+        try await eventually("the wait starts") { wall.sleeperCount == 1 }
+        wall.advance(by: .seconds(1))
+        let result = try await sleeping.value
+        #expect(machine.clockCalls == 1)
+        #expect(result.offsetNanoseconds == nil && !result.clockSet)
+        #expect(result.correctionMilliseconds == nil)
     }
 
     @Test func aFailedPauseResumesTheTimers() async throws {

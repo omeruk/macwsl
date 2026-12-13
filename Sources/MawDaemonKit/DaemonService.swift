@@ -391,6 +391,7 @@
                 return .refused(.durationOutOfRange(seconds: seconds))
             }
             let name = try installedName(requested)
+            try refuseDuringRemoval(name)
             let machine = MachineID.distribution(name)
             guard
                 let handle = await registry.machines().first(where: {

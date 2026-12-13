@@ -39,8 +39,12 @@
 
         /// Between `willSleep` and its wake.
         private var macAsleep = false
-        /// The machines in a simulated sleep.
+        /// The machines whose simulated sleep holds the timers: from before the pause until the
+        /// resume.
         private var simulated: Set<MachineID> = []
+        /// The machines with a simulated sleep in progress, until the call ends, so that a second
+        /// one is refused also while the first sets the clocks.
+        private var sleeping: Set<MachineID> = []
         private var timersPaused = false
         private var fallback: Task<Void, Never>?
         private var fallbackGeneration: UInt64 = 0
@@ -193,12 +197,14 @@
             guard Self.simulatedSleepLimit.contains(seconds) else {
                 throw .refused(.durationOutOfRange(seconds: seconds))
             }
-            guard !simulated.contains(machine) else {
+            guard !sleeping.contains(machine) else {
                 throw .refused(.alreadySleeping(name))
             }
+            sleeping.insert(machine)
             simulated.insert(machine)
             applyTimers(because: "a simulated sleep of \(machine) begins")
             defer {
+                sleeping.remove(machine)
                 simulated.remove(machine)
                 applyTimers(because: "the simulated sleep of \(machine) ended")
             }
@@ -227,8 +233,9 @@
                 pausedMilliseconds: UInt64(max(0, paused.duration(to: resumed).milliseconds)),
                 offsetNanoseconds: mine?.adjustment?.offsetNanoseconds,
                 clockSet: mine?.adjustment?.adjusted ?? false,
-                correctionMilliseconds: mine.map {
-                    UInt64(max(0, resumed.duration(to: $0.completed).milliseconds))
+                correctionMilliseconds: mine.flatMap {
+                    $0.adjustment == nil
+                        ? nil : UInt64(max(0, resumed.duration(to: $0.completed).milliseconds))
                 }, resumedAtUptimeNanoseconds: resumedUptime)
         }
     }
