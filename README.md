@@ -723,7 +723,8 @@ maw -d Ubuntu-24.04 -e sh -c 'sed -i "/ maw-ubuntu\$/d" ~/.ssh/authorized_keys'
 Then delete the `Host` entry from `~/.ssh/config`, and `~/.ssh/maw_ubuntu` and its `.pub` file.
 Some of what came with the server stays: `apt-get autoremove --purge` removes most of the other
 packages, but keeps `ssh-import-id`, which Ubuntu's `cloud-init` suggests; the system user `sshd`
-remains; and an `openssh-client` that the installation upgraded to the server's version stays
+and the directory `/etc/ssh/sshd_config.d`, which the purge leaves because the drop-in is still in
+it, remain; and an `openssh-client` that the installation upgraded to the server's version stays
 upgraded. [docs/security.md](docs/security.md), "ssh into a distribution", describes who can
 reach the server.
 
