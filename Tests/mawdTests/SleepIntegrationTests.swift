@@ -52,6 +52,43 @@ extension MawIntegration {
 }
 
 /// One reading of the guest's clock against the Mac's.
+/// The parts of the time from a simulated sleep's resume to an idle machine's stop, from the
+/// times in mawd.log: what the idle timer had left when the timers stopped, how much later than
+/// that time after the resume it fired, and the clean stop. `idleSince` is when the test's
+/// session ended; the daemon started the timer a few milliseconds earlier, so `left` can be that
+/// much too long, and `delay` that much too short.
+struct IdleStopParts: CustomStringConvertible {
+    let left: Double
+    let delay: Double
+    let stop: Double
+    let total: Double
+
+    init?(log: [String], idleSince: Date, timeout: Double) {
+        func time(_ fragment: String) -> Date? {
+            log.first { $0.contains(fragment) }.flatMap { line in
+                try? Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                    .parse(String(line.prefix { $0 != " " }))
+            }
+        }
+        guard let paused = time("the idle timers stop: a simulated sleep"),
+            let resumed = time("the idle timers go on: the simulated sleep"),
+            let fired = time(": no session, forwarded connection, or Mac program for"),
+            let stopped = time(": stopped because it was idle")
+        else { return nil }
+        left = timeout - paused.timeIntervalSince(idleSince)
+        delay = fired.timeIntervalSince(resumed) - left
+        stop = stopped.timeIntervalSince(fired)
+        total = stopped.timeIntervalSince(resumed)
+    }
+
+    var description: String {
+        String(
+            format: "the timer had %.3f s left when the timers stopped, fired %.3f s after that "
+                + "time had passed from the resume, and the clean stop took %.3f s; %.3f s from "
+                + "the resume to the stop", left, delay, stop, total)
+    }
+}
+
 struct ClockReading: CustomStringConvertible {
     /// The guest's time less the midpoint of the two Mac readings that bracket it, in seconds.
     var offset: Double
@@ -126,6 +163,10 @@ final class ClockReader: @unchecked Sendable {
 struct SleepIntegrationTests {
     /// The simulated sleep of the tests and the measurement, in seconds.
     static let sleepSeconds = 30
+    /// How much longer than requested a simulated sleep may pause the machine: the resume, and
+    /// the wait's tolerance (`SleepCoordinator.simulatedSleepTolerance`). Without a tolerance,
+    /// Dispatch's leeway made a pause of 30 s up to 1,528 ms longer.
+    static let pauseMarginMilliseconds: UInt64 = 250
 
     let maw: MawIntegration
 
@@ -155,6 +196,12 @@ struct SleepIntegrationTests {
                 + "found \(result.offsetNanoseconds.map { "\($0 / 1_000_000) ms" } ?? "nothing") "
                 + "and \(result.clockSet ? "set" : "did not set") the clock "
                 + "\(result.correctionMilliseconds.map(String.init) ?? "-") ms after the resume")
+        let requested = UInt64(Self.sleepSeconds) * 1000
+        #expect(
+            (requested..<requested + Self.pauseMarginMilliseconds).contains(
+                result.pausedMilliseconds),
+            "a simulated sleep of \(Self.sleepSeconds) s paused for \(result.pausedMilliseconds) ms"
+        )
         let found = try #require(result.offsetNanoseconds, "the agent was not asked")
         #expect(
             found >= Int64(Self.sleepSeconds - 1) * 1_000_000_000,
@@ -184,6 +231,7 @@ struct SleepIntegrationTests {
         let start = try await maw.session(["--", "true"])
         try #require(start.status == 0, "\(start.standardError)")
         let idleSince = ContinuousClock.now
+        let idleSinceDate = Date()
 
         let result = try await maw.simulateSleep(seconds: Self.sleepSeconds).get()
         let resumed = ContinuousClock.now
@@ -200,6 +248,11 @@ struct SleepIntegrationTests {
                 + "the resume, \(idleSince.duration(to: ContinuousClock.now)) after it became idle")
         let log = try maw.daemonLogLines(since: "the idle timers stop: a simulated sleep")
         #expect(!log.isEmpty, "mawd.log does not say that the timers stopped")
+        if let parts = IdleStopParts(log: log, idleSince: idleSinceDate, timeout: Double(timeout)) {
+            print("sleep: the idle stop, from mawd.log: \(parts)")
+        } else {
+            Issue.record("mawd.log lacks a line of the idle stop:\n\(log.joined(separator: "\n"))")
+        }
     }
 
     /// A daemon registered without `--allow-simulated-sleep` refuses the request, and the test
