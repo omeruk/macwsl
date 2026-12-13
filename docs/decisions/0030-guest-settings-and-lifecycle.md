@@ -118,7 +118,9 @@ with a distribution running, a test daemon, and four dark wakes:
     would start meanwhile starts when the clock goes on. If `didWake` does not arrive, the clock
     goes on at the screen's unlock notification, or after five minutes awake without a clock
     gap, whichever comes first; a dark wake in Part 1 lasted 10 to 12 seconds, and each gap
-    starts the five minutes again. A machine is therefore never stopped as idle in a dark wake.
+    starts the five minutes again. A machine is therefore not stopped as idle in a dark wake of
+    less than five minutes. In a longer one, the clock goes on after five minutes, and a machine
+    can then stop as idle ([known limitations](../known-limitations.md), phase 12b).
     0029, decision 7, still holds: `never` is allowed, and what keeps a machine busy keeps it
     running.
 
@@ -159,6 +161,9 @@ with a distribution running, a test daemon, and four dark wakes:
 
 ## Consequences
 
-- The guest protocol is version 13 and, from pull request D, the daemon interface version 15,
-  so the guest files and `mawd` must be installed together. D changes no guest file.
+- Two versions bind the parts. The guest protocol, version 13, binds the guest files to
+  `mawd`, `maw`, and the app, which all speak it to the guest agent; those are installed
+  together. The daemon interface, version 15 from pull request D, binds `maw` and the app to
+  `mawd`, and does not concern the guest files. D changes only the daemon interface, so its
+  `maw`, `mawd`, and app are installed together, with the guest files of pull request C.
 - A cold start takes as long as systemd-binfmt needs; the pull request records the measurement.

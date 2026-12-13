@@ -594,8 +594,9 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
   says; `maw --list --verbose` shows the values in effect.
 - **What keeps a machine running.** A session, an open connection to a forwarded port, or a
   running Mac program, clipboard, or open request. A server that only listens does not. The idle
-  timeout stands still from the moment the Mac starts to go to sleep until it wakes, its brief
-  dark wakes included, and after the wake maw sets each running distribution's clock.
+  timeout stands still from the moment the Mac starts to go to sleep until it wakes, including
+  dark wakes of less than five minutes, and after the wake maw sets each running distribution's
+  clock.
 - **Newer guest files.** A value of `swap` or `dnsTunneling` that the installed guest files cannot
   apply stops the start as a mistake does; `scripts/fetch-guest.sh` installs the current ones.
 - **The share of your home directory** (`macShare`):
