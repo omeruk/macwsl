@@ -67,6 +67,25 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
         return adjustment
     }
 
+    /// What the next clock checks return, in order; after them, a clock 1 ms off.
+    private let checks = OSAllocatedUnfairLock(
+        initialState: (calls: 0, results: [Result<ClockAdjustment, MawError>]()))
+
+    var checkCalls: Int { checks.withLock { $0.calls } }
+
+    func queueChecks(_ results: [Result<ClockAdjustment, MawError>]) {
+        checks.withLock { $0.results += results }
+    }
+
+    func checkClock() async -> Result<ClockAdjustment, MawError> {
+        checks.withLock { state in
+            state.calls += 1
+            return state.results.isEmpty
+                ? .success(ClockAdjustment(offsetNanoseconds: 1_000_000, adjusted: false))
+                : state.results.removeFirst()
+        }
+    }
+
     func pause() async throws(MawError) {
         let paused = timersPaused()
         state.withLock {

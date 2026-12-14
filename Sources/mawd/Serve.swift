@@ -278,7 +278,8 @@ struct Serve: AsyncParsableCommand {
         let powerMonitor = await MainActor.run {
             PowerNotificationMonitor(
                 willSleep: { powerEventSink.yield(.willSleep) },
-                didWake: { powerEventSink.yield(.didWake) })
+                didWake: { powerEventSink.yield(.didWake) },
+                clockChanged: { powerEventSink.yield(.clockChanged) })
         }
         // Its own observer of the unlock, which also a test daemon without the lock monitor
         // above has: one of the fallbacks when didWake does not arrive.
@@ -292,6 +293,9 @@ struct Serve: AsyncParsableCommand {
         Task {
             await ClockGapDetector.watch { gap in await sleep.clockGap(gap) }
         }
+        // The Mac's clock is the guests' only time authority (decision 19): their clocks are
+        // checked every 30 s awake, or every --clock-check-interval of a test daemon.
+        Task { await sleep.runClockChecks(every: settings.clockCheckDuration) }
         let sampler = FigureSampler(
             clock: clock, registry: registry, store: store, kernelDirectory: kernelDirectory,
             interval: sampleInterval.map { .milliseconds($0) }
@@ -449,6 +453,12 @@ struct DaemonSettings: ParsableArguments {
     @Flag(name: .customLong("allow-simulated-sleep"), help: .hidden)
     var allowSimulatedSleep = false
 
+    /// For a test daemon only: the seconds between the checks of the guests' clocks, in place of
+    /// 30, so that a test sees a correction within seconds
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 19).
+    @Option(name: .customLong("clock-check-interval"), help: .hidden)
+    var clockCheckInterval: Int?
+
     func validate() throws {
         do {
             _ = try DaemonLabel(label)
@@ -476,9 +486,15 @@ struct DaemonSettings: ParsableArguments {
                 "--allow-simulated-sleep is only for a test daemon under its own --label; "
                     + "\(DaemonInterface.defaultLabel) never pauses its machines.")
         }
+        if clockCheckInterval != nil, label == DaemonInterface.defaultLabel {
+            throw ValidationError(
+                "--clock-check-interval is only for a test daemon under its own --label; "
+                    + "\(DaemonInterface.defaultLabel) always checks the clocks every 30 seconds.")
+        }
         for (name, value) in [
             ("--machine-idle-timeout", machineIdleTimeout),
             ("--daemon-idle-timeout", daemonIdleTimeout),
+            ("--clock-check-interval", clockCheckInterval),
         ] {
             if let value, value < 1 {
                 throw ValidationError("\(name) must be at least 1 second.")
@@ -524,5 +540,9 @@ struct DaemonSettings: ParsableArguments {
 
     var daemonIdleDuration: Duration {
         daemonIdleTimeout.map { .seconds($0) } ?? DaemonTimeouts.daemonIdle
+    }
+
+    var clockCheckDuration: Duration {
+        clockCheckInterval.map { .seconds($0) } ?? SleepCoordinator.clockCheckInterval
     }
 }

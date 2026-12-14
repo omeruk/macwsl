@@ -5,13 +5,16 @@
     import MawXPC
     import os
 
-    /// What the daemon does when the Mac sleeps and wakes
-    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decisions 13 to 17):
+    /// What the daemon does when the Mac sleeps and wakes, and how it keeps the guests' clocks
+    /// to the Mac's (docs/decisions/0030-guest-settings-and-lifecycle.md, decisions 13 to 17
+    /// and 19):
     ///
     /// - from `willSleep`, the idle timers stand still, until `didWake`, or failing that until the
     ///   screen is unlocked or five minutes have passed awake without a clock gap;
     /// - after `didWake` and after each clock gap, each running machine's clock is set;
-    /// - before a sleep, nothing else is done.
+    /// - before a sleep, nothing else is done;
+    /// - every 30 seconds awake, and when the Mac's clock is changed, each running machine's
+    ///   clock is checked, and set if it is off.
     ///
     /// A simulated sleep, for the tests, pauses one machine and stops the timers while it lasts.
     public actor SleepCoordinator {
@@ -24,12 +27,22 @@
         /// wait up to a tenth of its length late, which made a simulated sleep of 30 s last up to
         /// 1.5 s longer.
         public static let simulatedSleepTolerance = Duration.milliseconds(10)
+        /// How often each running machine's clock is checked. The guest's clock counts the same
+        /// hardware counter as the Mac's, but macOS may slew its own clock, which the guest's
+        /// does not follow: at a slew of 500 ppm, 30 seconds add 15 ms to the agent's threshold
+        /// of 25 ms, under the target of 50 ms. macOS does not document its slew rate; phase 12's
+        /// drift measurement records the offsets seen.
+        public static let clockCheckInterval = Duration.seconds(30)
+        /// How late a check may come, so that macOS can group the daemon's wake-ups with others.
+        public static let clockCheckTolerance = Duration.seconds(1)
 
-        /// What NSWorkspace and the screen lock report, in the order they arrive.
+        /// What NSWorkspace, the screen lock, and Foundation report, in the order they arrive.
         public enum PowerEvent: Sendable, Equatable {
             case willSleep
             case didWake
             case screenUnlocked
+            /// The Mac's clock was set (`NSSystemClockDidChange`), as when macOS steps it.
+            case clockChanged
         }
 
         /// One machine's clock after a wake: what the agent did, and when its reply came.
@@ -48,6 +61,8 @@
         private let sleepAwake: @Sendable (Duration) async throws -> Void
         /// Waits while a machine is paused for a simulated sleep.
         private let waitWhilePaused: @Sendable (Duration) async throws -> Void
+        /// Waits between clock checks, for awake time only.
+        private let waitForClockCheck: @Sendable (Duration) async throws -> Void
         private let log: DaemonLog
 
         /// Between `willSleep` and its wake.
@@ -61,6 +76,9 @@
         private var timersPaused = false
         private var fallback: Task<Void, Never>?
         private var fallbackGeneration: UInt64 = 0
+        /// The machines whose last clock check failed, by handle, so that a failure that
+        /// repeats is logged once.
+        private var clockCheckFailures: Set<ObjectIdentifier> = []
 
         /// - Parameters:
         ///   - pauseTimers: Stops the idle timers' clock.
@@ -68,6 +86,7 @@
         ///   - runningMachines: The machines that run, whose clocks a wake sets.
         ///   - sleepAwake: Sleeps for awake time, for the fallback of five minutes.
         ///   - waitWhilePaused: Waits for the duration of a simulated sleep.
+        ///   - waitForClockCheck: Waits between clock checks.
         public init(
             pauseTimers: @escaping @Sendable () -> Void,
             resumeTimers: @escaping @Sendable () -> Void,
@@ -77,8 +96,11 @@
                 try await ContinuousClock().sleep(
                     for: $0, tolerance: SleepCoordinator.simulatedSleepTolerance)
             },
+            waitForClockCheck: @escaping @Sendable (Duration) async throws -> Void =
+                SleepCoordinator.waitAwake,
             log: DaemonLog = DaemonLog()
         ) {
+            self.waitForClockCheck = waitForClockCheck
             self.waitWhilePaused = waitWhilePaused
             self.pauseTimers = pauseTimers
             self.resumeTimers = resumeTimers
@@ -95,10 +117,16 @@
         ) {
             self.init(
                 pauseTimers: { clock.pause() }, resumeTimers: { clock.resume() },
-                runningMachines: {
-                    await registry.machines().filter { $0.status.state == .running }.map(\.handle)
-                },
+                runningMachines: Self.running(in: registry),
                 sleepAwake: { try await SuspendingClock().sleep(for: $0) }, log: log)
+        }
+
+        /// The machines of `registry` that run: not those that are starting or stopping, which
+        /// set their clocks themselves or are going away.
+        public static func running<C: Clock>(
+            in registry: MachineRegistry<C>
+        ) -> @Sendable () async -> [any MachineHandle] {
+            { await registry.machines().filter { $0.status.state == .running }.map(\.handle) }
         }
 
         // MARK: The Mac's sleep
@@ -113,6 +141,7 @@
                 case .willSleep: willSleep()
                 case .didWake: await didWake()
                 case .screenUnlocked: screenUnlocked()
+                case .clockChanged: await macClockChanged()
                 }
             }
         }
@@ -211,6 +240,105 @@
                 for await result in group { results.append(result) }
                 return results.sorted { $0.machine.name < $1.machine.name }
             }
+        }
+
+        // MARK: The periodic clock check
+
+        /// The wait between clock checks: on `SuspendingClock`, which stands still while the Mac
+        /// sleeps, with a tolerance. Like any task's sleep, it holds no power assertion, so it
+        /// neither keeps the Mac awake nor wakes it.
+        public static let waitAwake: @Sendable (Duration) async throws -> Void = {
+            try await waitForClockCheck($0, on: SuspendingClock())
+        }
+
+        /// Waits `interval` on `clock`, with `clockCheckTolerance`.
+        public static func waitForClockCheck<C: Clock>(
+            _ interval: Duration, on clock: C
+        ) async throws where C.Duration == Duration {
+            try await clock.sleep(for: interval, tolerance: clockCheckTolerance)
+        }
+
+        /// Checks the clocks every `interval` of awake time until the task is cancelled.
+        public func runClockChecks(every interval: Duration = clockCheckInterval) async {
+            while true {
+                do {
+                    try await waitForClockCheck(interval)
+                } catch {
+                    return
+                }
+                await checkClocks()
+            }
+        }
+
+        /// The Mac's clock was set: the clocks are checked at once.
+        @discardableResult
+        public func macClockChanged() async -> [ClockResult] {
+            log.notice("the Mac's clock was changed")
+            return await checkClocks()
+        }
+
+        /// Checks the clock of each running machine, and sets it where it is off by more
+        /// than the agent's threshold. The check is no activity: it asks the agent without a
+        /// session or a lease, so a machine's idle timer neither restarts nor waits for it. It
+        /// skips machines that are starting or stopping, which set their clocks themselves, and
+        /// machines that a simulated sleep holds paused; it starts no machine. While the Mac
+        /// sleeps it does nothing: the wake and each clock gap set the clocks. A set is logged;
+        /// a failure only when it begins and when a check succeeds again.
+        @discardableResult
+        public func checkClocks() async -> [ClockResult] {
+            guard !macAsleep else { return [] }
+            let running = await runningMachines()
+            let current = Set(running.map { ObjectIdentifier($0) })
+            clockCheckFailures.formIntersection(current)
+            let machines = running.filter { !simulated.contains($0.machine) }
+            let checked = await withTaskGroup(
+                of: (any MachineHandle, Result<ClockAdjustment, MawError>).self
+            ) { group in
+                for handle in machines {
+                    group.addTask { (handle, await handle.checkClock()) }
+                }
+                var checked: [(any MachineHandle, Result<ClockAdjustment, MawError>)] = []
+                for await result in group { checked.append(result) }
+                return checked
+            }
+            // A machine that began to stop during its check fails it; only those that still run
+            // count as failures.
+            let stillRunning =
+                checked.contains { if case .failure = $0.1 { true } else { false } }
+                ? Set(await runningMachines().map { ObjectIdentifier($0) }) : current
+            var results: [ClockResult] = []
+            for (handle, outcome) in checked {
+                let identifier = ObjectIdentifier(handle)
+                switch outcome {
+                case .success(let adjustment):
+                    if clockCheckFailures.remove(identifier) != nil {
+                        log.notice("\(handle.machine): its clock can be checked again")
+                    }
+                    if adjustment.adjusted {
+                        log.notice(
+                            "\(handle.machine): its clock was "
+                                + "\(adjustment.offsetNanoseconds / 1_000_000) ms off and was set")
+                    }
+                    results.append(
+                        ClockResult(
+                            machine: handle.machine, handle: identifier, adjustment: adjustment,
+                            completed: ContinuousClock.now))
+                case .failure(let error):
+                    if stillRunning.contains(identifier),
+                        clockCheckFailures.insert(identifier).inserted
+                    {
+                        log.notice(
+                            "\(handle.machine): its clock could not be checked: "
+                                + "\(error.description); further failures are not logged "
+                                + "until a check succeeds")
+                    }
+                    results.append(
+                        ClockResult(
+                            machine: handle.machine, handle: identifier, adjustment: nil,
+                            completed: ContinuousClock.now))
+                }
+            }
+            return results.sorted { $0.machine.name < $1.machine.name }
         }
 
         // MARK: The simulated sleep
@@ -345,30 +473,36 @@
         }
     }
 
-    /// Observes NSWorkspace's `willSleep` and `didWake` notifications on the main thread, for as
-    /// long as it lives.
+    /// Observes NSWorkspace's `willSleep` and `didWake` notifications, and Foundation's
+    /// `NSSystemClockDidChange`, on the main thread, for as long as it lives.
     public final class PowerNotificationMonitor: Sendable {
-        private let observers: OSAllocatedUnfairLock<(NotificationCenter, [NSObjectProtocol])>
+        private let observers: OSAllocatedUnfairLock<[(NotificationCenter, NSObjectProtocol)]>
 
         /// Registers the observers. NSWorkspace delivers them on the main thread, which `mawd`
         /// runs; phase 12's Part 1 saw both arrive there.
         @MainActor
         public init(
-            willSleep: @escaping @Sendable () -> Void, didWake: @escaping @Sendable () -> Void
+            willSleep: @escaping @Sendable () -> Void, didWake: @escaping @Sendable () -> Void,
+            clockChanged: @escaping @Sendable () -> Void = {}
         ) {
-            let center = NSWorkspace.shared.notificationCenter
-            let sleep = center.addObserver(
+            let workspace = NSWorkspace.shared.notificationCenter
+            let sleep = workspace.addObserver(
                 forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
             ) { _ in willSleep() }
-            let wake = center.addObserver(
+            let wake = workspace.addObserver(
                 forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
             ) { _ in didWake() }
-            observers = OSAllocatedUnfairLock(uncheckedState: (center, [sleep, wake]))
+            let center = NotificationCenter.default
+            let clock = center.addObserver(
+                forName: .NSSystemClockDidChange, object: nil, queue: nil
+            ) { _ in clockChanged() }
+            observers = OSAllocatedUnfairLock(
+                uncheckedState: [(workspace, sleep), (workspace, wake), (center, clock)])
         }
 
         deinit {
             observers.withLockUnchecked { registered in
-                for observer in registered.1 { registered.0.removeObserver(observer) }
+                for (center, observer) in registered { center.removeObserver(observer) }
             }
         }
     }

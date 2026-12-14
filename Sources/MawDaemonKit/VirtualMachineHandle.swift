@@ -454,22 +454,30 @@
             }
         }
 
-        /// Sets the guest's clock from the Mac's. A failure is only logged: the guest's own time
-        /// synchronization goes on either way.
+        /// Sets the guest's clock from the Mac's, and logs the result. A failure is only logged:
+        /// the next wake, clock gap, or periodic check tries again.
         @discardableResult
         public func setClock() async -> ClockAdjustment? {
-            let client = virtualMachine.agentClient(
-                connectTimeout: Self.sampleTimeout, replyTimeout: Self.sampleTimeout)
-            do throws(MawError) {
-                let adjustment = try await client.setClock()
+            switch await checkClock() {
+            case .success(let adjustment):
                 let milliseconds = adjustment.offsetNanoseconds / 1_000_000
                 log.notice(
                     "\(machine): its clock was \(milliseconds) ms off"
                         + (adjustment.adjusted ? " and was set" : ""))
                 return adjustment
-            } catch {
+            case .failure(let error):
                 log.notice("\(machine): its clock was not set: \(error.description)")
                 return nil
+            }
+        }
+
+        public func checkClock() async -> Result<ClockAdjustment, MawError> {
+            let client = virtualMachine.agentClient(
+                connectTimeout: Self.sampleTimeout, replyTimeout: Self.sampleTimeout)
+            do throws(MawError) {
+                return .success(try await client.setClock())
+            } catch {
+                return .failure(error)
             }
         }
 

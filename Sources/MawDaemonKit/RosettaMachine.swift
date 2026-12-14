@@ -198,6 +198,10 @@
             await active.setClock()
         }
 
+        func checkClock() async -> Result<ClockAdjustment, MawError> {
+            await active.checkClock()
+        }
+
         func pause() async throws(MawError) {
             try await active.pause()
         }

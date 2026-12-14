@@ -206,4 +206,29 @@ import Testing
         let plain = try #require(try Mawd.parseAsRoot(["serve"]) as? Serve)
         #expect(!plain.settings.allowSimulatedSleep)
     }
+
+    /// `--clock-check-interval` is for a test daemon only: `dev.maw.mawd` refuses it, whether
+    /// its label is given or left at its default, and checks the clocks every 30 seconds
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 19).
+    @Test func refusesAClockCheckIntervalForMawsOwnLabel() throws {
+        let refusal =
+            "--clock-check-interval is only for a test daemon under its own --label; "
+            + "dev.maw.mawd always checks the clocks every 30 seconds."
+        let test = ["--label", "dev.maw.mawd.integration-test"]
+        for command in ["serve", "install"] {
+            #expect(failure(command, "--clock-check-interval", "2") == refusal)
+            #expect(
+                failure(command, "--label", "dev.maw.mawd", "--clock-check-interval", "2")
+                    == refusal)
+            #expect(failure(command, test[0], test[1], "--clock-check-interval", "2") == nil)
+            #expect(
+                failure(command, test[0], test[1], "--clock-check-interval", "0")
+                    == "--clock-check-interval must be at least 1 second.")
+        }
+        let serve = try #require(
+            try Mawd.parseAsRoot(["serve"] + test + ["--clock-check-interval", "2"]) as? Serve)
+        #expect(serve.settings.clockCheckDuration == .seconds(2))
+        let plain = try #require(try Mawd.parseAsRoot(["serve"]) as? Serve)
+        #expect(plain.settings.clockCheckDuration == .seconds(30))
+    }
 }

@@ -68,6 +68,16 @@ import Testing
         #expect(!plain.arguments.contains("--allow-simulated-sleep"))
     }
 
+    /// A test daemon registered with `--clock-check-interval` gets it in its arguments; no other
+    /// daemon does.
+    @Test func passesTheClockCheckIntervalOnlyWhenGiven() {
+        let given = LaunchAgent(
+            label: "dev.maw.mawd.integration-test", program: "/tmp/mawd", clockCheckInterval: 2)
+        #expect(given.arguments.suffix(2) == ["--clock-check-interval", "2"])
+        let plain = LaunchAgent(label: "dev.maw.mawd.integration-test", program: "/tmp/mawd")
+        #expect(!plain.arguments.contains("--clock-check-interval"))
+    }
+
     /// `--sample-interval-ms` and `--sample-with-info` are for the measurements only; no plist
     /// that `mawd install` writes carries them.
     @Test func neverPassesTheMeasurementOptions() {

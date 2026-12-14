@@ -29,14 +29,18 @@
         /// For a test daemon: it carries out simulated sleeps
         /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17).
         public var allowsSimulatedSleep: Bool
+        /// For a test daemon: the seconds between the checks of the guests' clocks
+        /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 19).
+        public var clockCheckInterval: Int?
 
         public init(
             label: String = DaemonInterface.defaultLabel, program: String,
             logDirectory: URL = MawPaths().logsDirectory, machineIdleTimeout: Int? = nil,
             daemonIdleTimeout: Int? = nil, imageCacheDirectory: URL? = nil,
             settingsFile: URL? = nil, macShareHome: URL? = nil, kernelDirectory: URL? = nil,
-            allowsSimulatedSleep: Bool = false
+            allowsSimulatedSleep: Bool = false, clockCheckInterval: Int? = nil
         ) {
+            self.clockCheckInterval = clockCheckInterval
             self.allowsSimulatedSleep = allowsSimulatedSleep
             self.kernelDirectory = kernelDirectory
             self.macShareHome = macShareHome
@@ -80,6 +84,9 @@
             }
             if allowsSimulatedSleep {
                 arguments.append("--allow-simulated-sleep")
+            }
+            if let clockCheckInterval {
+                arguments += ["--clock-check-interval", String(clockCheckInterval)]
             }
             return arguments
         }
