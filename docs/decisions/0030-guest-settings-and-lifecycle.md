@@ -179,11 +179,18 @@ with a distribution running, a test daemon, and four dark wakes:
     both hold, so the guest has one:
 
     - **systemd-timesyncd does not start.** `/init` writes the runtime drop-in
-      `/run/systemd/system/systemd-timesyncd.service.d/maw-clock.conf`, with
+      `/run/systemd/system/systemd-timesyncd.service.d/zz-maw-clock.conf`, with
       `ConditionPathExists=!/run/maw/clock-from-mac` in its `[Unit]` section, and creates that
       file; `systemctl status` shows the unmet condition. A condition, not a mask: a mask in
       `/run/systemd/system` is overridden by a unit file in `/etc/systemd/system`, while drop-ins
-      from every directory apply. Nothing is written into the distribution, and a failure only
+      from every directory apply. systemd reads them in the order of their names, whatever their
+      directory, and an empty `Condition…=` line resets every condition read before it. Ubuntu
+      24.04's image has one, in
+      `/usr/lib/systemd/system/systemd-timesyncd.service.d/wsl.conf`
+      (`ConditionVirtualization=`, then `|!container` and `|wsl`): in a test guest, the
+      condition in a drop-in named `maw-clock.conf` was reset and systemd-timesyncd started, and
+      named `zz-maw-clock.conf` it held. A drop-in that the user names to sort later can still
+      reset it. Nothing is written into the distribution, and a failure only
       prints a warning. `maw-order.conf` (0013, item 7) stays.
     - **The agent clears the kernel's correction** after each step: the frequency correction
       and the remaining offset are set to zero, and the clock is marked unsynchronized, with

@@ -127,7 +127,7 @@ systemd unit in a tmpfs on `/run`, and switches to the distribution's systemd. I
 directory, `/run/systemd/system`, it writes the drop-in
 `systemd-timesyncd.service.d/maw-order.conf`, which orders `systemd-timesyncd` after
 `systemd-resolved`, so that a shutdown soon after a boot does not wait 5 s for
-`systemd-timesyncd`; the drop-in `systemd-timesyncd.service.d/maw-clock.conf`, with
+`systemd-timesyncd`; the drop-in `systemd-timesyncd.service.d/zz-maw-clock.conf`, with
 `ConditionPathExists=!/run/maw/clock-from-mac`, and that file, so that `systemd-timesyncd` does
 not start, because the daemon sets the clock from the Mac's after a start, after a wake, and
 every 30 seconds ([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),

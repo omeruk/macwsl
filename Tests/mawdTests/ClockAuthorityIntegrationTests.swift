@@ -99,7 +99,7 @@ struct ClockAuthorityIntegrationTests {
             systemctl show systemd-timesyncd -p ConditionResult -p ActiveState \
                 -p ConditionTimestampMonotonic -p DropInPaths
             test -e /run/maw/clock-from-mac && echo "marker"
-            test -e /etc/systemd/system/systemd-timesyncd.service.d/maw-clock.conf && echo "in-etc"
+            test -e /etc/systemd/system/systemd-timesyncd.service.d/zz-maw-clock.conf && echo "in-etc"
             timedatectl | grep -i "synchronized"
             true
             """)
@@ -110,7 +110,7 @@ struct ClockAuthorityIntegrationTests {
         #expect(!result.lines.contains("ConditionTimestampMonotonic=0"), "\(result.output)")
         #expect(
             result.output.contains(
-                "/run/systemd/system/systemd-timesyncd.service.d/maw-clock.conf"),
+                "/run/systemd/system/systemd-timesyncd.service.d/zz-maw-clock.conf"),
             "\(result.output)")
         #expect(result.lines.contains("marker"))
         #expect(!result.lines.contains("in-etc"))
@@ -141,13 +141,18 @@ struct ClockAuthorityIntegrationTests {
             if started.lines.last != "no" {
                 // systemd-timesyncd runs: the test waits until it has synchronized with the
                 // server, up to 90 s, so that the sleep below finds it as the owner's check did.
+                var status = ""
                 let synchronized = await maw.eventually(within: .seconds(90)) {
-                    let status = try? await root(
-                        "timedatectl timesync-status | grep -q 'Server: 127.0.0.1' && "
-                            + "timedatectl show -p NTPSynchronized --value")
-                    return status?.lines.last == "yes"
+                    let result = try? await root(
+                        "timedatectl timesync-status 2>&1 | sed -n '1,4p'; "
+                            + "timedatectl show -p NTPSynchronized")
+                    status = result?.output ?? ""
+                    return status.contains("127.0.0.1")
+                        && result?.lines.contains("NTPSynchronized=yes") == true
                 }
-                print("clock authority: systemd-timesyncd runs; synchronized: \(synchronized)")
+                print(
+                    "clock authority: systemd-timesyncd runs; synchronized: \(synchronized); "
+                        + status)
             }
 
             let reader = try await maw.clockReader()

@@ -157,12 +157,15 @@ UNIT
     # from the Mac's. systemd-timesyncd would resynchronize after each set and slew the clock
     # toward NTP's time, away from the Mac's, so its start condition is left unmet, and
     # systemctl status names the file that leaves it so. A condition, not a mask in /run,
-    # which a unit file in /etc would override. A failure only warns.
+    # which a unit file in /etc would override. systemd reads drop-ins in the order of their
+    # names, whatever their directory, and an empty Condition...= line resets every condition
+    # before it: Ubuntu's /usr/lib/systemd/system/systemd-timesyncd.service.d/wsl.conf has one,
+    # so the name sorts after it. A failure only warns.
     # docs/decisions/0030-guest-settings-and-lifecycle.md, decision 19, records the reasons.
     if ! {
         : > /sysroot/run/maw/clock-from-mac &&
             printf '[Unit]\nConditionPathExists=!/run/maw/clock-from-mac\n' \
-                > "$timesyncd_dropins/maw-clock.conf"
+                > "$timesyncd_dropins/zz-maw-clock.conf"
     }; then
         echo "maw-initramfs: could not keep systemd-timesyncd from starting" >&2
     fi
