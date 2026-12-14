@@ -12,14 +12,16 @@ extension MawIntegration {
     /// restarts. Without `machineIdleTimeout`, the settings file's `vmIdleTimeout` applies.
     /// `allowsSimulatedSleep` is false only for the test of the refusal.
     func registerDaemon(
-        _ options: [String], machineIdleTimeout: Int?? = .none, allowsSimulatedSleep: Bool = true
+        _ options: [String], machineIdleTimeout: Int?? = .none, allowsSimulatedSleep: Bool = true,
+        clockCheckInterval: Int? = nil
     ) async throws {
         let mawd = try #require(Self.environment["MAWD_PATH"])
         let agent = LaunchAgent(
             label: label, program: mawd, logDirectory: logDirectory,
             machineIdleTimeout: machineIdleTimeout ?? self.machineIdleTimeout,
             imageCacheDirectory: imageCache, settingsFile: settingsFile,
-            kernelDirectory: Self.testKernelDirectory, allowsSimulatedSleep: allowsSimulatedSleep)
+            kernelDirectory: Self.testKernelDirectory, allowsSimulatedSleep: allowsSimulatedSleep,
+            clockCheckInterval: clockCheckInterval)
         var list = agent.propertyList
         // Always with the test pasteboard, the recording opener, and the session file, so that
         // no registration of the test daemon reaches the owner's clipboard or opens anything
