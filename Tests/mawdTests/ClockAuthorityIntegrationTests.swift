@@ -138,7 +138,9 @@ struct ClockAuthorityIntegrationTests {
                     + "systemctl show systemd-timesyncd -p ConditionResult --value",
                 standardInput: Data(Self.fakeServer.utf8))
             try #require(started.status == 0, "\(started.output)\(started.standardError)")
-            if started.lines.last != "no" {
+            // The output ends with a newline, so its last line is empty: the condition's result is
+            // the last line that is not.
+            if started.lines.last(where: { !$0.isEmpty }) != "no" {
                 // systemd-timesyncd runs: the test waits until it has synchronized with the
                 // server, up to 90 s, so that the sleep below finds it as the owner's check did.
                 var status = ""
