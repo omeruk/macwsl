@@ -383,8 +383,10 @@ A dial-back can fail in three ways, each with its own error:
 
 ### Sleep and wake
 
-`SleepCoordinator` (`Sources/MawDaemonKit/SleepCoordinator.swift`) handles the Mac's sleep
-([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decisions 13 to 17):
+`SleepCoordinator` (`Sources/MawDaemonKit/SleepCoordinator.swift`) handles the Mac's sleep and
+keeps the guests' clocks to the Mac's
+([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decisions 13 to 17
+and 19):
 
 - **How the daemon learns of a sleep.** It observes NSWorkspace's `willSleepNotification` and
   `didWakeNotification` on the main thread (`PowerNotificationMonitor`). Every 2 seconds, on
@@ -404,12 +406,24 @@ A dial-back can fail in three ways, each with its own error:
   more than 25 ms off. A machine may get two requests for one wake; the second finds its clock
   set and leaves it. A machine that is starting sets its clock at the end of its start, as after
   every start.
+- **The periodic check.** The Mac's clock is the guests' only time authority: systemd-timesyncd
+  does not start in a guest (docs/distributions.md, "Booting"). Every 30 seconds awake
+  (`SleepCoordinator.clockCheckInterval`), the daemon sends `setClock` to every running machine,
+  and at once when Foundation posts `NSSystemClockDidChange`, as when macOS steps its clock. The
+  wait runs on `SuspendingClock` with a tolerance of 1 second and holds no power assertion, so it
+  neither keeps the Mac awake nor wakes it; from `willSleep` until the wake it checks nothing.
+  The check is no activity: it opens no session and holds no lease, so a machine's idle timer
+  neither starts again nor waits for it. It skips machines that are starting or stopping and a
+  machine in a simulated sleep, and starts no machine. The agent clears the kernel's frequency
+  correction after each set, so that the clock does not drift from what an NTP client left.
 - **Before a sleep** nothing else happens: the machines keep running. Sessions, Mac programs,
   forwarded connections, and DNS went on across the sleeps that phase 12 measured.
 - **The log.** `mawd.log` records `the Mac is going to sleep`, `the idle timers stop: <reason>`,
   `the Mac woke`, `the Mac slept for <n> ms (clock gap)`, `the idle timers go on: <reason>`
   (the wake, the unlock, or the five minutes), and each machine's `its clock was <n> ms off and
-  was set`.
+  was set`. The periodic check logs only a set; a check that fails is logged once, as `its clock
+  could not be checked: <reason>`, and once more, as `its clock can be checked again`, when a
+  check of that machine succeeds; `the Mac's clock was changed` records the notification.
 - **The simulated sleep.** For the tests, `simulateSleep(name, seconds)` pauses a running
   distribution machine with `VZVirtualMachine.pause()` for 1 to 600 seconds, with the idle
   timers stopped, then resumes it and sets the clocks as after `didWake`. The guest's clocks
@@ -497,6 +511,12 @@ its own, so that it never shares a file with a distribution's console log: a dis
   test daemon: it carries out `simulateSleep` (see "Sleep and wake"). Both refuse it for
   `dev.maw.mawd`, whether the label is given or left at its default, and
   `scripts/integration-test.sh` registers the test daemon with it.
+- **`--clock-check-interval <seconds>`** is a hidden option of `mawd install` and `mawd serve`
+  for the test daemon: the clocks are checked every that many seconds, at least 1, in place of
+  30 (see "Sleep and wake"). Both refuse it for `dev.maw.mawd`, whether the label is given or
+  left at its default. It is a command-line option in the LaunchAgent's arguments, not part of
+  the daemon interface; only the integration test of the periodic check registers the test
+  daemon with it, and registers it again without it afterwards.
 
 ## Settings
 

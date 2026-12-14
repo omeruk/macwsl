@@ -42,6 +42,36 @@ from `main`.
     decision 13; `SleepCoordinator.wakeFallback` in `Sources/MawDaemonKit/SleepCoordinator.swift`.
   - **Phase:** 12b. Recording the dark wakes' lengths over longer sleeps would show whether five
     minutes is ever reached.
+- **A slew of the Mac's clock reaches a guest only at the next clock check.**
+  - **Seen:** The guest's clock counts the same hardware counter as the Mac's, but follows none of
+    the Mac's own adjustments: when macOS slews its clock, the difference grows until the next
+    check, at most 30 seconds later, sets the guest's clock if it is more than 25 ms off. macOS
+    does not document the rate at which it slews; at 500 ppm, 30 seconds add 15 ms.
+  - **Evidence:** [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
+    decision 19; `SleepCoordinator.clockCheckInterval` in
+    `Sources/MawDaemonKit/SleepCoordinator.swift`.
+  - **Phase:** 12b. Recording the offsets over a long uptime, on several Macs, would show whether
+    30 seconds keeps every reading within 50 ms.
+- **No automated test changes the Mac's clock.**
+  - **Seen:** When Foundation posts `NSSystemClockDidChange`, the daemon checks every running
+    machine's clock at once. The unit tests send the event to `SleepCoordinator` directly; no test
+    posts the notification by changing the Mac's clock, which needs an administrator and would
+    change the clock of the Mac that runs the tests.
+  - **Evidence:** `PowerNotificationMonitor` in `Sources/MawDaemonKit/SleepCoordinator.swift`;
+    `ClockCheckTests.aChangeOfTheMacsClockChecksTheClocksAtOnce`.
+  - **Phase:** 12b. A manual check: change the date and time in System Settings while a
+    distribution runs, and look for `the Mac's clock was changed` in `mawd.log` and for the
+    guest's clock within 50 ms.
+- **An NTP client that a user runs is a second time authority.**
+  - **Seen:** systemd-timesyncd does not start in a guest, and maw offers no setting to keep it.
+    A user who starts it, after removing `/run/maw/clock-from-mac`, or who installs another NTP
+    client such as chrony, makes the guest's clock follow two sources: the client pulls it toward
+    its server's time between the daemon's checks, and each set by the daemon clears the client's
+    frequency correction. The guest's clock then may differ from the Mac's by more than 50 ms.
+  - **Evidence:** [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
+    decision 19, and the experiment it describes.
+  - **Phase:** 12b. Decide whether a setting that hands the clock to the distribution's own NTP
+    client, and stops the daemon's checks for that distribution, is wanted.
 
 - **Three review notes on the test daemon's simulated sleep remain open.**
   - **Seen:** The second `/code-review` of phase 12's pull request D found these; each concerns
@@ -438,7 +468,9 @@ from `main`.
     It happened with the native program too, so it is not the translation's. The cause is not
     established: the runs are timed with `date +%s%N`, the wall clock, which
     `systemd-timesyncd` may step after the boot has set it from `maw.clock` in whole seconds,
-    and they run while systemd may still be starting services.
+    and they run while systemd may still be starting services. Since pull request D of phase 12,
+    `systemd-timesyncd` does not start; the daemon's `setClock` after the start can still step
+    the clock during the runs, once, when it is more than 25 ms off.
   - **Evidence:** The owner's official run of phase 10 (2026-12-06, commit `c53810b`):
     `x86_64-fixture` 684.310, 589.452, and 1,215.219 ms in 3 of 5 boots, and
     `arm64-counterpart` 1,153.934 ms in 1 of 5. The development run at `72ea3e5` the same day:

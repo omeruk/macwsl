@@ -7,8 +7,9 @@
 
 Pull requests A and B of phase 12 gave the Mac its settings ([0029](0029-settings.md)). This
 record holds the decisions of pull request C: `/etc/maw.conf`, `swap`, `dnsTunneling`, the clock
-at a start, and the sessions' wait for systemd-binfmt (decisions 1 to 12). Decisions 13 to 18
-are pull request D's: sleep and wake, and VS Code's Remote-SSH.
+at a start, and the sessions' wait for systemd-binfmt (decisions 1 to 12). Decisions 13 to 19
+are pull request D's: sleep and wake, VS Code's Remote-SSH, and the Mac's clock as the guest's
+only time authority.
 
 Phase 12's Part 1 measured the owner's sleep procedure, an Apple-menu sleep of seven minutes
 with a distribution running, a test daemon, and four dark wakes:
@@ -100,7 +101,9 @@ with a distribution running, a test daemon, and four dark wakes:
 
 9. **The clock.** `maw.clock` has whole seconds. Once the agent answers, the daemon sends
    `setClock` with the Mac's time, and the agent steps the clock when it is more than 25 ms off,
-   which is above the spread of the request's own delay. No session waits for it.
+   which is above the spread of the request's own delay. No session waits for it. Since
+   decision 19, the agent also clears the kernel's frequency correction after a step, and the
+   daemon sends `setClock` every 30 seconds as well.
 
 10. **The figures name the default user that the guest reports**, the one that a session would run
     as, at each sample. `distro.json`'s is shown while the machine is stopped, and when the name is
@@ -141,7 +144,8 @@ with a distribution running, a test daemon, and four dark wakes:
     with the threshold of decision 9, which stays at 25 ms: a running guest's clock differed by
     1 to 15 ms in Part 1. A wake that both `didWake` and a gap report sends two requests; the
     second finds the clock set and leaves it. A stopped machine gets none, and a machine that is
-    starting sets its clock at the end of its start, as before.
+    starting sets its clock at the end of its start, as before. Decision 19 adds a check every
+    30 seconds awake and one at each change of the Mac's clock.
 
 17. **The simulated sleep.** A test daemon registered with the hidden `--allow-simulated-sleep`,
     which `mawd install` and `mawd serve` refuse for `dev.maw.mawd`, carries out the request
@@ -163,11 +167,54 @@ with a distribution running, a test daemon, and four dark wakes:
     both, a drop-in in `/etc/ssh/sshd_config.d/` limits sshd to `127.0.0.1` and turns password
     authentication off. maw installs nothing for VS Code on the Mac or in the guest.
 
+19. **The Mac's clock is the guest's only time authority.** The owner's sleep check of pull
+    request D found the guest 184 to 232 ms ahead of the Mac 11.7 seconds after a wake, after
+    the wake's `setClock` had set it. systemd-timesyncd (systemd 255) resynchronizes whenever
+    the clock is set, and slews an offset below 0.4 s toward its server's time; the Linux
+    kernel removes one eighth of such an offset each second, at the shortest poll interval. A
+    test with an NTP server in the guest 250 ms ahead of the Mac reproduced it: 9 ms behind
+    after the set, 182.5 ms ahead 11 seconds later. With systemd-timesyncd stopped, the set
+    held, but the clock drifted 25 to 30 ms a minute from the frequency correction that it had
+    left, which a step keeps. Two authorities that differ by more than the 50 ms target cannot
+    both hold, so the guest has one:
+
+    - **systemd-timesyncd does not start.** `/init` writes the runtime drop-in
+      `/run/systemd/system/systemd-timesyncd.service.d/maw-clock.conf`, with
+      `ConditionPathExists=!/run/maw/clock-from-mac` in its `[Unit]` section, and creates that
+      file; `systemctl status` shows the unmet condition. A condition, not a mask: a mask in
+      `/run/systemd/system` is overridden by a unit file in `/etc/systemd/system`, while drop-ins
+      from every directory apply. Nothing is written into the distribution, and a failure only
+      prints a warning. `maw-order.conf` (0013, item 7) stays.
+    - **The agent clears the kernel's correction** after each step: the frequency correction
+      and the remaining offset are set to zero, and the clock is marked unsynchronized, with
+      `adjtimex`. A failure of that is logged, and the step stands.
+    - **The daemon checks every 30 seconds awake**, and at once when Foundation posts
+      `NSSystemClockDidChange`: it sends `setClock` to every running machine, which leaves a
+      clock within 25 ms. The guest's clock counts the same hardware counter as the Mac's, so
+      only the Mac's own slews move them apart: at 500 ppm, 30 seconds add 15 ms to the
+      threshold. The wait runs on `SuspendingClock` with a tolerance of 1 second, holds no
+      power assertion, and checks nothing from `willSleep` until the wake. The check is no
+      activity: it opens no session and holds no lease, so a machine's idle timer neither
+      starts again nor waits for it, and idle stops work as before. It skips machines that are
+      starting or stopping, which set their clocks themselves or are going away, and a machine
+      in a simulated sleep; it starts no machine. It logs each set, and a failure once, with one
+      more line when a check of that machine succeeds again.
+    - **A test daemon's hidden `--clock-check-interval <seconds>`**, which `mawd install` and
+      `mawd serve` refuse for `dev.maw.mawd`, shortens the interval for the integration test of
+      the periodic check. It is a command-line option in the LaunchAgent's arguments; the daemon
+      interface stays at version 15.
+
+    The guest protocol stays at version 13: `setClock` keeps its message and reply. The guest
+    files change, `/init` and the agent. A distribution sends no NTP queries. A user who runs
+    an NTP client of their own has two authorities again; maw offers no setting for it
+    (docs/known-limitations.md, phase 12b).
+
 ## Consequences
 
 - Two versions bind the parts. The guest protocol, version 13, binds the guest files to
   `mawd`, `maw`, and the app, which all speak it to the guest agent; those are installed
   together. The daemon interface, version 15 from pull request D, binds `maw` and the app to
-  `mawd`, and does not concern the guest files. D changes only the daemon interface, so its
-  `maw`, `mawd`, and app are installed together, with the guest files of pull request C.
+  `mawd`, and does not concern the guest files. D changes the daemon interface and the guest
+  files, `/init` and the agent (decision 19), but not the guest protocol, so its `maw`, `mawd`,
+  app, and guest files are installed together.
 - A cold start takes as long as systemd-binfmt needs; the pull request records the measurement.

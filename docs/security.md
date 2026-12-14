@@ -766,9 +766,16 @@ reaches it from VS Code's Remote-SSH or any ssh client
   user, only changes what maw displays, except that the daemon then starts no Mac programs for it.
 - **`setClock`** carries the Mac's time to the guest on a connection that the daemon opens, and
   nothing in the guest can send it. A process that holds the agent's port ("Known gaps") learns
-  the time, and can keep the clock from being set until systemd-timesyncd corrects it. Since
-  pull request D of phase 12, the daemon also sends it after the Mac's wake and after each clock
-  gap (decision record 0030, decision 16); a running guest therefore learns when the Mac slept.
+  the time, and can keep the clock from being set: since pull request D of phase 12, nothing
+  else in the guest corrects it, because systemd-timesyncd does not start. Since that pull
+  request, the daemon also sends it after the Mac's wake and after each clock gap (decision
+  record 0030, decision 16), and every 30 seconds and when the Mac's clock is changed
+  (decision 19); a running guest therefore learns when the Mac slept and when its clock was
+  changed. After a step, the agent clears the kernel's frequency correction with `adjtimex`.
+- **No NTP queries.** Since pull request D of phase 12, a distribution sends none:
+  systemd-timesyncd does not start (decision record 0030, decision 19), so the guest's time
+  comes only from the daemon, and no time server learns of the guest or can move its clock. A
+  user can still start an NTP client of their own.
 - **The provisioning machine** applies none of this file: no boot command and no swap.
 
 ### DNS through the Mac

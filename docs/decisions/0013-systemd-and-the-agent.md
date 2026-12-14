@@ -75,6 +75,11 @@ distribution when maw updates it.
    at once. The ordering also makes `systemd-timesyncd` start after `systemd-resolved`, which
    is not on the agent's path. Why the first DNS query is not answered is not determined.
 
+   Since pull request D of phase 12, `systemd-timesyncd` does not start at all: a second
+   runtime drop-in leaves its start condition unmet, because the daemon sets the clock from the
+   Mac's ([0030](0030-guest-settings-and-lifecycle.md), decision 19). The ordering stays, for a
+   user who starts it.
+
 ## Measurements
 
 Median of 5 runs, M1 Pro, 2026-10-22.
