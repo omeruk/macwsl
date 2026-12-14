@@ -28,6 +28,7 @@
 #if defined(__linux__)
 #include <stdio.h>
 #include <sys/mount.h>
+#include <sys/timex.h>
 #include <sys/swap.h>
 #include <sys/syscall.h>
 #include <linux/vm_sockets.h>
@@ -1212,6 +1213,17 @@ int maw_set_wall_clock(int64_t nanoseconds) {
     struct timespec time = {.tv_sec = nanoseconds / 1000000000,
                             .tv_nsec = nanoseconds % 1000000000};
     return clock_settime(CLOCK_REALTIME, &time) == 0 ? 0 : errno;
+}
+
+int maw_clear_clock_correction(void) {
+#if defined(__linux__)
+    struct timex adjustment = {
+        .modes = ADJ_FREQUENCY | ADJ_OFFSET | ADJ_STATUS, .freq = 0, .offset = 0,
+        .status = STA_UNSYNC};
+    return adjtimex(&adjustment) == -1 ? errno : 0;
+#else
+    return ENOSYS;
+#endif
 }
 
 static int mount_virtiofs(const char *tag, int directory, const char *options,

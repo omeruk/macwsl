@@ -15,7 +15,8 @@
 # 6. With maw.root=<device>, boots the distribution on that disk: checks it with
 #    maw-check-root, mounts it, applies its /etc/maw.conf and the swap file with
 #    maw-agent prepare-boot, provides the guest agent to it as a runtime systemd unit,
-#    orders systemd-timesyncd after systemd-resolved with a runtime drop-in, points
+#    orders systemd-timesyncd after systemd-resolved and keeps it from starting with runtime
+#    drop-ins, because the daemon sets the clock from the Mac's, points
 #    systemd-resolved at the agent's DNS server and keeps the network's own DNS servers out
 #    unless maw.dns=off,
 #    mounts Rosetta's share at /run/maw/rosetta with maw.rosetta=<tag> and writes the
@@ -150,6 +151,20 @@ UNIT
             printf '[Unit]\nAfter=systemd-resolved.service\n' > "$timesyncd_dropins/maw-order.conf"
     }; then
         echo "maw-initramfs: could not order systemd-timesyncd after systemd-resolved" >&2
+    fi
+
+    # The Mac's clock is the distribution's only time authority: the daemon sets the clock
+    # from the Mac's. systemd-timesyncd would resynchronize after each set and slew the clock
+    # toward NTP's time, away from the Mac's, so its start condition is left unmet, and
+    # systemctl status names the file that leaves it so. A condition, not a mask in /run,
+    # which a unit file in /etc would override. A failure only warns.
+    # docs/decisions/0030-guest-settings-and-lifecycle.md, decision 19, records the reasons.
+    if ! {
+        : > /sysroot/run/maw/clock-from-mac &&
+            printf '[Unit]\nConditionPathExists=!/run/maw/clock-from-mac\n' \
+                > "$timesyncd_dropins/maw-clock.conf"
+    }; then
+        echo "maw-initramfs: could not keep systemd-timesyncd from starting" >&2
     fi
 
     # With maw.dns=off (dnsTunneling = false), the distribution's own network settings decide:

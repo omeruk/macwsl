@@ -87,29 +87,40 @@ public struct GuestClock: Sendable {
     public var now: @Sendable () -> Int64
     /// Returns 0 or an errno value.
     public var set: @Sendable (Int64) -> Int32
+    /// Clears the kernel's frequency correction and remaining offset. Returns 0 or an errno
+    /// value.
+    public var clearCorrection: @Sendable () -> Int32
 
     public init(
         now: @escaping @Sendable () -> Int64 = { maw_wall_clock() },
-        set: @escaping @Sendable (Int64) -> Int32 = { maw_set_wall_clock($0) }
+        set: @escaping @Sendable (Int64) -> Int32 = { maw_set_wall_clock($0) },
+        clearCorrection: @escaping @Sendable () -> Int32 = { maw_clear_clock_correction() }
     ) {
         self.now = now
         self.set = set
+        self.clearCorrection = clearCorrection
     }
 
-    /// Sets the clock to `time` if it differs by more than `AgentProtocol.clockThreshold`.
-    /// Returns what it did, and 0 or the errno value of a failure, such as `EINVAL` for a time
-    /// that no clock can have.
-    func adjust(to time: Int64) -> (ClockAdjustment, error: Int32) {
+    /// Sets the clock to `time` if it differs by more than `AgentProtocol.clockThreshold`, and
+    /// then clears the kernel's correction: an NTP client's frequency correction outlives the
+    /// set and would make the clock drift from the Mac's
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 19). Returns what it did,
+    /// 0 or the errno value of a failed set, such as `EINVAL` for a time that no clock can have,
+    /// and 0 or the errno value of a failed clearing, which leaves the set in place.
+    func adjust(to time: Int64) -> (ClockAdjustment, error: Int32, correctionError: Int32) {
         guard time >= 0 else {
-            return (ClockAdjustment(offsetNanoseconds: 0, adjusted: false), EINVAL)
+            return (ClockAdjustment(offsetNanoseconds: 0, adjusted: false), EINVAL, 0)
         }
         let offset = time - now()
         let threshold = AgentProtocol.clockThreshold.components.attoseconds / 1_000_000_000
         guard offset.magnitude > UInt64(threshold) else {
-            return (ClockAdjustment(offsetNanoseconds: offset, adjusted: false), 0)
+            return (ClockAdjustment(offsetNanoseconds: offset, adjusted: false), 0, 0)
         }
         let error = set(time)
-        return (ClockAdjustment(offsetNanoseconds: offset, adjusted: error == 0), error)
+        guard error == 0 else {
+            return (ClockAdjustment(offsetNanoseconds: offset, adjusted: false), error, 0)
+        }
+        return (ClockAdjustment(offsetNanoseconds: offset, adjusted: true), 0, clearCorrection())
     }
 }
 
@@ -254,10 +265,14 @@ public final class AgentServer: @unchecked Sendable {
                 connection.enqueue(.control(.error(AgentError(.sampleFailed, unavailable.reason))))
             }
         case .setClock(let nanoseconds):
-            let (adjustment, error) = configuration.clock.adjust(to: nanoseconds)
+            let (adjustment, error, correctionError) = configuration.clock.adjust(to: nanoseconds)
             if error == 0 {
                 if adjustment.adjusted {
                     logger.info("set the clock, \(adjustment.offsetNanoseconds / 1_000_000) ms off")
+                }
+                if correctionError != 0 {
+                    let reason = SystemError.message(for: correctionError)
+                    logger.warning("could not clear the clock's correction: adjtimex: \(reason)")
                 }
                 connection.enqueue(.control(.clockSet(adjustment)))
             } else {

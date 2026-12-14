@@ -307,6 +307,11 @@ int64_t maw_wall_clock(void);
 /// Sets the wall clock to `nanoseconds` since 1970. Returns 0 or an errno value.
 int maw_set_wall_clock(int64_t nanoseconds);
 
+/// Clears the kernel's correction of the wall clock: sets its frequency correction, which an NTP
+/// client may have changed and which setting the clock keeps, and its remaining offset to zero,
+/// and marks the clock unsynchronized. Returns 0 or an errno value. Linux only; ENOSYS elsewhere.
+int maw_clear_clock_correction(void);
+
 /// Runs `argv[0]`, an absolute path, with `argv`, an empty environment, and its standard
 /// streams on /dev/null, and waits for it. Returns 0 and sets `*status` to its wait status,
 /// or returns an errno value.
