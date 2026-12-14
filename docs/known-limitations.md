@@ -62,6 +62,19 @@ from `main`.
   - **Phase:** 12b. A manual check: change the date and time in System Settings while a
     distribution runs, and look for `the Mac's clock was changed` in `mawd.log` and for the
     guest's clock within 50 ms.
+- **`timedatectl` reports the clock as not synchronized.**
+  - **Seen:** Since pull request D, systemd-timesyncd does not start, and `timedatectl` in a
+    distribution prints `System clock synchronized: no` after a boot, although the daemon keeps
+    the clock within 25 ms of the Mac's. The kernel's synchronization status stays
+    unsynchronized: `clock_settime` sets it so, and the agent's clearing of the correction after
+    each step does too. Before pull request D, it also printed `no` until systemd-timesyncd had
+    first synchronized.
+  - **Evidence:** `ClockAuthorityIntegrationTests.timesyncdDoesNotStartAfterABoot` printed it in
+    the full integration run at `72798d6` (2026-12-14), and at `602d55d` right after a boot.
+    [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 19.
+  - **Phase:** 12b. Decide whether the agent should mark the clock synchronized after a set, with
+    a maximum error that the daemon's checks bound, so that `timedatectl` and programs that read
+    the kernel's status report the daemon's synchronization.
 - **An NTP client that a user runs is a second time authority.**
   - **Seen:** systemd-timesyncd does not start in a guest, and maw offers no setting to keep it.
     A user who starts it, after removing `/run/maw/clock-from-mac`, or who installs another NTP
