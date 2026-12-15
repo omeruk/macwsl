@@ -109,7 +109,7 @@ Measured 30 seconds after boot, 12 services run. These serve a purpose and stay 
 
 | Unit | Why it stays |
 |------|--------------|
-| `unattended-upgrades.service`, `apt-daily.timer`, `apt-daily-upgrade.timer` | Ubuntu's security updates. The service makes systemd's shutdown wait for an upgrade in progress, but maw waits about 10 seconds for a shutdown and then forces the machine off, so a stop, an idle stop included, can interrupt an upgrade ([known limitations](known-limitations.md)). |
+| `unattended-upgrades.service`, `apt-daily.timer`, `apt-daily-upgrade.timer` | Ubuntu's security updates. maw does not stop an idle distribution while an upgrade runs ([0031](decisions/0031-stopping-a-busy-guest.md)). `maw --terminate` and `maw --shutdown` do, with 100 seconds for the upgrade to end ([known limitations](known-limitations.md)). |
 | `systemd-timesyncd.service` | Installed and enabled, but since phase 12 it does not start: a runtime drop-in leaves its start condition unmet, and the daemon keeps the clock to the Mac's (see "Booting"). |
 | `systemd-networkd.service`, `systemd-resolved.service` | The network and DNS. |
 | `fstrim.timer` | Returns the blocks of deleted files to the Mac each week. |
@@ -223,7 +223,7 @@ or `::1`, is reachable on the Mac's `127.0.0.1` and `::1` under the same port
   installed or configured in the distribution.
 - **Not forwarded:** ports below 1024, ports in use on the Mac, ports that another distribution
   forwards, and UDP. The distributions screen names the reason for each.
-- **The machine's idle stop** counts sessions only: a server started in a session keeps being
+- **The machine's idle stop** does not count servers: a server started in a session keeps being
   forwarded only while the machine runs, which a session keeps it doing.
 
 ## DNS

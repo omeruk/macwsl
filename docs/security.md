@@ -334,6 +334,21 @@ if it parses as an IPv4 address, and never logs text that the guest supplied. At
 does not answer holds neither the daemon's threads nor more than one of the agent's 64
 connections.
 
+### What the guest says about a stop
+
+The daemon asks the agent before an idle stop whether the guest is busy, and after each start
+which packages dpkg reports unfinished
+([0031](decisions/0031-stopping-a-busy-guest.md)). The answers are guest input:
+
+- Any user of the distribution who may take a blocking inhibitor, and root in any way, can keep
+  the machine running without a session. `maw --terminate` stops the machine whatever the guest
+  answers, and forces it off after 100 seconds.
+- An inhibitor's two texts are cut to 100 bytes without control characters before they reach
+  `mawd.log`. A package's name is accepted only with the characters of Debian package names, and at
+  most 16 of them, so that neither the log nor `maw --status` shows other text of the guest.
+- The agent runs `busctl` and `dpkg --audit` as root, with fixed arguments, `PATH`, and locale,
+  no input, a time limit, and at most 256 KiB of output.
+
 ### Finding a machine's process
 
 To read a machine's CPU time and memory footprint, the daemon looks for the machine's process
@@ -1098,6 +1113,7 @@ any Rosetta argument ([decision record 0029](decisions/0029-settings.md)).
     - `info`, without a payload, which the daemon sends only while it waits for the agent at
       the machine's start;
     - `sample`, without a payload, while a client watches the distributions, and `setClock`;
+    - `stopReadiness` and `packageAudit`, without a payload;
     - `shutdown`, without a payload;
     - `dialBack`, whose payload is the 32-byte nonce of a session that is opening.
 
@@ -1111,9 +1127,11 @@ any Rosetta argument ([decision record 0029](decisions/0029-settings.md)).
         nonce expires, after 5 seconds;
       - an error makes it fail at once with `sessionDialBackFailed`;
       - no reply makes it fail after the reply timeout of 10 seconds.
-    - To `shutdown`, a false `shutdownAcknowledged` delays the stop by 5 seconds, and no reply
-      by 10. Virtualization.framework's stop request then still powers the machine off
-      cleanly (`VirtualMachine.stop`).
+    - To `shutdown`, a false `shutdownAcknowledged` delays the stop to its limit of 100
+      seconds, at which the machine is stopped by force. No reply delays it by 2 seconds; the
+      power key then still powers the machine off cleanly (`VirtualMachine.stop`).
+    - A false `stopReady` postpones the idle stop or lets it happen during an upgrade, and a
+      false `packagesAudited` hides or invents a warning (see "What the guest says about a stop").
     - A false `agentInfo` could only matter during a start.
     - A false `sampled` shows false memory figures and a false address in that machine's row,
       as root in the guest can (see "Figures from the guest").

@@ -28,14 +28,15 @@ Option 3, as `mawd install` and `mawd uninstall`:
 - `mawd install` writes `~/Library/LaunchAgents/dev.maw.mawd.plist` and loads it with
   `launchctl bootstrap gui/<uid>`. The plist runs the absolute path of the `mawd` that ran the
   command, with `serve` as the argument. It vends the Mach service `dev.maw.mawd`, has
-  `ProcessType` `Interactive`, and sends standard output and error to
+  `ProcessType` `Interactive` and `ExitTimeOut` 110 ([0031](0031-stopping-a-busy-guest.md)), and
+  sends standard output and error to
   `~/Library/Logs/maw/mawd.log`. It has neither `RunAtLoad` nor `KeepAlive`: launchd starts the
   daemon on the first connection, and an idle daemon exits.
 - `mawd install` is idempotent. When the agent is already loaded, it is unloaded with
   `launchctl bootout`, which stops the daemon with SIGTERM, and loaded again, so that a rebuilt
   `mawd` takes effect. `bootout` returns before launchd has removed the job, and until then
   launchd refuses a `bootstrap` of the same label ("Bootstrap failed: 5: Input/output error").
-  `mawd install` therefore waits, for up to 30 seconds of time that the Mac is awake, until
+  `mawd install` therefore waits, for up to 130 seconds of time that the Mac is awake, until
   `launchctl print` no longer finds the job, and then runs `bootstrap` once; if the job is
   still there, it fails with `launchAgentNotRemoved`. `mawd uninstall` waits in the same way.
 - `mawd uninstall` asks a running daemon to stop its machines, unloads the agent, and removes

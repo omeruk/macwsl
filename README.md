@@ -479,6 +479,9 @@ alias such as `Ubuntu` is not an installed name; use the name that `maw --list` 
 `--set-default` and `--terminate` print nothing when they succeed, and neither starts a
 virtual machine: `--terminate` of a distribution that is not running succeeds at once.
 
+Either command waits until the distribution has shut down, and says so after 5 seconds. A
+distribution that has not shut down after 100 seconds is stopped by force.
+
 `--terminate` ends every session in the distribution, and each reports that the virtual machine
 stopped because `maw --terminate` was run. The next command there starts the machine again.
 `--running` also lists the distributions whose machine is starting or stopping, so this loop
@@ -593,7 +596,10 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
   also with `--import`, store `true` or `false` for that distribution, whatever `~/.mawconfig`
   says; `maw --list --verbose` shows the values in effect.
 - **What keeps a machine running.** A session, an open connection to a forwarded port, or a
-  running Mac program, clipboard, or open request. A server that only listens does not. The idle
+  running Mac program, clipboard, or open request. So does the installation or upgrade of
+  packages, Ubuntu's automatic upgrades included, and a program run with
+  `systemd-inhibit --what=shutdown --mode=block <command>`; `mawd.log` then says why the
+  distribution was not stopped. A server that only listens does not. The idle
   timeout stands still from the moment the Mac starts to go to sleep until it wakes, including
   dark wakes of less than five minutes, and after the wake maw sets each running distribution's
   clock.
