@@ -312,6 +312,11 @@ int maw_set_wall_clock(int64_t nanoseconds);
 /// and marks the clock unsynchronized. Returns 0 or an errno value. Linux only; ENOSYS elsewhere.
 int maw_clear_clock_correction(void);
 
+/// Whether another process holds a POSIX record lock that conflicts with a write lock on the
+/// whole file at `path`, as apt and dpkg lock their files. Returns 1 if so, 0 if not or if there
+/// is no such file, or a negative errno value.
+int maw_is_locked(const char *path);
+
 /// Runs `argv[0]`, an absolute path, with `argv`, an empty environment, and its standard
 /// streams on /dev/null, and waits for it. Returns 0 and sets `*status` to its wait status,
 /// or returns an errno value.
