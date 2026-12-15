@@ -109,7 +109,7 @@ Measured 30 seconds after boot, 12 services run. These serve a purpose and stay 
 
 | Unit | Why it stays |
 |------|--------------|
-| `unattended-upgrades.service`, `apt-daily.timer`, `apt-daily-upgrade.timer` | Ubuntu's security updates. The service keeps a shutdown from interrupting an upgrade in progress. |
+| `unattended-upgrades.service`, `apt-daily.timer`, `apt-daily-upgrade.timer` | Ubuntu's security updates. The service makes systemd's shutdown wait for an upgrade in progress, but maw waits about 10 seconds for a shutdown and then forces the machine off, so a stop, an idle stop included, can interrupt an upgrade ([known limitations](known-limitations.md)). |
 | `systemd-timesyncd.service` | Installed and enabled, but since phase 12 it does not start: a runtime drop-in leaves its start condition unmet, and the daemon keeps the clock to the Mac's (see "Booting"). |
 | `systemd-networkd.service`, `systemd-resolved.service` | The network and DNS. |
 | `fstrim.timer` | Returns the blocks of deleted files to the Mac each week. |

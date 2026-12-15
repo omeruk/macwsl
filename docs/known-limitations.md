@@ -20,6 +20,40 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
+## Fix branch: after phase 12's pull request D, before phase 12b
+
+- **A stop can force a distribution off in the middle of a package upgrade.**
+  - **Seen:** On 2026-11-10, with the phase 11b build, an idle stop interrupted Ubuntu's
+    automatic upgrade and left the owner's distribution with half-installed packages. It ran in
+    that state for five weeks, unnoticed, until `apt-get install` refused to run with "dpkg was
+    interrupted"; `dpkg --configure -a`, as root, repaired it.
+  - **Evidence:** The logs of the Mac and of the distribution, in UTC:
+    - 14:40:06: the last session ended;
+    - 14:40:41: unattended-upgrades started to upgrade 67 packages, among them systemd, udev,
+      and systemd-resolved;
+    - 14:41:09: dpkg's last line, `status half-installed systemd:arm64 255.4-1ubuntu8.17`;
+    - 14:41:09.905: `mawd.log`, `Ubuntu-24.04: no session for 60 s`;
+    - 14:41:20.215: `mawd.log`, `Ubuntu-24.04: stopped because it was idle; shutdown: forced
+      after 10309 ms`.
+
+    Five weeks later, `dpkg --audit` listed libnss-systemd, libpam-systemd, systemd-resolved,
+    and systemd-sysv as unpacked but not configured, udev as half configured, and pending
+    triggers for dbus, libc-bin, and man-db; `/var/lib/dpkg/updates` held the files `0000` to
+    `0024`, dated Nov 10 14:41.
+  - **Cause, still present:** The idle rule counts sessions, forwarded connections, and Mac
+    programs (`MachineRegistry.idleTimerFired` in `Sources/MawDaemonKit/MachineRegistry.swift`),
+    not work that the distribution does on its own. `VirtualMachine.stop(timeout:)` in
+    `Sources/MawVirtualization/VirtualMachine.swift` then waits 5 seconds after the agent's
+    request and 5 seconds after Virtualization.framework's
+    (`VirtualMachineHandle.stopTimeout`), and forces the machine off, whatever still runs in
+    it. `maw --terminate` and `maw --shutdown` stop a machine with the same limits. This was
+    read from the code of pull request D; the failure was not reproduced with it.
+  - **Until it is fixed:** `vmIdleTimeout = never` in `~/.mawconfig` prevents idle stops, but not
+    the forced end of a stop that the user requests. `dpkg --audit`, as root, prints nothing
+    when no package was left incomplete.
+  - **Phase:** A `fix/` branch of its own, opened right after pull request D merges and before
+    phase 12b, because the defect damages a user's distribution.
+
 ## Phase 12b: Hardening
 
 - **A copy or open request across a sleep is not measured on its own.**
@@ -52,6 +86,17 @@ from `main`.
     `Sources/MawDaemonKit/SleepCoordinator.swift`.
   - **Phase:** 12b. Recording the offsets over a long uptime, on several Macs, would show whether
     30 seconds keeps every reading within 50 ms.
+- **The guest's clock falls behind the Mac's between two sets.**
+  - **Seen:** In a 30-minute measurement with a check every 30 seconds, the guest's clock fell
+    behind the Mac's by about 0.7 ms a minute. The daemon sets a clock only when it is more than
+    25 ms off, so at that rate it would step the guest's clock forward by about 25 ms roughly
+    every 36 minutes. No step occurred in the measurement.
+  - **Evidence:** Pull request D's drift measurement (2026-12-14, on AC power, 1,800 readings):
+    the largest offset was -25.065 ms ± 19.450 ms, 1,793 s after the start, and `mawd.log` had no
+    line about the clock. The guest ran with no frequency correction (0.000 at the start and at
+    the end), while macOS corrects the Mac's clock; macOS's own correction was not read.
+  - **Phase:** 12b. Carrying the Mac's frequency correction into the guest, with `adjtimex`,
+    would avoid the steps.
 - **No automated test changes the Mac's clock.**
   - **Seen:** When Foundation posts `NSSystemClockDidChange`, the daemon checks every running
     machine's clock at once. The unit tests send the event to `SleepCoordinator` directly; no test
