@@ -247,6 +247,40 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
         return try sampleResult.withLock { $0 }.get()
     }
 
+    private let clockChecks = OSAllocatedUnfairLock(
+        initialState: (calls: 0, holds: false, held: [CheckedContinuation<Void, Never>]()))
+
+    var clockCheckCalls: Int { clockChecks.withLock { $0.calls } }
+
+    /// Makes every `checkClock()` wait until `releaseClockChecks()`.
+    func holdClockChecks() {
+        clockChecks.withLock { $0.holds = true }
+    }
+
+    func releaseClockChecks() {
+        let held = clockChecks.withLock { state in
+            defer { state = (state.calls, false, []) }
+            return state.held
+        }
+        for continuation in held {
+            continuation.resume()
+        }
+    }
+
+    /// A clock 1 ms off, which the agent leaves.
+    func checkClock() async -> Result<ClockAdjustment, MawError> {
+        await withCheckedContinuation { continuation in
+            let resumeNow = clockChecks.withLock { state -> Bool in
+                state.calls += 1
+                if !state.holds { return true }
+                state.held.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+        return .success(ClockAdjustment(offsetNanoseconds: 1_000_000, adjusted: false))
+    }
+
     func stop() async -> String {
         lock.withLock { $0.stopCalls += 1 }
         if holdsStop {

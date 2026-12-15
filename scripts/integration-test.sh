@@ -403,7 +403,7 @@ done
 
 "$bin_path/mawd" install --label "$label" --log-directory "$log_directory" \
     --machine-idle-timeout "$machine_idle_timeout" --image-cache-directory "$image_cache" \
-    --settings-file "$settings_file" \
+    --settings-file "$settings_file" --allow-simulated-sleep \
     ${kernel_directory:+--kernel-directory "$kernel_directory"} > /dev/null
 
 echo "integration-test.sh: installing the test distribution $test_distribution"

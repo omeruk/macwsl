@@ -197,21 +197,57 @@ import Testing
     func setsTheClockBeyondTheThreshold(_ offset: Int64, _ adjusted: Bool) async throws {
         let now: Int64 = 1_800_000_000_000_000_000
         let times = Counter()
+        let clearings = Counter()
         let clock = GuestClock(
             now: { now },
             set: {
                 #expect($0 == now + offset)
+                #expect(clearings.value == 0, "the correction is cleared after the set")
                 times.increment()
+                return 0
+            },
+            clearCorrection: {
+                clearings.increment()
                 return 0
             })
         let agent = TestAgent(clock: clock)
         let adjustment = try await agent.client.setClock(now: { now + offset })
         #expect(adjustment == ClockAdjustment(offsetNanoseconds: offset, adjusted: adjusted))
         #expect(times.value == (adjusted ? 1 : 0))
+        #expect(clearings.value == (adjusted ? 1 : 0))
+    }
+
+    /// A correction that cannot be cleared leaves the set in place, and the reply says
+    /// that the clock was set; a set that fails clears nothing.
+    @Test func keepsASetWhoseCorrectionCannotBeCleared() async throws {
+        let clearings = Counter()
+        let agent = TestAgent(
+            clock: GuestClock(
+                now: { 0 }, set: { _ in 0 },
+                clearCorrection: {
+                    clearings.increment()
+                    return EPERM
+                }))
+        let adjustment = try await agent.client.setClock(now: { 1_000_000_000 })
+        #expect(adjustment == ClockAdjustment(offsetNanoseconds: 1_000_000_000, adjusted: true))
+        #expect(clearings.value == 1)
+
+        let failing = TestAgent(
+            clock: GuestClock(
+                now: { 0 }, set: { _ in EPERM },
+                clearCorrection: {
+                    clearings.increment()
+                    return 0
+                }))
+        await #expect(throws: (any Error).self) {
+            _ = try await failing.client.setClock(now: { 1_000_000_000 })
+        }
+        #expect(clearings.value == 1)
     }
 
     @Test func reportsAClockThatCannotBeSet() async {
-        let agent = TestAgent(clock: GuestClock(now: { 0 }, set: { _ in EPERM }))
+        let agent = TestAgent(
+            clock: GuestClock(now: { 0 }, set: { _ in EPERM }, clearCorrection: { 0 }))
         for time in [Int64(1) << 60, -1, .min] {
             await #expect {
                 _ = try await agent.client.setClock(now: { time })

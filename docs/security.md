@@ -117,6 +117,14 @@ code signing requirement
   bytes or `standard input`, and `mawd.log` shows it with control characters escaped. The new
   name passes the installation's checks, and an import never writes into an existing entry of
   `distros/`.
+- **The simulated sleep (interface version 15).** A test daemon registered with the hidden
+  `--allow-simulated-sleep` carries out `simulateSleep`, which pauses one of its running
+  machines for at most 600 seconds and then resumes it
+  ([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 17).
+  `mawd install` and `mawd serve` refuse the option for `dev.maw.mawd`, whether the label is
+  given or left at its default, and any daemon without it refuses the request, so the installed
+  daemon never pauses a machine. A client of the test daemon could already stop the machine
+  (`terminate`); a pause keeps its state, and the daemon resumes it even if the client leaves.
 - Every message carries the interface version, which is checked before the body is decoded.
   Bodies are JSON decoded into fixed types; a malformed body fails the request.
 - Phase 13 adds the team identifier to the requirement, which only Apple's certificate chain
@@ -709,6 +717,37 @@ forwarding channel, and the daemon binds nothing on the Mac for it
   Guest root can replace the agent, and then report any listeners: that makes the daemon listen
   on free loopback ports within the limits above, which any guest process can do by listening.
 
+### ssh into a distribution
+
+maw installs no ssh server. README.md describes how a user who installs one in a distribution
+reaches it from VS Code's Remote-SSH or any ssh client
+([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 18):
+
+- **Without maw's drop-in.** Ubuntu 24.04's `openssh-server` starts through `ssh.socket`, which
+  listens on port 22 on every address of the guest, its NAT address included, and its default
+  configuration accepts passwords. The NAT network is private to the Mac, not to one user (see
+  "The NAT network"): any process of any user of the Mac can connect to the guest's NAT address,
+  and so reach sshd and try the passwords of the distribution's accounts. Port 22 is below 1024,
+  so `localhost` forwarding does not forward it.
+- **The drop-in.** README.md and the owner's check write
+  `/etc/ssh/sshd_config.d/maw-local.conf` with `ListenAddress 127.0.0.1` and
+  `PasswordAuthentication no` before the package is installed, so that sshd never listens
+  beyond the guest's loopback address and accepts only keys. Guest root can remove it, as it can
+  start any server.
+- **(b), a `ProxyCommand`.** `ssh` runs `maw -d <distro> -e sh -c '…; exec nc 127.0.0.1 22'`,
+  which waits up to 5 seconds for sshd's socket and opens no port on the Mac. maw writes only
+  the relayed bytes to its standard output, and its notices, such as the one for a working
+  directory outside the share, to standard error. The relay is a maw session, which only a
+  process that passes the daemon's peer
+  validation, a process of the same user, can open; such a process can already run anything in
+  the distribution. sshd's own authentication still applies to the connection.
+- **(a), a second port.** sshd also listens on `127.0.0.1` at a port of 1024 or above, which
+  `localhost` forwarding makes reachable at the Mac's `127.0.0.1` and `::1` to every user of the
+  Mac while the distribution runs (see "`localhost` forwarding"). sshd's public-key
+  authentication is then the only boundary against other users of the Mac.
+- **The keys.** The user's key pair stays on the Mac; the distribution holds only the public key,
+  in the user's `~/.ssh/authorized_keys`.
+
 ### The guest's own settings
 
 `/etc/maw.conf` is written by guest root, and an imported one by anyone
@@ -727,7 +766,17 @@ forwarding channel, and the daemon binds nothing on the Mac for it
   user, only changes what maw displays, except that the daemon then starts no Mac programs for it.
 - **`setClock`** carries the Mac's time to the guest on a connection that the daemon opens, and
   nothing in the guest can send it. A process that holds the agent's port ("Known gaps") learns
-  the time, and can keep the clock from being set until systemd-timesyncd corrects it.
+  the time, and can keep the clock from being set: since pull request D of phase 12, nothing
+  else in the guest corrects it, because systemd-timesyncd does not start. Since that pull
+  request, the daemon also sends it after the Mac's wake and after each clock gap (decision
+  record 0030, decision 16), and every 30 seconds and when the Mac's clock is changed
+  (decision 19); a running guest therefore learns when the Mac slept and when its clock was
+  changed. After a step, the agent clears the kernel's frequency correction with `adjtimex`.
+- **No NTP queries from systemd-timesyncd.** Since pull request D of phase 12, it does not start
+  (decision record 0030, decision 19). In Ubuntu's image, the guest's time therefore comes only
+  from the daemon, and no time server learns of the guest or can move its clock. Another NTP
+  client, which a user starts or which an imported distribution enables, such as chrony, still
+  queries its servers and moves the clock.
 - **The provisioning machine** applies none of this file: no boot command and no swap.
 
 ### DNS through the Mac
@@ -849,8 +898,8 @@ Since phase 09, a process in a running distribution can start a program on the M
   `~/Library/LaunchAgents`.
 - **A locked, switched-out, or sleeping Mac.** Commands run while the owner's session is locked
   or not on the console; clipboard and open requests are refused then (see "The clipboard and
-  opening, from Linux"). Sleep is not handled before phase 12; a request made just before the
-  Mac sleeps waits until it wakes.
+  opening, from Linux"). Across a sleep, running Mac programs and requests in flight went on in
+  phase 12's measurement (decision record 0025, "The security model", item 8).
 - **The `binfmt_misc` entries.** `maw-macho-arm64` and `maw-macho-universal`, written by the
   initramfs into `/run/binfmt.d/maw-macos.conf` and registered by the distribution's
   systemd-binfmt. Their magics match thin arm64 and universal Mach-O headers only, never an ELF
@@ -956,8 +1005,9 @@ started.
   `CGSessionCopyCurrentDictionary`, read for each request. A session that is not on the console
   (`kCGSessionOnConsoleKey`), or a missing session dictionary, refuses too. macOS itself opens
   URLs while the screen is locked (decision record 0026). When the two signals disagree for
-  5 seconds or more, `mawd.log` says so. Fast user switching and sleep were not measured; sleep
-  is not handled before phase 12.
+  5 seconds or more, `mawd.log` says so. When the screen locks with a sleep, these requests are
+  refused until the unlock, as phase 12 measured for paste; fast user switching, and a copy or
+  open request across a sleep on its own, were not measured.
 - **The opener reads a file as `mawd`.** To find a Mach-O header, the daemon reads the first
   bytes of the file it is asked to open, with the privacy permissions that the owner gave
   `mawd`, as `/mnt/mac` does.
@@ -1032,8 +1082,9 @@ any Rosetta argument ([decision record 0029](decisions/0029-settings.md)).
   distribution's machine (see "Mac programs from Linux").
 - The refusal of processes in containers was shown with `unshare` only; Docker was not
   available in the image.
-- The screen lock is read partly from an undocumented key, and fast user switching and sleep
-  were not measured (see "The clipboard and opening, from Linux").
+- The screen lock is read partly from an undocumented key, fast user switching was not
+  measured, and a copy or open request across a sleep was not measured on its own (see "The
+  clipboard and opening, from Linux").
 - **The agent's port while the agent restarts.**
   - **The window.** On a distribution's machine, systemd restarts the agent 100 ms after it
     exits (`Restart=always`, `RestartSec=100ms`, `Guest/initramfs/init`). Its vsock port, 19799

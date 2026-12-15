@@ -444,9 +444,11 @@ belong to pull request B and are recorded in decision record 0026.
    without a Gatekeeper check, through the entries or `mac`. The guest could already make the
    owner run them through `~/Library/LaunchAgents`.
 8. **A locked, switched-out, or sleeping Mac.** Commands run while the owner's session is
-   locked or switched out (decision 10). Sleep was not measured. A request made just before the
-   Mac sleeps is expected to wait until it wakes, and a running Mac program to go on afterwards
-   (phase 12, [docs/known-limitations.md](../known-limitations.md)).
+   locked or switched out (decision 10). Phase 12 measured a sleep of seven minutes with four
+   dark wakes ([0030](0030-guest-settings-and-lifecycle.md), Context): a running
+   `mac /bin/sleep 600`, a `mac /bin/sleep 3` always in flight, and a loop of
+   `mac /usr/bin/true` went on across the sleep, its dark wakes, and the wake, and no request
+   failed. The machine runs during a dark wake, so a request is answered then or after the wake.
 9. **The end.** No Mac program outlives the guest process that started it, its machine, or the
    daemon, except a descendant that leaves its process group.
 10. **The tests' Mac programs.** The integration tests start only the programs that Part 1

@@ -109,8 +109,8 @@ Measured 30 seconds after boot, 12 services run. These serve a purpose and stay 
 
 | Unit | Why it stays |
 |------|--------------|
-| `unattended-upgrades.service`, `apt-daily.timer`, `apt-daily-upgrade.timer` | Ubuntu's security updates. The service keeps a shutdown from interrupting an upgrade in progress. |
-| `systemd-timesyncd.service` | Keeps the clock exact after the initramfs sets it from the Mac's. |
+| `unattended-upgrades.service`, `apt-daily.timer`, `apt-daily-upgrade.timer` | Ubuntu's security updates. The service makes systemd's shutdown wait for an upgrade in progress, but maw waits about 10 seconds for a shutdown and then forces the machine off, so a stop, an idle stop included, can interrupt an upgrade ([known limitations](known-limitations.md)). |
+| `systemd-timesyncd.service` | Installed and enabled, but since phase 12 it does not start: a runtime drop-in leaves its start condition unmet, and the daemon keeps the clock to the Mac's (see "Booting"). |
 | `systemd-networkd.service`, `systemd-resolved.service` | The network and DNS. |
 | `fstrim.timer` | Returns the blocks of deleted files to the Mac each week. |
 | `systemd-journald.service`, `rsyslog.service` | The journal, and the text logs in `/var/log` that Ubuntu's tools read. |
@@ -127,7 +127,11 @@ systemd unit in a tmpfs on `/run`, and switches to the distribution's systemd. I
 directory, `/run/systemd/system`, it writes the drop-in
 `systemd-timesyncd.service.d/maw-order.conf`, which orders `systemd-timesyncd` after
 `systemd-resolved`, so that a shutdown soon after a boot does not wait 5 s for
-`systemd-timesyncd`, and the unit `maw-network-dns.service` with the drop-in
+`systemd-timesyncd`; the drop-in `systemd-timesyncd.service.d/zz-maw-clock.conf`, with
+`ConditionPathExists=!/run/maw/clock-from-mac`, and that file, so that `systemd-timesyncd` does
+not start, because the daemon sets the clock from the Mac's after a start, after a wake, and
+every 30 seconds ([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
+decision 19); and the unit `maw-network-dns.service` with the drop-in
 `/run/systemd/resolved.conf.d/99-maw-dns.conf` for DNS through the Mac, with
 `stub-resolv.conf` and `resolv.conf` in `/run/systemd/resolve` for the lookups before
 systemd-resolved starts (see "DNS"), and what `/etc/maw.conf` asks for (below). All of them

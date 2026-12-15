@@ -62,6 +62,22 @@
         /// The features that the distribution's `/etc/maw.conf` turned off at this start, as the
         /// guest reported them: for display only.
         var featuresOff: [GuestFeature] { get }
+
+        /// Sets the guest's clock from the Mac's, as after a start, and returns what the agent
+        /// did; `nil` if it could not be asked, which is logged.
+        func setClock() async -> ClockAdjustment?
+        /// Asks the agent as `setClock()` does, but logs nothing, for the periodic check, which
+        /// logs only what changes (docs/decisions/0030-guest-settings-and-lifecycle.md,
+        /// decision 19).
+        func checkClock() async -> Result<ClockAdjustment, MawError>
+        /// Pauses the machine for a simulated sleep: its processors stop, and its clocks with
+        /// them, as when the Mac sleeps.
+        func pause() async throws(MawError)
+        /// Resumes a paused machine.
+        func resume() async throws(MawError)
+        /// Returns once the pause that `pause()` made has ended, by a resume or a stop, or when
+        /// the task is cancelled; a machine that cannot be paused returns only when cancelled.
+        func pauseEnded() async
     }
 
     extension MachineHandle {
@@ -72,6 +88,19 @@
         public var startSettings: SettingsFile? { nil }
         public var shareState: MacShareState? { nil }
         public var featuresOff: [GuestFeature] { [] }
+        public func setClock() async -> ClockAdjustment? { nil }
+        public func checkClock() async -> Result<ClockAdjustment, MawError> {
+            .failure(.guestAgentUnavailable(reason: "this machine has no clock to check"))
+        }
+        public func pause() async throws(MawError) {
+            throw .vmFailed(reason: "this machine cannot be paused")
+        }
+        public func resume() async throws(MawError) {
+            throw .vmFailed(reason: "this machine cannot be resumed")
+        }
+        public func pauseEnded() async {
+            try? await Task.sleep(for: .seconds(1 << 30))
+        }
     }
 
     /// Counts what keeps a machine busy without a session (docs/decisions/0029-settings.md,

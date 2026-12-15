@@ -48,6 +48,11 @@
         /// Reads the global settings (docs/decisions/0029-settings.md); `nil` in unit tests that
         /// have none.
         private let settings: SettingsReader?
+        /// The sleep and wake handling, which carries out simulated sleeps; `nil` in unit tests
+        /// that have none.
+        private let sleep: SleepCoordinator?
+        /// Whether the daemon was started with `--allow-simulated-sleep`.
+        private let allowsSimulatedSleep: Bool
         private let started: C.Instant
         private let info: DaemonInfo
         private let canRunVirtualMachines: Bool
@@ -67,8 +72,11 @@
             operations: DistributionOperations = DistributionOperations(),
             logDirectory: URL? = nil, log: DaemonLog = DaemonLog(),
             rosettaStatus: @escaping @Sendable () -> RosettaStatus? = { nil },
-            settings: SettingsReader? = nil
+            settings: SettingsReader? = nil, sleep: SleepCoordinator? = nil,
+            allowsSimulatedSleep: Bool = false
         ) {
+            self.sleep = sleep
+            self.allowsSimulatedSleep = allowsSimulatedSleep
             self.rosettaStatus = rosettaStatus
             self.settings = settings
             self.clock = clock
@@ -313,6 +321,9 @@
                                 ) { progress in Self.send(progress, to: peer) })
                         }
                         continue
+                    case .simulateSleep(let requested, let seconds):
+                        reply = .simulatedSleep(
+                            try await simulateSleep(requested, seconds: seconds, for: processID))
                     }
                 } catch {
                     reply = .failure(error)
@@ -367,6 +378,48 @@
                 throw .distributionNotInstalled(name)
             }
             return metadata.name
+        }
+
+        /// A simulated sleep of the distribution's running machine (docs/daemon.md, "Sleep and
+        /// wake"). It runs on a task of its own, so that the resume follows the pause even if this
+        /// connection's task is cancelled or its client leaves.
+        private func simulateSleep(_ requested: DistroName, seconds: Int, for processID: Int32)
+            async throws(MawError) -> SimulatedSleepOutcome
+        {
+            guard allowsSimulatedSleep, let sleep else { return .refused(.notAllowed) }
+            guard SleepCoordinator.simulatedSleepLimit.contains(seconds) else {
+                return .refused(.durationOutOfRange(seconds: seconds))
+            }
+            let name = try installedName(requested)
+            try refuseDuringRemoval(name)
+            let machine = MachineID.distribution(name)
+            guard
+                let handle = await registry.machines().first(where: {
+                    $0.status.machine == machine && $0.status.state == .running
+                })?.handle
+            else {
+                return .refused(.notRunning(name))
+            }
+            log.notice(
+                "\(machine): simulated sleep of \(seconds) s requested by process \(processID)")
+            let result = await Task { () -> Result<SimulatedSleepResult, SimulatedSleepFailure> in
+                do throws(SimulatedSleepFailure) {
+                    return .success(
+                        try await sleep.simulateSleep(of: handle, name: name, seconds: seconds))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch result {
+            case .success(let slept): return .slept(slept)
+            case .failure(.refused(let refusal)): return .refused(refusal)
+            case .failure(.failed(let error)): throw error
+            case .failure(.resumeFailed(let error)):
+                // A paused machine that the registry lists as running would hang every session.
+                _ = await registry.terminate(
+                    machine, reason: "its resume after a simulated sleep failed")
+                throw error
+            }
         }
 
         /// Throws `distributionBusy` while a removal holds `name`: every request that names a

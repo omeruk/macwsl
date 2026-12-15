@@ -53,7 +53,7 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
   the settings it started with; the hidden `--machine-idle-timeout` wins. The handle counts
   what keeps it busy in a `MachineActivity`, which the registry holds as a lease. A new session
   or connection cancels the timer, which runs on `SuspendingClock`, so that time asleep does not
-  count.
+  count, and stands still from the Mac's `willSleep` until its wake (see "Sleep and wake").
 - **Settings.** A distribution machine's start reads the settings (see "Settings") and
   applies them: CPUs, memory, disk synchronization, the idle timeout, forwarding, and the
   `interop` and `rosetta` defaults. An error in the file refuses the start with
@@ -381,6 +381,65 @@ A dial-back can fail in three ways, each with its own error:
 | `sessionDialBackMissing` | The agent replied `dialedBack`, but no connection with the session's nonce arrived within the nonce's 5 seconds. | Run the command again. If it fails again, restart the virtual machines with `maw --shutdown`; the virtual machine's console log in `~/Library/Logs/maw` lists the connections that were refused. |
 | `sessionDialBackBusy` | 64 sessions of the machine were already waiting for their connections. | Wait for other sessions to start, then run the command again. |
 
+### Sleep and wake
+
+`SleepCoordinator` (`Sources/MawDaemonKit/SleepCoordinator.swift`) handles the Mac's sleep and
+keeps the guests' clocks to the Mac's
+([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decisions 13 to 17
+and 19):
+
+- **How the daemon learns of a sleep.** It observes NSWorkspace's `willSleepNotification` and
+  `didWakeNotification` on the main thread (`PowerNotificationMonitor`). Every 2 seconds, on
+  `ContinuousClock`, it also checks how much more `ContinuousClock` has advanced than
+  `SuspendingClock` since the last check (`ClockGapDetector`). The two clocks differ only by time
+  asleep, so a gap above 25 ms (`AgentProtocol.clockThreshold`) counts as a sleep. A dark wake,
+  in which the Mac runs for a few seconds without waking the display, brings no notification;
+  only the gap shows it.
+- **The idle timers.** The machines' and the daemon's idle timers run on a `PausableClock` over
+  `SuspendingClock`. At `willSleep` that clock stops: each timer keeps the time it had left, and
+  a timer that would start meanwhile starts when the clock goes on. It goes on at `didWake`. If
+  `didWake` does not arrive, it goes on at the screen's unlock notification, or after five
+  minutes awake without a clock gap (`SleepCoordinator.wakeFallback`, on `SuspendingClock`),
+  whichever comes first; each gap starts the five minutes again.
+- **The clocks.** After `didWake` and after each gap, the daemon sends `setClock` to every
+  running machine at once (docs/protocol.md), and the agent sets the guest's clock when it is
+  more than 25 ms off. A machine may get two requests for one wake; the second finds its clock
+  set and leaves it. A machine that is starting sets its clock at the end of its start, as after
+  every start.
+- **The periodic check.** The Mac's clock is the guests' only time authority: systemd-timesyncd
+  does not start in a guest (docs/distributions.md, "Booting"). Every 30 seconds awake
+  (`SleepCoordinator.clockCheckInterval`), the daemon sends `setClock` to every running machine,
+  and at once when Foundation posts `NSSystemClockDidChange`, as when macOS steps its clock. The
+  wait runs on `SuspendingClock` with a tolerance of 1 second and holds no power assertion, so it
+  neither keeps the Mac awake nor wakes it; from `willSleep` until the wake it checks nothing.
+  The check is no activity: it opens no session and holds no lease, so a machine's idle timer
+  neither starts again nor waits for it. It skips machines that are starting or stopping and a
+  machine in a simulated sleep, and starts no machine. The agent clears the kernel's frequency
+  correction after each set, so that the clock does not drift from what an NTP client left.
+- **Before a sleep** nothing else happens: the machines keep running. Sessions, Mac programs,
+  forwarded connections, and DNS went on across the sleeps that phase 12 measured.
+- **The log.** `mawd.log` records `the Mac is going to sleep`, `the idle timers stop: <reason>`,
+  `the Mac woke`, `the Mac slept for <n> ms (clock gap)`, `the idle timers go on: <reason>`
+  (the wake, the unlock, or the five minutes), and each machine's `its clock was <n> ms off and
+  was set`. The periodic check logs only a set; a check that fails is logged once, as `its clock
+  could not be checked: <reason>`, and once more, as `its clock can be checked again`, when a
+  check of that machine succeeds; `the Mac's clock was changed` records the notification.
+- **The simulated sleep.** For the tests, `simulateSleep(name, seconds)` pauses a running
+  distribution machine with `VZVirtualMachine.pause()` for 1 to 600 seconds, with the idle
+  timers stopped, then resumes it and sets the clocks as after `didWake`. The guest's clocks
+  stand still while it is paused, as they do while the Mac sleeps. The wait has a tolerance of
+  10 ms (`SleepCoordinator.simulatedSleepTolerance`); without one, Dispatch could end it up to a
+  tenth of its length late. The pause, the wait, and the
+  resume run on a task of their own, so that the resume follows the pause even if the client
+  leaves; a stop during the pause resumes the machine first. Only a daemon started with the
+  hidden `--allow-simulated-sleep` carries it out; any other replies `refused(notAllowed)`. It
+  is also refused for a machine that is not running (`notRunning`), one already in a simulated
+  sleep (`alreadySleeping`), and a duration outside 1 to 600 seconds (`durationOutOfRange`).
+  The result holds how long the machine was paused, the offset that the agent found and whether
+  it set the clock, the time from the resume to the agent's reply, and the
+  `CLOCK_UPTIME_RAW` time of the resume, which a client on the same Mac compares with its own
+  readings.
+
 ### Console logs
 
 Each machine writes its console to `~/Library/Logs/maw/<machine>.log`, for example
@@ -442,11 +501,22 @@ its own, so that it never shares a file with a distribution's console log: a dis
 - **Idle exit.** It exits after `daemonIdleTimeout`, 5 minutes by default
   (`DaemonTimeouts.daemonIdle`), with no connected client and no running machine, so that an
   idle daemon costs nothing. The settings are read each time it becomes idle; the hidden
-  `--daemon-idle-timeout` wins. The timer runs on `SuspendingClock`.
+  `--daemon-idle-timeout` wins. The timer runs on `SuspendingClock`, and stands still from the
+  Mac's `willSleep` until its wake (see "Sleep and wake").
 - **`--settings-file <path>`** is a hidden option of `mawd install` and `mawd serve` for the
   test daemon: it reads that file in place of `~/.mawconfig`. Both refuse it for
   `dev.maw.mawd`, whether the label is given or left at its default, and a daemon under another
   label without it reads no settings at all, so that no test reads the owner's file.
+- **`--allow-simulated-sleep`** is a hidden option of `mawd install` and `mawd serve` for the
+  test daemon: it carries out `simulateSleep` (see "Sleep and wake"). Both refuse it for
+  `dev.maw.mawd`, whether the label is given or left at its default, and
+  `scripts/integration-test.sh` registers the test daemon with it.
+- **`--clock-check-interval <seconds>`** is a hidden option of `mawd install` and `mawd serve`
+  for the test daemon: the clocks are checked every that many seconds, at least 1, in place of
+  30 (see "Sleep and wake"). Both refuse it for `dev.maw.mawd`, whether the label is given or
+  left at its default. It is a command-line option in the LaunchAgent's arguments, not part of
+  the daemon interface; only the integration test of the periodic check registers the test
+  daemon with it, and registers it again without it afterwards.
 
 ## Settings
 
@@ -504,7 +574,7 @@ Every message is an XPC dictionary (`Sources/MawXPC/InterfaceCoding.swift`):
 
 | Key | Type | Content |
 |-----|------|---------|
-| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **10**. This key never changes. |
+| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **15**. This key never changes. |
 | `body` | data | the message, JSON-encoded from the `Codable` types in `Sources/MawXPC/DaemonInterface.swift` |
 | `descriptor` | fd | only in `sessionOpened`, the guest agent connection, and in `export`, the file or standard output that `maw --export` opened |
 
@@ -534,6 +604,7 @@ there is no negotiation.
 | `checkExport(DistroName)` | `exportPossible(DistroName)` | Resolves the name and checks that no operation holds it and that its machine is stopped. `maw --export` sends it before it creates the file, so that a refused export creates none. |
 | `export(ExportRequest)` plus `descriptor` | `exported(ExportSummary)` | Writes the distribution's root file system to the descriptor (see "Exporting a distribution"). The reply comes when the archive is complete and the daemon has closed its copy of the descriptor; meanwhile the daemon sends `installProgress` events with the export's steps. `ExportRequest` holds the name and the format; `ExportSummary` the stored name, the format, the bytes written, and the duration. |
 | `import(ImportRequest)` plus `descriptor` | `imported(ImportSummary)` | Creates a distribution from the archive that the descriptor reads (see "Importing a distribution"). The reply comes when the distribution is registered and its first start has ended; meanwhile the daemon sends `installProgress` events with the import's steps. `ImportRequest` holds the new name, the user that `-u` names, whether Mac programs are switched on (`interop`, the value of `--set-interop`, written into `distro.json` at the registration, before the first start; from interface version 12 absent without the option, so that the settings decide), whether Rosetta is (`rosetta`, from interface version 12, in the same way), and where the archive comes from: the absolute path of the file that the client opened, or `standard input`. `ImportSummary` holds the name, the default user and what chose it, whether the distribution became the default, the bytes of the uncompressed archive, the duration, and, when the first start failed, its error as `importStartFailed`. |
+| `simulateSleep(DistroName, seconds:)` | `simulatedSleep(SimulatedSleepOutcome)` | For the tests only: pauses the running machine of the installed distribution for `seconds`, then resumes it and sets the clocks (see "Sleep and wake"). `SimulatedSleepOutcome` is `slept(SimulatedSleepResult)` or `refused(SimulatedSleepRefusal)`: `notAllowed` without `--allow-simulated-sleep`, `notRunning`, `alreadySleeping`, or `durationOutOfRange`. It starts no machine. Interface version 15. |
 | `watchDistributions(after: UInt64)` | `distributionSnapshot(DistributionSnapshot)` | A long poll: the reply comes at once if the daemon's latest snapshot has a sequence number greater than `after`, and otherwise when the next one exists. Makes the connection a watcher until it closes (see "Watching the distributions"). It starts no machine. |
 
 Any request can be answered with `failure(MawError)`, which carries the error unchanged; the
@@ -552,6 +623,7 @@ the installation or import that holds the name, and `insufficientDiskSpace` the 
 needs the space. Version 8 adds `macShare` to each distribution's figures
 ([decision record 0021](decisions/0021-mac-share.md)). Version 9 adds `forwarding` to each
 distribution's figures ([decision record 0023](decisions/0023-localhost-forwarding.md)).
+Versions 10 to 14 are noted in the rows above. Version 15 adds `simulateSleep` and its reply.
 
 **Events** (daemon to client, without a request):
 

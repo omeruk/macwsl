@@ -167,7 +167,9 @@ extension DaemonServiceTests {
     @Test func refusesEveryRequestThatNamesADistributionBeingRemoved() async throws {
         let distros = try TemporaryStore()
         try distros.install("Copy")
-        let daemon = Daemon(factory: FakeFactory(holdsStop: true), store: distros.store)
+        let daemon = Daemon(
+            factory: FakeFactory(holdsStop: true), store: distros.store,
+            allowsSimulatedSleep: true)
         let user = try await daemon.connect()
         defer { user.close() }
         _ = try await user.openSession(on: .distribution(Self.name("Copy")))
@@ -185,6 +187,9 @@ extension DaemonServiceTests {
         await #expect(throws: busy) { try await other.unregister(Self.name("Copy")) }
         await #expect(throws: busy) { try await other.setDefault(Self.name("Copy")) }
         await #expect(throws: busy) { try await other.terminate(Self.name("COPY")) }
+        await #expect(throws: busy) {
+            _ = try await other.simulateSleep(Self.name("Copy"), seconds: 1)
+        }
         await #expect(throws: busy) {
             _ = try await other.openSession(on: .distribution(Self.name("Copy")))
         }

@@ -193,5 +193,25 @@
         func interopSwitchedOff() async {
             await active.interopSwitchedOff()
         }
+
+        func setClock() async -> ClockAdjustment? {
+            await active.setClock()
+        }
+
+        func checkClock() async -> Result<ClockAdjustment, MawError> {
+            await active.checkClock()
+        }
+
+        func pause() async throws(MawError) {
+            try await active.pause()
+        }
+
+        func resume() async throws(MawError) {
+            try await active.resume()
+        }
+
+        func pauseEnded() async {
+            await active.pauseEnded()
+        }
     }
 #endif

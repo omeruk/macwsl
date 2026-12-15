@@ -20,22 +20,192 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
-## Phase 12: Configuration and lifecycle
+## Fix branch: after phase 12's pull request D, before phase 12b
 
-- **What a request to run a Mac program sees while the Mac sleeps is not measured.**
-  - **Seen:** Nothing handles sleep. A request made just before the Mac sleeps is expected to
-    wait until it wakes, and a running Mac program to go on afterwards; neither was measured.
-  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), "The security model",
-    item 8.
-  - **Phase:** 12.
-- **What a clipboard or open request sees while the Mac sleeps is not measured.**
-  - **Seen:** Nothing handles sleep. The machine pauses while the Mac sleeps; a request made just
-    before is expected to be answered after the wake, and refused if the screen is locked by
-    then. Neither was measured.
-  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5.
-  - **Phase:** 12, with sleep and wake.
+- **A stop can force a distribution off in the middle of a package upgrade.**
+  - **Seen:** On 2026-11-10, with the phase 11b build, an idle stop interrupted Ubuntu's
+    automatic upgrade and left the owner's distribution with half-installed packages. It ran in
+    that state for five weeks, unnoticed, until `apt-get install` refused to run with "dpkg was
+    interrupted"; `dpkg --configure -a`, as root, repaired it.
+  - **Evidence:** The logs of the Mac and of the distribution, in UTC:
+    - 14:40:06: the last session ended;
+    - 14:40:41: unattended-upgrades started to upgrade 67 packages, among them systemd, udev,
+      and systemd-resolved;
+    - 14:41:09: dpkg's last line, `status half-installed systemd:arm64 255.4-1ubuntu8.17`;
+    - 14:41:09.905: `mawd.log`, `Ubuntu-24.04: no session for 60 s`;
+    - 14:41:20.215: `mawd.log`, `Ubuntu-24.04: stopped because it was idle; shutdown: forced
+      after 10309 ms`.
+
+    Five weeks later, `dpkg --audit` listed libnss-systemd, libpam-systemd, systemd-resolved,
+    and systemd-sysv as unpacked but not configured, udev as half configured, and pending
+    triggers for dbus, libc-bin, and man-db; `/var/lib/dpkg/updates` held the files `0000` to
+    `0024`, dated Nov 10 14:41.
+  - **Cause, still present:** The idle rule counts sessions, forwarded connections, and Mac
+    programs (`MachineRegistry.idleTimerFired` in `Sources/MawDaemonKit/MachineRegistry.swift`),
+    not work that the distribution does on its own. `VirtualMachine.stop(timeout:)` in
+    `Sources/MawVirtualization/VirtualMachine.swift` then waits 5 seconds after the agent's
+    request and 5 seconds after Virtualization.framework's
+    (`VirtualMachineHandle.stopTimeout`), and forces the machine off, whatever still runs in
+    it. `maw --terminate` and `maw --shutdown` stop a machine with the same limits. This was
+    read from the code of pull request D; the failure was not reproduced with it.
+  - **Until it is fixed:** `vmIdleTimeout = never` in `~/.mawconfig` prevents idle stops, but not
+    the forced end of a stop that the user requests. `dpkg --audit`, as root, prints nothing
+    when no package was left incomplete.
+  - **Phase:** A `fix/` branch of its own, opened right after pull request D merges and before
+    phase 12b, because the defect damages a user's distribution.
+
 ## Phase 12b: Hardening
 
+- **A copy or open request across a sleep is not measured on its own.**
+  - **Seen:** Phase 12 measured paste across the owner's sleep: it was refused with "the Mac's
+    screen is locked" from the sleep until the unlock, and worked afterwards. Copy and open
+    requests go through the same gate, `SessionGate`, and are expected to behave the same, but
+    none was made across a sleep.
+  - **Evidence:** [Decision record 0026](decisions/0026-clipboard-and-open.md), decision 5;
+    [decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), Context.
+  - **Phase:** 12b. A copy and an open request in a later sleep procedure, with the test daemon's
+    own pasteboard and recording opener, would measure them without writing the Mac's clipboard
+    or opening anything on the Mac.
+- **A dark wake longer than five minutes resumes the idle timers.**
+  - **Seen:** The idle timers stand still from `willSleep` until `didWake`. If `didWake` does not
+    arrive, they go on after five minutes awake without a clock gap, so that a lost notification
+    cannot keep every machine running for ever. A dark wake that lasts longer than five minutes
+    would therefore let them run before the Mac wakes, as on `main` before pull request D. The
+    dark wakes in phase 12's measurement lasted about 10 to 12 seconds.
+  - **Evidence:** [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
+    decision 13; `SleepCoordinator.wakeFallback` in `Sources/MawDaemonKit/SleepCoordinator.swift`.
+  - **Phase:** 12b. Recording the dark wakes' lengths over longer sleeps would show whether five
+    minutes is ever reached.
+- **A slew of the Mac's clock reaches a guest only at the next clock check.**
+  - **Seen:** The guest's clock counts the same hardware counter as the Mac's, but follows none of
+    the Mac's own adjustments: when macOS slews its clock, the difference grows until the next
+    check, at most 30 seconds later, sets the guest's clock if it is more than 25 ms off. macOS
+    does not document the rate at which it slews; at 500 ppm, 30 seconds add 15 ms.
+  - **Evidence:** [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
+    decision 19; `SleepCoordinator.clockCheckInterval` in
+    `Sources/MawDaemonKit/SleepCoordinator.swift`.
+  - **Phase:** 12b. Recording the offsets over a long uptime, on several Macs, would show whether
+    30 seconds keeps every reading within 50 ms.
+- **The guest's clock falls behind the Mac's between two sets.**
+  - **Seen:** In a 30-minute measurement with a check every 30 seconds, the guest's clock fell
+    behind the Mac's by about 0.7 ms a minute. The daemon sets a clock only when it is more than
+    25 ms off, so at that rate it would step the guest's clock forward by about 25 ms roughly
+    every 36 minutes. No step occurred in the measurement.
+  - **Evidence:** Pull request D's drift measurement (2026-12-14, on AC power, 1,800 readings):
+    the largest offset was -25.065 ms ± 19.450 ms, 1,793 s after the start, and `mawd.log` had no
+    line about the clock. The guest ran with no frequency correction (0.000 at the start and at
+    the end), while macOS corrects the Mac's clock; macOS's own correction was not read.
+  - **Phase:** 12b. Carrying the Mac's frequency correction into the guest, with `adjtimex`,
+    would avoid the steps.
+- **A clock check can step a busy guest's correct clock back, and forward again.**
+  - **Seen:** `setClock` carries the Mac's time, read before the request is sent, and the agent
+    compares it with the guest's time when it handles the request. A delay in between counts as
+    an error of the guest's clock: above 25 ms, the agent sets a correct clock back by the delay,
+    and the next check sets it forward. Since pull request D, the daemon checks every 30 seconds;
+    before, it sent `setClock` once per start.
+  - **Evidence:** The last `/code-review` of pull request D found it, and a trial in a test guest
+    with 8 CPUs confirmed it (2026-12-15), with a check every second, for about a minute per load:
+    with 64 spinning shells, one step of -31.8 ms and one of +25.0 ms; with 32 loops that start
+    processes and 4 that write files, one of -43.5 ms and one of +37.9 ms; idle, none.
+    `GuestAgentClient.setClock` in `Sources/MawProtocol/GuestAgentClient.swift`;
+    `GuestClock.adjust` in `Sources/MawAgentKit/AgentServer.swift`.
+  - **Phase:** 12b. If the agent reported its time and the daemon sent back the difference, less
+    the uncertainty of the round trip, a delay would no longer count. That changes the guest
+    protocol.
+- **A distribution with 64 open connections to its agent gets no clock check.**
+  - **Seen:** Each session holds one of the agent's 64 connections, and `setClock` needs one too.
+    While 64 sessions are open, the agent refuses it with `busy`, also after a wake, and since
+    pull request D nothing else corrects the guest's clock. The daemon logs the failure, and the
+    first check after a session ends succeeds.
+  - **Evidence:** The same review and trial: with 64 sessions open, `mawd.log` had "its clock could
+    not be checked: … the agent is serving 64 connections", and "its clock can be checked again"
+    once they had ended. `AgentServer.serveOnNewThread` in
+    `Sources/MawAgentKit/AgentServer.swift`.
+  - **Phase:** 12b. The agent can keep connections free for the daemon's own short requests.
+- **The version check accepts pull request D's guest files with an older daemon.**
+  - **Seen:** D's guest files keep systemd-timesyncd from starting, and only D's daemon sets the
+    clock after a wake, but the guest protocol is 13 in both. With D's guest files and an older
+    `mawd`, distributions start without a message, and after a sleep their clocks stay behind by
+    the time asleep until they are started again. Only a development installation can mix them:
+    `scripts/fetch-guest.sh` and `mawd install` are separate steps.
+  - **Evidence:** The same review, from the code; not tried. `ProtocolVersion.current` in
+    `Sources/MawProtocol/ProtocolVersion.swift`.
+  - **Phase:** 12b. The next change of the guest protocol, such as the one that the delayed clock
+    check needs, separates the pair.
+- **No automated test changes the Mac's clock.**
+  - **Seen:** When Foundation posts `NSSystemClockDidChange`, the daemon checks every running
+    machine's clock at once. The unit tests send the event to `SleepCoordinator` directly; no test
+    posts the notification by changing the Mac's clock, which needs an administrator and would
+    change the clock of the Mac that runs the tests.
+  - **Evidence:** `PowerNotificationMonitor` in `Sources/MawDaemonKit/SleepCoordinator.swift`;
+    `ClockCheckTests.aChangeOfTheMacsClockChecksTheClocksAtOnce`.
+  - **Phase:** 12b. A manual check: change the date and time in System Settings while a
+    distribution runs, and look for `the Mac's clock was changed` in `mawd.log` and for the
+    guest's clock within 50 ms.
+- **`timedatectl` reports the clock as not synchronized.**
+  - **Seen:** Since pull request D, systemd-timesyncd does not start, and `timedatectl` in a
+    distribution prints `System clock synchronized: no` after a boot, although the daemon keeps
+    the clock within 25 ms of the Mac's. The kernel's synchronization status stays
+    unsynchronized: `clock_settime` sets it so, and the agent's clearing of the correction after
+    each step does too. Before pull request D, it also printed `no` until systemd-timesyncd had
+    first synchronized.
+
+    `systemd-time-wait-sync.service`, which Ubuntu leaves disabled, waits for that status without
+    a time limit. In a distribution that enables it, the services start, but the calendar timers
+    do not, among them `apt-daily.timer`, `logrotate.timer`, and `fstrim.timer`, and
+    `systemctl is-system-running` stays at `starting`. `systemctl disable
+    systemd-time-wait-sync` and a restart of the distribution avoid it.
+  - **Evidence:** `ClockAuthorityIntegrationTests.timesyncdDoesNotStartAfterABoot` printed it in
+    the full integration run at `72798d6` (2026-12-14), and at `602d55d` right after a boot. A
+    trial in a test guest (2026-12-15) enabled `systemd-time-wait-sync.service` and read the
+    units and the waiting jobs 35 s after a boot.
+    [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 19.
+  - **Phase:** 12b. Decide whether the agent should mark the clock synchronized after a set, with
+    a maximum error that the daemon's checks bound, so that `timedatectl` and programs that read
+    the kernel's status report the daemon's synchronization.
+- **Another NTP client in a distribution is a second time authority.**
+  - **Seen:** systemd-timesyncd does not start in a guest, and maw offers no setting to keep it.
+    `/init` keeps only that client from starting. A user who starts it, after removing
+    `/run/maw/clock-from-mac`, or who installs another, or an imported distribution that already
+    enables one, such as chrony, makes the guest's clock follow two sources: the client pulls it
+    toward its server's time between the daemon's checks, and each set by the daemon clears the
+    client's frequency correction. The guest's clock then may differ from the Mac's by more than
+    50 ms.
+  - **Evidence:** [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
+    decision 19, and the experiment it describes. No distribution with chrony was tried.
+  - **Phase:** 12b. Decide whether `/init` should keep the other common clients from starting
+    too, and whether a setting that hands the clock to the distribution's own NTP
+    client, and stops the daemon's checks for that distribution, is wanted.
+
+- **Three review notes on the test daemon's simulated sleep remain open.**
+  - **Seen:** The second `/code-review` of phase 12's pull request D found these; each concerns
+    only the simulated sleep, which only a test daemon carries out, or its tests:
+    - a machine that starts to stop just after the daemon checks that it runs makes the request
+      fail with "is not running" instead of the refusal `notRunning`;
+    - the figure sampler and the clock requests still try to reach the agent of a paused
+      machine, and each attempt waits 1 s before it fails;
+    - the negative checks of `PausableClockTests` and `IdleTimersAsleepTests` read effects that
+      arrive a few task switches after `TestClock.advance`, so they would also pass if a timer
+      fired early.
+  - **Evidence:** Pull request D's description, "Notes for reviewers".
+  - **Phase:** 12b. The sampler and the clock requests can skip a paused machine, and the
+    tests can check `TestClock.sleeperCount`, which `advance` updates at once.
+- **A command that starts a distribution runs before the distribution's services have started.**
+  - **Seen:** Sessions do not wait for the boot, apart from systemd-binfmt, so a command that
+    starts a stopped distribution runs about 0.3 s into the boot. In phase 12's ssh trial,
+    `maw -d <distro> -e nc 127.0.0.1 22`, used as an ssh `ProxyCommand`, failed in 7 of 7
+    connections that started the distribution: the agent was ready 0.31 s into the boot, before
+    systemd listened on `ssh.socket`, so `nc` found no server and ssh reported "Connection
+    closed". The same command connected whenever the distribution was already running. A
+    command that needs another service of the distribution fails in the same way.
+  - **Evidence:** [Decision record 0013](decisions/0013-systemd-and-the-agent.md), item 3,
+    "Sessions do not wait for the boot"; [decision record
+    0030](decisions/0030-guest-settings-and-lifecycle.md), decision 18. README.md's
+    `ProxyCommand` waits up to 5 seconds for sshd's socket, and connected in 3 of 3 such
+    connections.
+  - **Phase:** 12b, with the next entry: holding sessions until a later point of the boot would
+    resolve both, at a cost to the cold start that has to be measured against the owner's target
+    ([decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 8).
 - **A file that a session writes in `/tmp` early in a boot is deleted.**
   - **Seen:** Sessions wait for systemd-binfmt only, and start about 0.3 s into the boot. Ubuntu's `systemd-tmpfiles-setup.service` runs a little later, at 0.37 to 0.44 s in
     three cold starts, and empties `/tmp` under the rule `D /tmp 1777 root root 30d`. In each of
@@ -402,7 +572,9 @@ from `main`.
     It happened with the native program too, so it is not the translation's. The cause is not
     established: the runs are timed with `date +%s%N`, the wall clock, which
     `systemd-timesyncd` may step after the boot has set it from `maw.clock` in whole seconds,
-    and they run while systemd may still be starting services.
+    and they run while systemd may still be starting services. Since pull request D of phase 12,
+    `systemd-timesyncd` does not start; the daemon's `setClock` after the start can still step
+    the clock during the runs, once, when it is more than 25 ms off.
   - **Evidence:** The owner's official run of phase 10 (2026-12-06, commit `c53810b`):
     `x86_64-fixture` 684.310, 589.452, and 1,215.219 ms in 3 of 5 boots, and
     `arm64-counterpart` 1,153.934 ms in 1 of 5. The development run at `72ea3e5` the same day:
@@ -534,18 +706,22 @@ from `main`.
     "Verification".
   - **Phase:** 12b. Repeating the test on a loaded machine with the shell's output and the
     session's state recorded at the deadline would show which of the two it is.
-- **`LocalShellSessionTests.reportsAForegroundProcess` failed once in CI to get a
-  pseudo-terminal.**
+- **`LocalShellSessionTests` failed twice in CI to get a pseudo-terminal.**
   - **Seen:** In CI run 47682219351, at `a335e79` on `main`, job "Terminal app", step `swift test
     -Xswiftc -warnings-as-errors --skip "/Latency/"`, the log shows:
     `✘ Test reportsAForegroundProcess() recorded an issue at LocalShellSessionTests.swift:83:6:
     Caught error: .startFailed(reason: "no pseudo-terminal is available: Device not
-    configured")`. The local shell's session did not start, because opening a pseudo-terminal
-    failed with `ENXIO`; the other 289 tests of the run passed. The cause is not known: the
+    configured")`. In the first attempt of CI run 49066168663, at `e229509` on `main`, job
+    "Terminal app", `theShellsControllingTerminalIsThePseudoTerminal(_:)` failed at
+    `LocalShellSessionTests.swift:128` with "no pseudo-terminal is available: Device not
+    configured"; the second attempt passed. Each time the local shell's session did not start,
+    because opening a pseudo-terminal failed with `ENXIO`; the other 289 tests of the first run
+    passed. The cause is not known: the
     runner may have run out of pseudo-terminals while other tests held theirs, or failed to
     give one for another reason.
-  - **Evidence:** CI run 47682219351, job "Terminal app";
-    `App/MawTerminalKit/Tests/MawTerminalKitTests/LocalShellSessionTests.swift:83`.
+  - **Evidence:** CI run 47682219351, job "Terminal app"; CI run 49066168663, first attempt, job
+    "Terminal app";
+    `App/MawTerminalKit/Tests/MawTerminalKitTests/LocalShellSessionTests.swift:83` and `:128`.
   - **Phase:** 12b. Recording how many pseudo-terminals the test process holds when a start
     fails, and the runner's limit, would show whether the tests exhaust them.
 

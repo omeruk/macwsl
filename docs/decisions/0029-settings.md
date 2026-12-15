@@ -120,8 +120,8 @@ debug build:
    timers run on `SuspendingClock`, which does not count time asleep, so that a user who opens
    the lid finds what was running before. Uptimes stay on `ContinuousClock`, as before, and
    count time asleep. The daemon logs why a machine stopped, as before.
-   What the timers do between the Mac's `willSleep` and `didWake` is pull request D's, in
-   `docs/decisions/0030-guest-settings-and-lifecycle.md`.
+   From pull request D, the timers also stand still from the Mac's `willSleep` until its wake
+   ([0030](0030-guest-settings-and-lifecycle.md), decision 13).
 
 8. **`localhostForwarding = false`**: the daemon opens no forwarding channel for that machine and
    binds nothing on the Mac, and the distributions screen shows forwarding as off.

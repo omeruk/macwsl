@@ -226,9 +226,13 @@ platform does").
      disagrees, so that a macOS that drops the undocumented key shows in the log instead of
      failing open silently.
    - `SessionGate`, a pure type, decides from the readings and a clock that tests control.
-   - **Sleep is not handled** before phase 12. The machine pauses while the Mac sleeps; a
-     request made just before is expected to be answered after the wake, and refused if the
-     screen is locked by then. This was not measured.
+   - **Sleep.** When the screen locks with the sleep, these requests are refused with
+     `sessionLocked` from the sleep until the owner unlocks. Phase 12 measured it for paste: a
+     loop of `pbpaste` across a sleep of seven minutes was refused with "the Mac's screen is
+     locked" from the sleep until the unlock, and worked afterwards
+     ([0030](0030-guest-settings-and-lifecycle.md), Context). Open requests go through the same
+     gate, `SessionGate`, and were not measured on their own
+     ([known limitations](../known-limitations.md)).
 
 6. **Exit statuses.**
 
@@ -380,6 +384,7 @@ on 2026-12-04. The only macOS prompt was the "App Background Activity" notice af
 - The four links stay on the distribution's disk and dangle while it does not run, as `mac`
   and `mawpath` do.
 - The lock key is undocumented, and in the daemon's first moments a lock relies on it alone.
-  Fast user switching and sleep were not measured ([known limitations](../known-limitations.md)).
+  Fast user switching was not measured, nor a copy or open request across a sleep on its own
+  ([known limitations](../known-limitations.md)).
 - `BROWSER` reaches maw's sessions and, since [0030](0030-guest-settings-and-lifecycle.md),
   systemd's services.
