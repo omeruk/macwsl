@@ -23,6 +23,7 @@ import Testing
             try Data().write(to: packages.appending(path: lock))
         }
         try addProcess(1, "/sbin/init")
+        try addProcess(540, "/usr/lib/systemd/systemd-logind")
     }
 
     deinit { try? FileManager.default.removeItem(at: root) }
@@ -37,11 +38,11 @@ import Testing
         #"{"type":"a(ssssuu)","data":[["# + entries.joined(separator: ",") + "]]}\n"
     }
 
-    func readiness(inhibitors: String? = stock, audit: String? = "") -> StopReadiness {
+    func readiness(inhibitors: String = stock, audit: String? = "") -> StopReadiness {
         StopReadiness(
             packageDirectory: packages.path(percentEncoded: false),
             processDirectory: processes.path(percentEncoded: false),
-            inhibitors: { inhibitors.map { Array($0.utf8) } },
+            inhibitors: { Array(inhibitors.utf8) },
             audit: { audit.map { Array($0.utf8) } })
     }
 
@@ -79,13 +80,18 @@ import Testing
         #expect(try readiness().obstacle() == nil)
     }
 
-    /// A distribution without dpkg or logind, and the initramfs machine.
+    /// A distribution without dpkg, and one whose logind is masked or cannot run, where
+    /// `busctl` fails: an idle machine there stops as before.
     @Test func aGuestWithoutDpkgAndLogindIsNotBusy() throws {
         try FileManager.default.removeItem(at: packages)
-        #expect(try readiness(inhibitors: nil, audit: nil).obstacle() == nil)
+        #expect(try readiness(audit: nil).obstacle() == nil)
         #expect(
-            try readiness(inhibitors: nil, audit: nil).unfinishedPackages()
-                == PackageAudit(packages: []))
+            try readiness(audit: nil).unfinishedPackages() == PackageAudit(packages: []))
+        var failing = readiness()
+        failing.inhibitors = { () throws(StopReadiness.Failure) in throw .init("busctl: no bus") }
+        #expect(throws: StopReadiness.Failure.self) { try failing.obstacle() }
+        try FileManager.default.removeItem(at: processes.appending(path: "540"))
+        #expect(try failing.obstacle() == nil)
     }
 
     /// Programs that only name `unattended-upgrade` in an argument, and apt itself, whose work

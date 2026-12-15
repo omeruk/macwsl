@@ -34,14 +34,14 @@ public struct StopReadiness: Sendable {
     public var packageDirectory: String
     /// `/proc`.
     public var processDirectory: String
-    /// logind's inhibitors as `busctl --json=short` prints them, or `nil` where no logind runs.
-    public var inhibitors: @Sendable () throws(Failure) -> [UInt8]?
+    /// logind's inhibitors as `busctl --json=short` prints them.
+    public var inhibitors: @Sendable () throws(Failure) -> [UInt8]
     /// What `dpkg --audit` prints, or `nil` where there is no dpkg.
     public var audit: @Sendable () throws(Failure) -> [UInt8]?
 
     public init(
         packageDirectory: String = "/var/lib/dpkg", processDirectory: String = "/proc",
-        inhibitors: @escaping @Sendable () throws(Failure) -> [UInt8]?,
+        inhibitors: @escaping @Sendable () throws(Failure) -> [UInt8],
         audit: @escaping @Sendable () throws(Failure) -> [UInt8]?
     ) {
         self.packageDirectory = packageDirectory
@@ -52,11 +52,8 @@ public struct StopReadiness: Sendable {
 
     /// The guest's own files and programs.
     public static let live = StopReadiness(
-        inhibitors: { () throws(Failure) -> [UInt8]? in
-            // logind creates the directory when it starts (sd-login(3)). Before that nothing can
-            // be inhibited, and the question itself would make D-Bus start logind.
-            guard access("/run/systemd/seats", F_OK) == 0 else { return nil }
-            return try AgentProgram.output(
+        inhibitors: { () throws(Failure) -> [UInt8] in
+            try AgentProgram.output(
                 of: [
                     "busctl", "--json=short", "call", "org.freedesktop.login1",
                     "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "ListInhibitors",
@@ -73,9 +70,12 @@ public struct StopReadiness: Sendable {
     /// that under an upgrade's load the answer needs no other program.
     public func obstacle() throws(Failure) -> StopObstacle? {
         if let lock = try heldLock() { return .packageLock(path: lock) }
-        if try runsUnattendedUpgrade() { return .unattendedUpgrade }
-        guard let list = try inhibitors() else { return nil }
-        return try Self.blockingInhibitor(in: list)
+        let programs = try runningPrograms()
+        if !programs.isDisjoint(with: Self.upgradePrograms) { return .unattendedUpgrade }
+        // Without logind, as where it is masked, nothing is inhibited, and there is no one to
+        // ask. Its directories in /run do not tell: systemd-tmpfiles creates them as well.
+        guard programs.contains(where: { $0.hasSuffix("/systemd-logind") }) else { return nil }
+        return try Self.blockingInhibitor(in: try inhibitors())
     }
 
     /// The unfinished packages, or `nil` while a package operation runs: dpkg would name those
@@ -111,15 +111,16 @@ public struct StopReadiness: Sendable {
         return nil
     }
 
-    private func runsUnattendedUpgrade() throws(Failure) -> Bool {
+    private func runningPrograms() throws(Failure) -> Set<String> {
         let entries = directoryEntries(processDirectory)
         guard !entries.isEmpty else { throw Failure("\(processDirectory) cannot be read") }
-        return entries.contains { entry in
-            guard entry.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) })
-            else { return false }
-            let line = readStart("\(processDirectory)/\(entry)/cmdline", count: 4096)
-            return Self.program(ofCommandLine: line).map(Self.upgradePrograms.contains) == true
-        }
+        let programs = entries.lazy
+            .filter { $0.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) } }
+            .compactMap { entry in
+                Self.program(
+                    ofCommandLine: readStart("\(processDirectory)/\(entry)/cmdline", count: 4096))
+            }
+        return Set(programs)
     }
 
     /// The program that a process runs, from the start of its `cmdline`: the first argument, or
@@ -225,18 +226,20 @@ public enum AgentProgram {
         }
         var outcome = Outcome()
         var buffer = [UInt8](repeating: 0, count: 16 << 10)
-        while !child.outputs.isEmpty || !child.reap() {
-            let watched = child.outputs.map(\.descriptor) + (child.exitWatch.map { [$0] } ?? [])
-            var requests = watched.map {
+        while true {
+            // Asked once in each turn, so that an exit between two looks cannot leave a wait for
+            // nothing. Once reaped, the exit watch stays readable; only the outputs matter.
+            let hasExited = child.reap()
+            if hasExited, child.outputs.isEmpty { break }
+            let exitWatch = hasExited ? nil : child.exitWatch
+            var requests = (child.outputs.map(\.descriptor) + (exitWatch.map { [$0] } ?? [])).map {
                 pollfd(fd: $0.rawValue, events: Int16(POLLIN), revents: 0)
             }
-            // Once reaped, the exit watch stays readable; only the outputs are left to wait for.
-            if child.reap() { requests.removeLast(requests.count - child.outputs.count) }
             guard ContinuousClock.now < deadline else {
                 throw .init("\(argv[0]) did not end within \(limit.milliseconds) ms")
             }
             // Without an exit watch, the process is looked at again every 20 ms.
-            let next = child.exitWatch == nil ? min(deadline, .now + .milliseconds(20)) : deadline
+            let next = exitWatch == nil ? min(deadline, .now + .milliseconds(20)) : deadline
             do {
                 _ = try pollDescriptors(&requests, timeout: pollTimeout(until: next))
             } catch {
