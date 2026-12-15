@@ -58,8 +58,8 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
   distribution is busy with work of its own: a package operation, an unattended upgrade, or a
   program that asks systemd-logind not to be stopped. A busy guest, or one that does not answer,
   keeps running, `mawd.log` says `idle stop postponed (<n>)` with the reason, and the timer
-  starts again. After 60 minutes without an answer the daemon presses the guest's power key; an
-  idle stop never forces a machine off
+  starts again. After 60 minutes without an answer the daemon presses the guest's power key; it
+  never forces a busy or silent guest off because it is idle
   ([decision record 0031](decisions/0031-stopping-a-busy-guest.md)).
 - **Unfinished packages.** 2 seconds after a distribution's start, the daemon asks its agent to run
   `dpkg --audit`. Packages that dpkg reports appear in `mawd.log` and as a warning in
@@ -71,7 +71,8 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
 - **Clean stop.** Stopping uses `VirtualMachine.stop(within:)`, so the console log records
   `shutdown: clean after <n> ms via the guest agent`, or how it stopped otherwise. A
   distribution has 100 seconds to power off (`StopLimits.distribution`), the initramfs machine 10,
-  before it is stopped by force. Several distributions stop at the same time.
+  before it is stopped by force; so has a machine whose agent did not answer at its start.
+  Several distributions stop at the same time.
 - **Terminate.** `maw --terminate <name>` stops one distribution's machine the same way (see
   "Terminating one distribution").
 - **Failure.** A machine that fails to start reports the error to every waiting request and

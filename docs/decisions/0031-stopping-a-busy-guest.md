@@ -55,17 +55,20 @@ change:
 3. **No answer counts as busy.** The question has 500 ms, the connection included. A guest that
    is too loaded to answer is the one that a stop harms most, so a timeout, an error, and a list
    that the agent cannot read all postpone the stop. The timer starts again for one idle timeout.
+   The daemon tells an agent that answers with an error, which counts as busy, from one that does
+   not answer.
 
 4. **Busy or silent for an hour.** A guest that is busy for 60 minutes is reported once in
    `mawd.log` and goes on running. A guest that has not answered for 60 minutes has its power key
-   pressed, once; an idle stop never forces a machine off. The hour is the sum of the idle
+   pressed, once. Neither is ever forced off because it is idle. The hour is the sum of the idle
    timeouts, so it stands still while the Mac sleeps. A session, a forwarded connection, or a Mac
    program starts the count again.
 
 5. **A requested stop has 100 seconds**, for each distribution, before it is forced: systemd's
    90 seconds and a margin. `maw --terminate` and `maw --shutdown` say on standard error, after 5
    seconds, that they wait, and so does a command that opens a session meanwhile. The initramfs
-   machine and `mawd debug-boot` have 10 seconds. Time in which the Mac sleeps does not count.
+   machine, `mawd debug-boot`, and a machine whose agent did not answer at its start have 10
+   seconds. Time in which the Mac sleeps does not count.
 
 6. **All distributions stop at the same time** at `maw --shutdown` and when the daemon exits, so
    that the limit holds for all of them together.
@@ -103,5 +106,7 @@ change:
 - `maw --terminate`, `maw --shutdown`, and `mawd install` still stop a busy distribution, with
   100 seconds to finish. The second pull request of this work makes them refuse
   ([known limitations](../known-limitations.md)).
+- `busctl --json` came with systemd 240, in 2018. An imported distribution with an older systemd
+  cannot answer for its inhibitors, so it counts as busy and stops only when asked to.
 - The guest protocol is version 14 and the daemon interface version 16, and the kernel changes,
   so `maw`, `mawd`, the app, and the guest files are installed together.

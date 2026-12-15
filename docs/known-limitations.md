@@ -27,6 +27,7 @@ from `main`.
     but `maw --terminate`, `maw --shutdown`, `mawd install`, `mawd uninstall`, and any other
     SIGTERM to the daemon stop a busy distribution, and force it off after 100 seconds. At a
     logout or shutdown of the Mac, macOS may wait for less than that; this is not measured.
+    `mawd install` and `mawd uninstall` print nothing while they wait, up to 130 seconds.
   - **Evidence:** `MachineRegistry.terminate` and `shutdown` do not ask for the guest's readiness
     (`Sources/MawDaemonKit/MachineRegistry.swift`).
   - **Until it is fixed:** `maw -d <name> -u root -- lslocks -n -o COMMAND,PATH` shows a package

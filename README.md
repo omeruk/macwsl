@@ -476,11 +476,11 @@ maw --terminate Work            # stop Work's virtual machine and no other (also
 
 Names are matched without regard to case, and maw prints each as it was installed. A catalog
 alias such as `Ubuntu` is not an installed name; use the name that `maw --list` shows.
-`--set-default` and `--terminate` print nothing when they succeed, and neither starts a
+`--set-default` and `--terminate` print nothing when they succeed at once, and neither starts a
 virtual machine: `--terminate` of a distribution that is not running succeeds at once.
 
-Either command waits until the distribution has shut down, and says so after 5 seconds. A
-distribution that has not shut down after 100 seconds is stopped by force.
+`--terminate` and `--shutdown` wait until the distribution has shut down, and say so after 5
+seconds. A distribution that has not shut down after 100 seconds is stopped by force.
 
 `--terminate` ends every session in the distribution, and each reports that the virtual machine
 stopped because `maw --terminate` was run. The next command there starts the machine again.
