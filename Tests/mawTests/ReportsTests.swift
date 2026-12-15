@@ -1,5 +1,6 @@
 import Foundation
 import MawCore
+import MawProtocol
 import MawXPC
 import Testing
 
@@ -29,6 +30,36 @@ import Testing
                   Ubuntu-24.04  Running  5s      8     8G      1         read-only
 
                 """)
+    }
+
+    /// A running distribution in which dpkg reported unfinished packages
+    /// (docs/decisions/0031-stopping-a-busy-guest.md); nothing without any.
+    @Test func warnsOfUnfinishedPackages() throws {
+        func status(_ packages: PackageAudit?) throws -> String {
+            Reports.status(
+                DaemonStatus(
+                    daemon: Self.daemon, uptimeMilliseconds: 125_000, canRunVirtualMachines: true,
+                    machines: [
+                        MachineStatus(
+                            machine: .distribution(try DistroName("Ubuntu-24.04")),
+                            state: .running, uptimeMilliseconds: 5_000, cpuCount: 8,
+                            memoryBytes: 8 << 30, sessionCount: 1, unfinishedPackages: packages)
+                    ]))
+        }
+        #expect(
+            try status(PackageAudit(packages: ["systemd", "libc6:arm64"])).contains(
+                """
+                running for 2m 05s
+                warning: When Ubuntu-24.04 started, dpkg reported unfinished packages: \
+                libc6:arm64, systemd. To finish them, run in it: sudo dpkg --configure -a
+
+                """))
+        let many = PackageAudit(packages: (1...67).map { "package-\(100 + $0)" })
+        #expect(
+            try status(many).contains(
+                "unfinished packages: package-101, package-102, package-103, package-104, "
+                    + "package-105, and 62 more. To finish"))
+        #expect(try !status(nil).contains("dpkg"))
     }
 
     /// The Rosetta line, right after the daemon's (docs/decisions/0028-rosetta.md, decision 7).
