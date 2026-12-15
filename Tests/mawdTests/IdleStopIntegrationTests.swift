@@ -180,6 +180,36 @@ struct IdleStopIntegrationTests {
         }
     }
 
+    /// A program that asks logind not to be stopped, in a real guest, so that an agent that finds
+    /// no logind there, and so asks for no inhibitors, fails here.
+    @Test func aBlockingInhibitorPostponesTheIdleStop() async throws {
+        try await maw.withDistribution("inhibitor") { name in
+            let start = support.logLines().count
+            try await support.root(
+                StopSupport.quietApt + """
+                    systemd-run --quiet --unit=maw-inhibit systemd-inhibit --what=shutdown \
+                        --mode=block --who=backup --why='Writing an archive' sleep 600
+                    i=0
+                    until systemd-inhibit --list --no-pager | grep -q 'Writing an archive'; do
+                        i=$((i + 1))
+                        [ $i -lt 100 ] || exit 1
+                        sleep 0.1
+                    done
+                    """, in: name)
+            try await support.requirePostponed(name, times: 1, after: start)
+            let postponed = support.postponements(of: name, after: start)
+            #expect(
+                postponed[0].contains(#""backup" asks not to be stopped: "Writing an archive""#),
+                "\(postponed)")
+
+            let released = support.logLines().count
+            try await support.root("systemctl stop maw-inhibit.service", in: name)
+            let stop = try await support.requireStop(
+                of: name, after: released, within: .seconds(60))
+            #expect(stop.contains("it was idle; shutdown: clean after"), "\(stop)")
+        }
+    }
+
     /// A small local package, built here and installed from no repository, whose postinst
     /// waits, with a limit of its own, until `/run/maw-go` exists.
     static let buildPackage = #"""
