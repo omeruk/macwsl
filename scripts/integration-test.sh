@@ -413,6 +413,13 @@ if ! printf '%s\n' "$test_password" | MAW_DAEMON_LABEL="$label" "$bin_path/maw" 
     tail -n 50 "$log_directory/mawd.log" >&2 || true
     exit 1
 fi
+# An unattended upgrade postpones the idle stop (docs/decisions/0031-stopping-a-busy-guest.md),
+# for which several tests wait; apt's timers start one at a random time.
+if ! MAW_DAEMON_LABEL="$label" "$bin_path/maw" -d "$test_distribution" -u root -- \
+    systemctl disable --now --quiet apt-daily.timer apt-daily-upgrade.timer; then
+    echo "integration-test.sh: apt's timers could not be turned off in $test_distribution." >&2
+    exit 1
+fi
 
 # --no-parallel: the integration suites boot virtual machines and measure latency, and suites
 # that run at the same time would compete for the CPU and distort the measurements.
