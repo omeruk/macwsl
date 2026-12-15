@@ -41,6 +41,15 @@ import Testing
         .setClock(nanoseconds: 1_800_000_000_123_456_789),
         .setClock(nanoseconds: .min),
         .clockSet(ClockAdjustment(offsetNanoseconds: -30_600_000, adjusted: true)),
+        .stopReadiness,
+        .stopReady(obstacle: nil),
+        .stopReady(obstacle: .packageLock(path: .database)),
+        .stopReady(obstacle: .unattendedUpgrade),
+        .stopReady(obstacle: .inhibitor(who: "a \u{1B}[2J b", why: "")),
+        .packageAudit,
+        .packagesAudited(nil),
+        .packagesAudited(PackageAudit(packages: [])),
+        .packagesAudited(PackageAudit(packages: (1...40).map { "package-\($0):arm64" })),
         .shutdownAcknowledged,
         .dialedBack,
         .sample,
@@ -81,6 +90,8 @@ import Testing
         .connectFailed(id: 3, reason: "connect: Connection refused"),
         .error(AgentError(.dialBackFailed, "no source port below 1024 is free")),
         .error(AgentError(.sampleFailed, "/proc/meminfo has no MemAvailable")),
+        .error(AgentError(.readinessFailed, "busctl: no answer within 400 ms")),
+        .error(AgentError(.auditFailed, "dpkg: exited with status 2")),
         .error(AgentError(.versionMismatch, "mismatch", hostVersion: 1, guestVersion: 2)),
         .error(AgentError(.commandNotFound, "nope: not found")),
         .error(AgentError(.userNotFound, "there is no user named 'bob'", user: "bob")),
@@ -107,6 +118,7 @@ import Testing
                 "agentInfo", "shutdownAcknowledged", "error", "dialBack", "dialedBack",
                 "foregroundQuery", "foregroundProgram", "sample", "sampled", "forwarding",
                 "dns", "connect", "listeners", "connectFailed", "setClock", "clockSet",
+                "stopReadiness", "stopReady", "packageAudit", "packagesAudited",
             ])
     }
 
@@ -172,6 +184,23 @@ import Testing
         #expect(
             json(.clockSet(ClockAdjustment(offsetNanoseconds: 7, adjusted: false)))
                 == #"{"clockSet":{"adjusted":false,"offsetNanoseconds":7}}"#)
+        #expect(json(.stopReadiness) == #"{"stopReadiness":{}}"#)
+        #expect(json(.stopReady(obstacle: nil)) == #"{"stopReady":{}}"#)
+        #expect(
+            json(.stopReady(obstacle: .packageLock(path: .frontend)))
+                == #"{"stopReady":{"obstacle":{"packageLock":{"path":"/var/lib/dpkg/lock-frontend"}}}}"#
+        )
+        #expect(
+            json(.stopReady(obstacle: .unattendedUpgrade))
+                == #"{"stopReady":{"obstacle":{"unattendedUpgrade":{}}}}"#)
+        #expect(
+            json(.stopReady(obstacle: .inhibitor(who: "backup", why: "Writing")))
+                == #"{"stopReady":{"obstacle":{"inhibitor":{"who":"backup","why":"Writing"}}}}"#)
+        #expect(json(.packageAudit) == #"{"packageAudit":{}}"#)
+        #expect(json(.packagesAudited(nil)) == #"{"packagesAudited":{}}"#)
+        #expect(
+            json(.packagesAudited(PackageAudit(packages: ["b", "a"])))
+                == #"{"packagesAudited":{"audit":{"count":2,"packages":["a","b"]}}}"#)
         #expect(json(.foregroundQuery(id: 7)) == #"{"foregroundQuery":{"id":7}}"#)
         #expect(json(.foregroundProgram(id: 7, program: nil)) == #"{"foregroundProgram":{"id":7}}"#)
         #expect(
@@ -249,10 +278,45 @@ import Testing
     /// 19802 (docs/decisions/0025-mac-commands.md). Version 12 adds the clipboard and open
     /// requests (docs/decisions/0026-clipboard-and-open.md). Version 13 adds `setClock`, what
     /// `/etc/maw.conf` turned off, and the sample's default user
-    /// (docs/decisions/0030-guest-settings-and-lifecycle.md).
-    @Test func speaksVersion13() {
-        #expect(ProtocolVersion.current == 13)
+    /// (docs/decisions/0030-guest-settings-and-lifecycle.md). Version 14 adds `stopReadiness`
+    /// and `packageAudit` (docs/decisions/0031-stopping-a-busy-guest.md).
+    @Test func speaksVersion14() {
+        #expect(ProtocolVersion.current == 14)
         #expect(AgentProtocol.interopStreamPort == 0x4D5A)
+    }
+
+    /// What comes from the guest about a stop is checked: only dpkg's locks can be named, an
+    /// audit names packages only, and its count covers them.
+    @Test(arguments: [
+        #"{"stopReady":{"obstacle":{"packageLock":{"path":"/etc/passwd"}}}}"#,
+        #"{"stopReady":{"obstacle":{"unknown":{}}}}"#,
+        #"{"stopReady":{"obstacle":{}}}"#,
+        #"{"stopReady":{"obstacle":{"inhibitor":{"who":"x"}}}}"#,
+        #"{"packagesAudited":{"audit":{"count":1,"packages":["a b"]}}}"#,
+        #"{"packagesAudited":{"audit":{"count":1,"packages":["\u001b[2J"]}}}"#,
+        #"{"packagesAudited":{"audit":{"count":1,"packages":["a","b"]}}}"#,
+        #"{"packagesAudited":{"audit":{"count":1,"packages":[]}}}"#,
+        #"{"packagesAudited":{"audit":{"count":-1,"packages":[]}}}"#,
+        #"{"packagesAudited":{"audit":{"count":17,"packages":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]}}}"#,
+    ])
+    func refusesAMalformedStopAnswer(_ json: String) {
+        #expect(throws: FrameError.self) { try ControlMessage(json: Array(json.utf8)) }
+    }
+
+    /// An inhibitor's texts are any program's own: their control characters do not reach a
+    /// terminal or the log, and they are cut short.
+    @Test func makesAnInhibitorsTextsSafeToShow() {
+        let obstacle = StopObstacle.inhibitor(
+            who: "a\u{1B}[2J\nb", why: String(repeating: "x", count: 5_000))
+        #expect(obstacle.description.contains(#""a?[2J?b" asks not to be stopped: "xxx"#))
+        #expect(obstacle.description.utf8.count < 200)
+    }
+
+    @Test func countsThePackagesThatItDoesNotName() {
+        let audit = PackageAudit(packages: (1...40).map { "p\(100 + $0)" } + ["p101", "a b", ""])
+        #expect(audit.count == 40)
+        #expect(audit.packages.count == PackageAudit.maximumNames)
+        #expect(audit.packages.first == "p101")
     }
 
     @Test func writesTheFallbackOnlyWhenItIsAllowed() throws {

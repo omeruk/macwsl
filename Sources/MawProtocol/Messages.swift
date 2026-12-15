@@ -30,6 +30,12 @@ public enum ControlMessage: Equatable, Sendable {
     /// to if they differ by more than `AgentProtocol.clockThreshold`. The agent replies with
     /// `clockSet`.
     case setClock(nanoseconds: Int64)
+    /// Asks whether a stop would interrupt work that the guest does by itself. The agent replies
+    /// with `stopReady`.
+    case stopReadiness
+    /// Asks for `packagesAudited`: the packages that an interrupted package operation left
+    /// unfinished.
+    case packageAudit
     /// Host to guest, as the request of a connection that the agent dialed: makes it the
     /// machine's forwarding channel (docs/protocol.md, "Forwarding").
     case forwarding
@@ -106,6 +112,11 @@ public enum ControlMessage: Equatable, Sendable {
     case sampled(GuestSample)
     /// The reply to `setClock`.
     case clockSet(ClockAdjustment)
+    /// The reply to `stopReadiness`: what a stop would interrupt, or `nil` if nothing.
+    case stopReady(obstacle: StopObstacle?)
+    /// The reply to `packageAudit`, or `nil` while a package operation runs, when dpkg's own
+    /// answer would name the packages that it is working on.
+    case packagesAudited(PackageAudit?)
     /// Guest to host, on the forwarding channel: the guest's listeners on a wildcard or a
     /// loopback address, all of them, whenever they change and once when the channel opens.
     case listeners([GuestListener])
@@ -135,6 +146,10 @@ public enum ControlMessage: Equatable, Sendable {
         case .sampled: "sampled"
         case .setClock: "setClock"
         case .clockSet: "clockSet"
+        case .stopReadiness: "stopReadiness"
+        case .stopReady: "stopReady"
+        case .packageAudit: "packageAudit"
+        case .packagesAudited: "packagesAudited"
         case .forwarding: "forwarding"
         case .dns: "dns"
         case .interop: "interop"
@@ -508,6 +523,10 @@ public struct AgentError: Codable, Equatable, Sendable, CustomStringConvertible 
         case sampleFailed
         /// The agent could not set the guest's clock for `setClock`.
         case clockFailed
+        /// The agent could not tell whether a stop would interrupt work (`stopReadiness`).
+        case readinessFailed
+        /// The agent could not run dpkg for `packageAudit`.
+        case auditFailed
     }
 
     public var code: Code
@@ -669,6 +688,14 @@ extension ControlMessage: Codable {
         var nanoseconds: Int64
     }
 
+    private struct StopReadyFields: Codable {
+        var obstacle: StopObstacle?
+    }
+
+    private struct PackagesAuditedFields: Codable {
+        var audit: PackageAudit?
+    }
+
     private struct ConnectFields: Codable {
         var id: UInt32
         var port: UInt16
@@ -750,7 +777,7 @@ extension ControlMessage: Codable {
         case .exec(let request):
             try container.encode(request, forKey: key)
         case .info, .shutdown, .sample, .stdinEOF, .shutdownAcknowledged, .dialedBack,
-            .forwarding, .dns, .interop:
+            .forwarding, .dns, .interop, .stopReadiness, .packageAudit:
             try container.encode(Empty(), forKey: key)
         case .macStart(let start):
             let program: MacProgramFields
@@ -818,6 +845,10 @@ extension ControlMessage: Codable {
             try container.encode(SetClockFields(nanoseconds: nanoseconds), forKey: key)
         case .clockSet(let adjustment):
             try container.encode(adjustment, forKey: key)
+        case .stopReady(let obstacle):
+            try container.encode(StopReadyFields(obstacle: obstacle), forKey: key)
+        case .packagesAudited(let audit):
+            try container.encode(PackagesAuditedFields(audit: audit), forKey: key)
         case .connect(let request):
             try container.encode(
                 ConnectFields(
@@ -873,6 +904,18 @@ extension ControlMessage: Codable {
                 nanoseconds: try container.decode(SetClockFields.self, forKey: key).nanoseconds)
         case "clockSet":
             self = .clockSet(try container.decode(ClockAdjustment.self, forKey: key))
+        case "stopReadiness":
+            _ = try container.decode(Empty.self, forKey: key)
+            self = .stopReadiness
+        case "stopReady":
+            self = .stopReady(
+                obstacle: try container.decode(StopReadyFields.self, forKey: key).obstacle)
+        case "packageAudit":
+            _ = try container.decode(Empty.self, forKey: key)
+            self = .packageAudit
+        case "packagesAudited":
+            self = .packagesAudited(
+                try container.decode(PackagesAuditedFields.self, forKey: key).audit)
         case "stdinEOF":
             _ = try container.decode(Empty.self, forKey: key)
             self = .stdinEOF
