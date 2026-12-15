@@ -223,10 +223,18 @@ import Testing
         #expect(try await stock.client.stopReadiness(within: peerDeadline) == nil)
     }
 
-    @Test func reportsAFailureAsAnError() async throws {
-        let agent = TestAgent(readiness: readiness(inhibitors: "nonsense"))
-        await #expect(throws: MawError.self) {
+    /// The daemon logs the error, whose text is the guest's: no control character goes through.
+    @Test func reportsAFailureAsAnErrorThatIsSafeToLog() async throws {
+        let failing = StopReadiness(
+            packageDirectory: packages.path, processDirectory: processes.path,
+            inhibitors: { () throws(StopReadiness.Failure) in throw .init("a\u{1B}[2J\nb") },
+            audit: { () throws(StopReadiness.Failure) in throw .init("c\u{7}") })
+        let agent = TestAgent(readiness: failing)
+        await #expect(throws: MawError.guestAgentFailed(reason: "stopReadiness: a?[2J?b")) {
             try await agent.client.stopReadiness(within: peerDeadline)
+        }
+        await #expect(throws: MawError.guestAgentFailed(reason: "packageAudit: c?")) {
+            try await agent.client.packageAudit()
         }
     }
 

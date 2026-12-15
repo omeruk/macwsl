@@ -290,12 +290,18 @@ public struct GuestAgentClient: Sendable {
                 return .sessionDialBackFailed(reason: agentError.message)
             case .protocolViolation, .shutdownFailed, .busy, .sampleFailed, .clockFailed,
                 .readinessFailed, .auditFailed:
-                return .guestAgentFailed(reason: "\(request): \(agentError.message)")
+                return .guestAgentFailed(reason: "\(request): \(shown(agentError.message))")
             }
         case .timedOut(let what):
             return .guestAgentUnavailable(reason: "\(request): timed out waiting for \(what)")
         case .frame, .closed, .system, .unexpectedMessage:
-            return .guestAgentFailed(reason: "\(request): \(error)")
+            return .guestAgentFailed(reason: "\(request): \(shown("\(error)"))")
         }
+    }
+
+    /// A text that can hold the guest's own, such as an error's message or a value that could not
+    /// be decoded, made safe for the daemon's log and the terminal.
+    private static func shown(_ text: String) -> String {
+        DisplayableText.make(text, replacement: "?", byteLimit: 500)
     }
 }

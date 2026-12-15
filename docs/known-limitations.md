@@ -33,7 +33,8 @@ from `main`.
     operation as a line that names `/var/lib/dpkg/lock-frontend` or `/var/lib/dpkg/lock`. `maw
     --status` warns after a start in which dpkg reported unfinished packages.
   - **Phase:** WP-00 of `prompts/quality-program.md`, pull request (b), which makes the commands
-    refuse unless `--force` is given. The daemon's exit at the end of the Mac's session remains.
+    refuse unless `--force` is given. The daemon's own exit, such as at the end of the Mac's
+    session, stays open under finding M-01 until WP-10.
 
 ## Phase 12b: Hardening
 

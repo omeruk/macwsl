@@ -340,12 +340,13 @@ The daemon asks the agent before an idle stop whether the guest is busy, and aft
 which packages dpkg reports unfinished
 ([0031](decisions/0031-stopping-a-busy-guest.md)). The answers are guest input:
 
-- Any user of the distribution who may take a blocking inhibitor, and root in any way, can keep
-  the machine running without a session. `maw --terminate` stops the machine whatever the guest
-  answers, and forces it off after 100 seconds.
-- An inhibitor's two texts are cut to 100 bytes without control characters before they reach
-  `mawd.log`. A package's name is accepted only with the characters of Debian package names, and at
-  most 16 of them, so that neither the log nor `maw --status` shows other text of the guest.
+- Any user of the distribution can keep the machine running without a session, for example with
+  a process whose command line names `/usr/bin/unattended-upgrade`. `maw --terminate` stops the
+  machine whatever the guest answers, and forces it off after 100 seconds.
+- An inhibitor's two texts are cut to 100 bytes each, and the message of an agent's error to 500,
+  without control characters, before they reach `mawd.log`. A package's name is accepted only
+  with the characters of Debian package names, and at most 16 names, so that neither the log nor
+  `maw --status` shows other text of the guest.
 - The agent runs `busctl` and `dpkg --audit` as root, with fixed arguments, `PATH`, and locale,
   no input, a time limit, and at most 256 KiB of output.
 
