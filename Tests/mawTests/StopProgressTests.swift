@@ -10,7 +10,7 @@ import os
         let waits = OSAllocatedUnfairLock(initialState: [Duration]())
         let (notes, sink) = AsyncStream.makeStream(of: String.self)
         let result = try await StopProgress.reporting(
-            "Ubuntu-24.04",
+            StopProgress.stopping("Ubuntu-24.04"),
             sleep: { duration in
                 let count = waits.withLock {
                     $0.append(duration)

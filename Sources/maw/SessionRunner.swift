@@ -48,7 +48,9 @@ struct SessionRunner {
         let client = try await DaemonClient.connect()
         defer { client.close() }
         let events = EventRelay(client.events)
-        let session = try await client.openSession(on: plan.machine)
+        let session = try await StopProgress.reporting(StopProgress.opening) {
+            try await client.openSession(on: plan.machine)
+        }
         // The settings' warnings, when this command started the machine
         // (docs/decisions/0029-settings.md, decision 4).
         for warning in session.info.settingsWarnings ?? [] {

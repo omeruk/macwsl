@@ -221,7 +221,9 @@ struct Maw: AsyncParsableCommand {
         guard DaemonClient.isRunning(label: label) else { return }
         let client = try await DaemonClient.connect(label: label)
         defer { client.close() }
-        _ = try await StopProgress.reporting("each distribution") { try await client.shutdown() }
+        _ = try await StopProgress.reporting(StopProgress.stopping("each distribution")) {
+            try await client.shutdown()
+        }
     }
 
     /// `--list` without `--online`. The daemon owns the distributions and their machines, so
@@ -256,7 +258,9 @@ struct Maw: AsyncParsableCommand {
     static func terminate(_ name: DistroName) async throws {
         let client = try await DaemonClient.connect()
         defer { client.close() }
-        _ = try await StopProgress.reporting(name.rawValue) { try await client.terminate(name) }
+        _ = try await StopProgress.reporting(StopProgress.stopping(name.rawValue)) {
+            try await client.terminate(name)
+        }
     }
 
     /// `--version`: maw, the daemon if it runs, and the installed guest files.

@@ -54,7 +54,7 @@ struct UnregisterCommand {
                 throw MawError.unregisterDeclined(stored)
             }
         }
-        let summary = try await StopProgress.reporting(stored.rawValue) {
+        let summary = try await StopProgress.reporting(StopProgress.stopping(stored.rawValue)) {
             try await client.unregister(stored)
         }
         if let newDefault = summary.newDefault {

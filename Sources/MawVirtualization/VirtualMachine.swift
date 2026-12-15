@@ -259,7 +259,8 @@
                         "shutdown: the paused machine did not resume: \(error.description)")
                 }
             }
-            let clock = ContinuousClock()
+            // The limit does not count time in which the Mac sleeps, as `waitForStop` does not.
+            let clock = SuspendingClock()
             let start = clock.now
 
             // Asking the guest.
