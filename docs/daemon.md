@@ -548,7 +548,8 @@ running distribution's `/etc/maw.conf` can only turn features off ([0030](decisi
 The provisioning machine of an installation, an export, or an import reads no settings.
 - **SIGTERM.** On SIGTERM (from launchd, `mawd install`, or `mawd uninstall`), SIGINT, or
   SIGHUP, it stops every machine cleanly before it exits. launchd gives it 110 seconds
-  (`ExitTimeOut`), more than the 100 that a distribution may take.
+  (`ExitTimeOut`), more than the 100 that a distribution may take. From the signal on, no
+  machine starts: a request for a session fails with `machineStopped`.
 - **The end of the Mac's session.** At a logout, a restart, or a shutdown of the Mac, launchd ends
   the daemon the same way. How long macOS then waits for it is not measured.
 - **Running or not.** It holds an exclusive `flock` on

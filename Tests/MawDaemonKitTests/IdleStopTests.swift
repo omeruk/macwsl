@@ -137,6 +137,25 @@ import Testing
         #expect(machine.powerKeyPresses == 1)
     }
 
+    /// A forwarded connection or a Mac program means that the machine is in use and its agent
+    /// works: questions without an answer before and after it do not add up to an hour.
+    @Test func activityStartsTheSilentHourAgain() async throws {
+        let machine = try await idleMachine(Self.silent)
+        for question in 1...60 {
+            try await passAnInterval(machine, question: question)
+        }
+        machine.activity?.add(1)
+        try await eventually("the idle timer is cancelled") { clock.sleeperCount == 0 }
+        machine.activity?.add(-1)
+        try await eventually("the idle timer starts again") { clock.sleeperCount == 1 }
+        for question in 61...120 {
+            try await passAnInterval(machine, question: question)
+        }
+        #expect(machine.powerKeyPresses == 0)
+        try await passAnInterval(machine, question: 121)
+        #expect(machine.powerKeyPresses == 1)
+    }
+
     /// A session that opens while the guest is being asked keeps the machine running, whatever
     /// the answer, and the daemon asks again after the session.
     @Test func aSessionDuringTheQuestionKeepsTheMachineRunning() async throws {

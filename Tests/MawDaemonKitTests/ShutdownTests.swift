@@ -28,4 +28,35 @@ import Testing
         #expect(ended.all.count == 3)
         #expect(await registry.status().isEmpty)
     }
+
+    /// While the daemon waits for a slow machine before it exits, a request starts no other:
+    /// the exit would cut it off. After `maw --shutdown`, the next session starts one as usual.
+    @Test(arguments: [false, true])
+    func startsNoMachineOnceTheDaemonExits(_ exits: Bool) async throws {
+        let factory = FakeFactory(holdsStop: true)
+        let registry = MachineRegistry(clock: TestClock(), factory: factory.factory)
+        let ended = EndedLeases()
+        _ = try await registry.openSession(on: .initramfs, onEnd: ended.handler)
+        let shutdown = Task {
+            await registry.shutdown(reason: "the maw daemon is stopping", forGood: exits)
+        }
+        let slow = factory.machines[0]
+        defer { slow.finishStop() }
+        try await eventually("the machine is being stopped") { slow.isWaitingToStop }
+        let other = MachineID.distribution(try DistroName("Ubuntu-24.04"))
+        if exits {
+            await #expect(
+                throws: MawError.machineStopped(
+                    machine: other.name, reason: "the maw daemon is stopping")
+            ) {
+                try await registry.openSession(on: other, onEnd: ended.handler)
+            }
+            #expect(factory.machines.count == 1)
+        } else {
+            _ = try await registry.openSession(on: other, onEnd: ended.handler)
+            #expect(factory.machines.count == 2)
+        }
+        slow.finishStop()
+        #expect(await shutdown.value.stoppedMachines == [.initramfs])
+    }
 }

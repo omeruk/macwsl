@@ -80,6 +80,9 @@
         /// daemon presses its power key.
         private static var patience: Duration { .seconds(3600) }
 
+        /// Why no machine starts any more, once the daemon exits.
+        private var exitReason: String?
+
         private let clock: C
         /// Sleeps for the idle timers, on `idleClock` if one was given.
         private let sleepWhileIdle: @Sendable (Duration) async throws -> Void
@@ -175,6 +178,9 @@
         /// stopped knows that no start can follow.
         public func start(_ machine: MachineID) async throws(MawError) {
             while true {
+                if let exitReason {
+                    throw .machineStopped(machine: machine.name, reason: exitReason)
+                }
                 if case .distribution(let name) = machine,
                     let operation = operations?.operation(on: name),
                     !operation.createsTheDistribution
@@ -322,6 +328,8 @@
             guard slots[machine]?.generation == generation else { return }
             slots[machine]?.busy = busy
             if busy {
+                // In use, as with a session: a later wait for the guest starts anew.
+                slots[machine]?.postponed = Postponement()
                 slots[machine]?.idleTimer?.cancel()
                 slots[machine]?.idleTimer = nil
             } else {
@@ -483,8 +491,11 @@
             reportActivity()
         }
 
-        /// Stops every machine, all at the same time, and ends every session with `reason`.
-        public func shutdown(reason: String) async -> ShutdownSummary {
+        /// Stops every machine, all at the same time, and ends every session with `reason`. With
+        /// `forGood`, before the daemon exits, no machine starts any more: the exit would cut it
+        /// off.
+        public func shutdown(reason: String, forGood: Bool = false) async -> ShutdownSummary {
+            if forGood { exitReason = reason }
             var stopped: [MachineID: Int] = [:]
             await withTaskGroup(of: (MachineID, Int?).self) { group in
                 for machine in slots.keys {

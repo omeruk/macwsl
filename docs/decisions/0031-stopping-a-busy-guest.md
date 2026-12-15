@@ -41,7 +41,8 @@ change:
       (`F_GETLK`, since apt and dpkg lock with `fcntl`);
    2. `/usr/bin/unattended-upgrade` runs: the first argument of a process, or the script of a
       Python interpreter, is that path or its link `/usr/bin/unattended-upgrades`;
-   3. logind has an inhibitor for `shutdown` or `idle` in mode `block` or `block-weak`.
+   3. logind has an inhibitor for `shutdown` or `idle` in mode `block` or `block-weak`. Where no
+      `systemd-logind` runs, nothing is inhibited.
 
    `apt`, `apt-get`, and `dpkg` are not in the process list, because the locks cover them, and
    `apt-get update` alone may be interrupted. `unattended-upgrade` is in it, because the
@@ -58,18 +59,22 @@ change:
 4. **Busy or silent for an hour.** A guest that is busy for 60 minutes is reported once in
    `mawd.log` and goes on running. A guest that has not answered for 60 minutes has its power key
    pressed, once; an idle stop never forces a machine off. The hour is the sum of the idle
-   timeouts, so it stands still while the Mac sleeps. A session starts the count again.
+   timeouts, so it stands still while the Mac sleeps. A session, a forwarded connection, or a Mac
+   program starts the count again.
 
 5. **A requested stop has 100 seconds**, for each distribution, before it is forced: systemd's
    90 seconds and a margin. `maw --terminate` and `maw --shutdown` say on standard error, after 5
-   seconds, that they wait. The initramfs machine and `mawd debug-boot` have 10 seconds.
+   seconds, that they wait, and so does a command that opens a session meanwhile. The initramfs
+   machine and `mawd debug-boot` have 10 seconds. Time in which the Mac sleeps does not count.
 
 6. **All distributions stop at the same time** at `maw --shutdown` and when the daemon exits, so
    that the limit holds for all of them together.
 
 7. **launchd gives the daemon 110 seconds** (`ExitTimeOut` in the property list), and `mawd
    install` and `mawd uninstall` wait longer than that, 120 seconds for a `launchctl` command and
-   130 for the job's removal.
+   130 for the job's removal. A daemon that exits starts no machine any more. The stop of a
+   distribution that is still starting waits for the start first, so a slow start and a service
+   that uses all of systemd's limit can together exceed the 110 seconds.
 
 8. **The power key works.** The kernel gets the PL061 GPIO controller, gpio-keys, and evdev, with
    which logind reads the key and powers the guest off. The daemon presses it when the agent
