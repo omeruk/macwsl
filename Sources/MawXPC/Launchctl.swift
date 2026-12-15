@@ -5,9 +5,9 @@
 
     /// Runs `launchctl` in the user's GUI domain.
     public enum Launchctl {
-        /// How long one `launchctl` command may take. `bootout` waits for the job to exit, and
-        /// launchd sends SIGKILL 20 seconds after SIGTERM by default (`ExitTimeOut`).
-        static let timeout = Duration.seconds(60)
+        /// How long one `launchctl` command may take: longer than the job may take to exit
+        /// (`ExitTimeOut`), which `bootout` may wait for.
+        static let timeout = StopLimits.daemonExit + .seconds(10)
         /// Output kept from one command; the rest is read and discarded.
         static let outputLimit = 1 << 20
 
@@ -30,9 +30,9 @@
             try check(["bootout", "\(domain)/\(label)"])
         }
 
-        /// How long `waitUntilRemoved` waits: longer than the 20 seconds after which launchd
-        /// kills a job's program that has not exited on SIGTERM.
-        public static let removalTimeout = Duration.seconds(30)
+        /// How long `waitUntilRemoved` waits: longer than launchd gives a job's program to exit
+        /// after SIGTERM before it kills it.
+        public static let removalTimeout = StopLimits.daemonExit + .seconds(20)
 
         /// Waits until launchd no longer has a job with `label`. `bootout` returns before
         /// launchd has removed the job: launchd keeps it while its program exits, and until

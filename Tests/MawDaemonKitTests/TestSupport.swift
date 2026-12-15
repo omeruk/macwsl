@@ -247,6 +247,54 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
         return try sampleResult.withLock { $0 }.get()
     }
 
+    static let unfinished = PackageAudit(packages: ["systemd"])
+    var unfinishedPackages: PackageAudit? { Self.unfinished }
+
+    private let stopQuestions = OSAllocatedUnfairLock(
+        initialState: (
+            answer: StopAnswer.notBusy, calls: 0, holds: false,
+            held: [CheckedContinuation<Void, Never>](), powerKeyPresses: 0
+        ))
+
+    /// What `stopReadiness()` answers.
+    var stopAnswer: StopAnswer {
+        get { stopQuestions.withLock { $0.answer } }
+        set { stopQuestions.withLock { $0.answer = newValue } }
+    }
+    /// How often the machine was asked whether it may be stopped.
+    var stopQuestionCount: Int { stopQuestions.withLock { $0.calls } }
+    var powerKeyPresses: Int { stopQuestions.withLock { $0.powerKeyPresses } }
+
+    /// Makes every `stopReadiness()` wait until `releaseStopAnswers()`.
+    func holdStopAnswers() {
+        stopQuestions.withLock { $0.holds = true }
+    }
+
+    func releaseStopAnswers() {
+        let held = stopQuestions.withLock { state in
+            defer { (state.holds, state.held) = (false, []) }
+            return state.held
+        }
+        for continuation in held { continuation.resume() }
+    }
+
+    func stopReadiness() async -> StopAnswer {
+        await withCheckedContinuation { continuation in
+            let resumeNow = stopQuestions.withLock { state -> Bool in
+                state.calls += 1
+                if !state.holds { return true }
+                state.held.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+        return stopAnswer
+    }
+
+    func pressPowerKey() async throws(MawError) {
+        stopQuestions.withLock { $0.powerKeyPresses += 1 }
+    }
+
     private let clockChecks = OSAllocatedUnfairLock(
         initialState: (calls: 0, holds: false, held: [CheckedContinuation<Void, Never>]()))
 

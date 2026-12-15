@@ -40,8 +40,8 @@ struct DebugBoot: AsyncParsableCommand {
 
     /// The virtual machine's name, which also names its console log.
     static let name = "debug-boot"
-    /// How long `stop(timeout:)` waits for the guest after each request to power off.
-    static let stopTimeout = Duration.seconds(5)
+    /// How long the guest may take to power off before it is stopped by force.
+    static let stopLimit = Duration.seconds(10)
     /// How long --exec and --shell wait for the guest agent after the virtual machine starts.
     static let agentReadyTimeout = Duration.seconds(30)
 
@@ -305,7 +305,7 @@ struct DebugBoot: AsyncParsableCommand {
         case .guestStopped:
             break
         case .signal, .detached, .timedOut, .processExited:
-            outcome = try await machine.stop(timeout: Self.stopTimeout)
+            outcome = try await machine.stop(within: Self.stopLimit)
         }
         await machine.waitUntilStopped()
         beforeReport()

@@ -144,6 +144,26 @@ import Testing
         #expect(other.clockCalls == 0 && other.pauses == 0 && other.resumes == 0)
     }
 
+    /// The questions before a stop, the power key, and the unfinished packages reach the machine
+    /// that started; without them, a busy distribution with Rosetta's share would be stopped.
+    @Test(arguments: [false, true])
+    func passesTheStopQuestionsOn(shareFails: Bool) async throws {
+        let withShare = FakeMachine(
+            machine: Self.machine,
+            startError: shareFails ? .vmStartFailed(reason: "the share") : nil)
+        let without = FakeMachine(machine: Self.machine)
+        let handle: any MachineHandle = try RosettaFallbackHandle(
+            machine: Self.machine, name: Self.name, withShare: { withShare },
+            withoutShare: { without }, failures: RosettaFailures(), log: LogLines().log)
+        try await handle.start()
+        let started = shareFails ? without : withShare
+        started.stopAnswer = .busy(.unattendedUpgrade)
+        #expect(await handle.stopReadiness() == .busy(.unattendedUpgrade))
+        try? await handle.pressPowerKey()
+        #expect(started.powerKeyPresses == 1)
+        #expect(handle.unfinishedPackages == FakeMachine.unfinished)
+    }
+
     /// The same failure with the share and without it, as when Virtualization.framework refuses
     /// the machine for another reason, is that error itself, with its message and suggested fix.
     @Test func reportsTheSameErrorOnceAndRecordsNothing() async throws {

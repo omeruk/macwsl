@@ -56,10 +56,29 @@
             var generation: UInt64 = 0
             var leases: [UInt64: LeaseEndHandler] = [:]
             var idleTimer: Task<Void, Never>?
+            /// The idle stop's questions that the guest did not answer with "not busy" so far.
+            var postponed = Postponement()
             /// The machine has open forwarded connections or running Mac programs, which keep
             /// it running as a lease does (docs/decisions/0029-settings.md, decision 7).
             var busy = false
         }
+
+        /// A row of idle stops that the guest postponed, by being busy or by not answering
+        /// (docs/decisions/0031-stopping-a-busy-guest.md).
+        private struct Postponement {
+            var count = 0
+            var reason = ""
+            /// How long the guest has been busy and how long it has not answered, counted in
+            /// idle intervals, so that time in which the Mac sleeps does not count.
+            var busyFor = Duration.zero
+            var silentFor: Duration?
+            var isReported = false
+            var powerKeyPressed = false
+        }
+
+        /// How long a guest may be busy before the daemon warns, and may not answer before the
+        /// daemon presses its power key.
+        private static var patience: Duration { .seconds(3600) }
 
         private let clock: C
         /// Sleeps for the idle timers, on `idleClock` if one was given.
@@ -135,6 +154,8 @@
                 }
                 switch result {
                 case .success(let descriptor):
+                    // The agent answers and the machine is in use: a later wait starts anew.
+                    slots[machine]?.postponed = Postponement()
                     return (lease, descriptor)
                 case .failure(let error):
                     release(lease)
@@ -200,6 +221,7 @@
             var slot = slots[machine, default: Slot()]
             slot.generation += 1
             slot.busy = false
+            slot.postponed = Postponement()
             let generation = slot.generation
             log.notice("\(machine): starting")
             let started = clock.now
@@ -261,7 +283,11 @@
             guard var slot = slots[machine], slot.generation == generation,
                 case .running = slot.state
             else { return }
-            log.error("\(machine): stopped unexpectedly: \(reason)")
+            if slot.postponed.powerKeyPressed {
+                log.notice("\(machine): stopped after its power key was pressed: \(reason)")
+            } else {
+                log.error("\(machine): stopped unexpectedly: \(reason)")
+            }
             slot.state = .stopped
             slot.idleTimer?.cancel()
             slot.idleTimer = nil
@@ -341,17 +367,80 @@
             slots[machine] = slot
         }
 
+        /// Asks the guest whether a stop would interrupt work that it does by itself, and stops
+        /// it if not. Otherwise the idle timer starts again: a guest that is busy, or does not
+        /// answer, is never forced off (docs/decisions/0031-stopping-a-busy-guest.md).
         private func idleTimerFired(
             _ machine: MachineID, generation: UInt64, after timeout: Duration
         ) async {
-            guard let slot = slots[machine], slot.generation == generation, slot.leases.isEmpty,
-                case .running(let handle, _) = slot.state, !isBusy(slot, handle)
+            guard let handle = unusedHandle(of: machine, generation: generation) else { return }
+            // This task stays the slot's idle timer meanwhile, so that a new session or activity
+            // cancels it and the answer no longer counts.
+            let answer = await handle.stopReadiness()
+            guard !Task.isCancelled, unusedHandle(of: machine, generation: generation) != nil
             else { return }
             slots[machine]?.idleTimer = nil
+            let reason: String
+            switch answer {
+            case .notBusy:
+                log.notice(
+                    "\(machine): no session, forwarded connection, or Mac program for "
+                        + "\(Self.describe(timeout)), and its guest is not busy")
+                _ = await stop(machine, reason: "it was idle")
+                return
+            case .busy(let obstacle): reason = obstacle.description
+            case .unanswered(let error): reason = "its guest did not answer: \(error.description)"
+            }
+            if postpone(machine, reason: reason, isSilent: answer.isSilent, interval: timeout) {
+                log.notice("\(machine): has not answered for 60 minutes; pressing its power key")
+                do throws(MawError) {
+                    try await handle.pressPowerKey()
+                } catch {
+                    log.error("\(machine): the power key failed: \(error.description)")
+                }
+            }
+            scheduleIdleStopIfUnused(machine)
+        }
+
+        /// The handle of a machine that runs, in the given run, with nothing that keeps it
+        /// running.
+        private func unusedHandle(of machine: MachineID, generation: UInt64)
+            -> (any MachineHandle)?
+        {
+            guard let slot = slots[machine], slot.generation == generation, slot.leases.isEmpty,
+                case .running(let handle, _) = slot.state, !isBusy(slot, handle)
+            else { return nil }
+            return handle
+        }
+
+        /// Records and logs one postponement: the reason when it is new, and a warning once the
+        /// guest has been busy for an hour. Returns whether the power key is to be pressed now.
+        private func postpone(
+            _ machine: MachineID, reason: String, isSilent: Bool, interval: Duration
+        ) -> Bool {
+            guard var postponed = slots[machine]?.postponed else { return false }
+            if postponed.count > 0 { postponed.busyFor += interval }
+            postponed.count += 1
+            if isSilent {
+                postponed.silentFor = postponed.silentFor.map { $0 + interval } ?? .zero
+            } else {
+                postponed.silentFor = nil
+            }
             log.notice(
-                "\(machine): no session, forwarded connection, or Mac program for "
-                    + "\(Self.describe(timeout))")
-            _ = await stop(machine, reason: "it was idle")
+                "\(machine): idle stop postponed (\(postponed.count))"
+                    + (reason == postponed.reason ? "" : ": \(reason)"))
+            postponed.reason = reason
+            if postponed.busyFor >= Self.patience, !isSilent, !postponed.isReported {
+                postponed.isReported = true
+                log.error(
+                    "\(machine): busy for 60 minutes, so it keeps running without a session: "
+                        + reason)
+            }
+            let presses =
+                (postponed.silentFor ?? .zero) >= Self.patience && !postponed.powerKeyPressed
+            if presses { postponed.powerKeyPressed = true }
+            slots[machine]?.postponed = postponed
+            return presses
         }
 
         /// Stops a machine, waiting first for a start in progress. Ends its leases with
@@ -394,17 +483,18 @@
             reportActivity()
         }
 
-        /// Stops every machine and ends every session with `reason`.
+        /// Stops every machine, all at the same time, and ends every session with `reason`.
         public func shutdown(reason: String) async -> ShutdownSummary {
-            var stopped: [MachineID] = []
-            var endedSessions = 0
-            for machine in slots.keys.sorted(by: { $0.name < $1.name }) {
-                if let ended = await stop(machine, reason: reason) {
-                    stopped.append(machine)
-                    endedSessions += ended
+            var stopped: [MachineID: Int] = [:]
+            await withTaskGroup(of: (MachineID, Int?).self) { group in
+                for machine in slots.keys {
+                    group.addTask { (machine, await self.stop(machine, reason: reason)) }
                 }
+                for await (machine, ended) in group { stopped[machine] = ended }
             }
-            return ShutdownSummary(stoppedMachines: stopped, endedSessions: endedSessions)
+            return ShutdownSummary(
+                stoppedMachines: stopped.keys.sorted { $0.name < $1.name },
+                endedSessions: stopped.values.reduce(0, +))
         }
 
         /// Stops one machine as `shutdown` stops each, and ends its sessions with `reason`.
@@ -459,7 +549,8 @@
                 let status = MachineStatus(
                     machine: machine, state: state, uptimeMilliseconds: uptime,
                     cpuCount: handle.cpuCount, memoryBytes: handle.memoryBytes,
-                    sessionCount: slot.leases.count, share: handle.shareState)
+                    sessionCount: slot.leases.count, share: handle.shareState,
+                    unfinishedPackages: handle.unfinishedPackages)
                 return RegisteredMachine(status: status, run: slot.generation, handle: handle)
             }
             .sorted { $0.status.machine.name < $1.status.machine.name }
