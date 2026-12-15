@@ -392,17 +392,24 @@ struct OrderlyStopIntegrationTests {
         try await maw.withMacDirectory { mac, linux in
             let start = support.logLines().count
             // The session loses its agent here, and so never ends by itself; the file on the
-            // Mac says that the agent is gone.
+            // Mac says that the agent is gone, and in which boot.
             let session = try maw.start(
                 ["-d", maw.distribution, "-u", "root", "-e", "sh", "-s"],
                 standardInput: Data(
-                    (StopSupport.quietApt + "\(lose)\n: > '\(linux)/lost'\nsleep 600\n").utf8))
+                    (StopSupport.quietApt + """
+                        \(lose)
+                        tr -d - < /proc/sys/kernel/random/boot_id > '\(linux)/lost'
+                        sleep 600
+
+                        """).utf8))
             defer { DialBackSecurityTests.kill(session) }
+            let file = mac.appending(path: "lost")
             let lost = await maw.eventually(within: .seconds(150)) {
-                FileManager.default.fileExists(
-                    atPath: mac.appending(path: "lost").path(percentEncoded: false))
+                (try? String(contentsOf: file, encoding: .utf8))?.count == 33
             }
             try #require(lost, "the agent was not stopped")
+            let boot = try String(contentsOf: file, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let terminate = try await maw.run(
                 ["--terminate", maw.distribution], timeout: .seconds(150))
             #expect(terminate.status == 0, "\(terminate.standardError)")
@@ -411,9 +418,14 @@ struct OrderlyStopIntegrationTests {
             #expect(
                 stop.firstMatch(of: /shutdown: clean after \d+ ms via a stop request/) != nil,
                 "\(stop); \(maw.consoleLogLines(of: maw.distribution).suffix(5))")
+            // By its ID, and once the next boot has finished: `-b -1` found nothing while
+            // systemd-journald was still starting.
             let journal = try await support.root(
-                "journalctl -b -1 --no-pager -o cat | grep -E 'Power key|System Power Off' || true",
-                in: maw.distribution)
+                StopSupport.quietApt + """
+
+                    journalctl -b \(boot) --no-pager -o cat 2>&1 |
+                        grep -E 'Power key|System Power Off|No journal|not found' || true
+                    """, in: maw.distribution)
             #expect(journal.output.contains("Power key pressed"), "\(journal.output)")
             #expect(journal.output.contains("System Power Off"), "\(journal.output)")
         }
