@@ -95,11 +95,23 @@
     public enum StopAnswer: Equatable, Sendable {
         case notBusy
         case busy(StopObstacle)
-        /// No answer in time, or a refusal: counts as busy for every stop, since a guest under
-        /// the load of an upgrade is the one that answers late.
+        /// The agent cannot tell, or refuses the question: counts as busy.
+        case unclear(MawError)
+        /// No answer in time: counts as busy as well, since a guest under the load of an upgrade
+        /// is the one that answers late.
         case unanswered(MawError)
 
-        var isSilent: Bool { if case .unanswered = self { true } else { false } }
+        /// Asks the agent, which has `limit` to answer.
+        static func asking(
+            _ client: GuestAgentClient, within limit: Duration
+        ) async -> StopAnswer {
+            do throws(MawError) {
+                return try await client.stopReadiness(within: limit).map(busy) ?? .notBusy
+            } catch {
+                if case .guestAgentUnavailable = error { return .unanswered(error) }
+                return .unclear(error)
+            }
+        }
     }
 
     extension MachineHandle {

@@ -68,10 +68,11 @@
         private struct Postponement {
             var count = 0
             var reason = ""
-            /// How long the guest has been busy and how long it has not answered, counted in
-            /// idle intervals, so that time in which the Mac sleeps does not count.
-            var busyFor = Duration.zero
-            var silentFor: Duration?
+            /// Whether the guest did not answer the last time, and for how long that or its
+            /// opposite has been so, counted in idle intervals, so that time in which the Mac
+            /// sleeps does not count.
+            var isSilent: Bool?
+            var lasted = Duration.zero
             var isReported = false
             var powerKeyPressed = false
         }
@@ -389,6 +390,7 @@
             else { return }
             slots[machine]?.idleTimer = nil
             let reason: String
+            var isSilent = false
             switch answer {
             case .notBusy:
                 log.notice(
@@ -397,9 +399,13 @@
                 _ = await stop(machine, reason: "it was idle")
                 return
             case .busy(let obstacle): reason = obstacle.description
-            case .unanswered(let error): reason = "its guest did not answer: \(error.description)"
+            case .unclear(let error):
+                reason = "its guest could not say whether it is busy: \(error.description)"
+            case .unanswered(let error):
+                reason = "its guest did not answer: \(error.description)"
+                isSilent = true
             }
-            if postpone(machine, reason: reason, isSilent: answer.isSilent, interval: timeout) {
+            if postpone(machine, reason: reason, isSilent: isSilent, interval: timeout) {
                 log.notice("\(machine): has not answered for 60 minutes; pressing its power key")
                 do throws(MawError) {
                     try await handle.pressPowerKey()
@@ -427,25 +433,24 @@
             _ machine: MachineID, reason: String, isSilent: Bool, interval: Duration
         ) -> Bool {
             guard var postponed = slots[machine]?.postponed else { return false }
-            if postponed.count > 0 { postponed.busyFor += interval }
             postponed.count += 1
-            if isSilent {
-                postponed.silentFor = postponed.silentFor.map { $0 + interval } ?? .zero
+            if postponed.isSilent == isSilent {
+                postponed.lasted += interval
             } else {
-                postponed.silentFor = nil
+                (postponed.isSilent, postponed.lasted) = (isSilent, .zero)
             }
             log.notice(
                 "\(machine): idle stop postponed (\(postponed.count))"
                     + (reason == postponed.reason ? "" : ": \(reason)"))
             postponed.reason = reason
-            if postponed.busyFor >= Self.patience, !isSilent, !postponed.isReported {
+            let isLong = postponed.lasted >= Self.patience
+            if isLong, !isSilent, !postponed.isReported {
                 postponed.isReported = true
                 log.error(
                     "\(machine): busy for 60 minutes, so it keeps running without a session: "
                         + reason)
             }
-            let presses =
-                (postponed.silentFor ?? .zero) >= Self.patience && !postponed.powerKeyPressed
+            let presses = isLong && isSilent && !postponed.powerKeyPressed
             if presses { postponed.powerKeyPressed = true }
             slots[machine]?.postponed = postponed
             return presses

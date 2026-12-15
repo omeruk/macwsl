@@ -15,6 +15,8 @@
         static func stopLimit(of machine: MachineID) -> Duration {
             if case .distribution = machine { StopLimits.distribution } else { .seconds(10) }
         }
+        /// The same after a start whose agent did not answer, before its error is reported.
+        static let failedStartStopLimit = Duration.seconds(10)
         /// How long `stopReadiness()` takes at most. Under load, when an answer comes late, a
         /// stop does the most harm.
         static let readinessLimit = Duration.milliseconds(500)
@@ -624,13 +626,9 @@
         public func stopReadiness() async -> StopAnswer {
             // The initramfs machine does nothing by itself.
             guard case .distribution = machine else { return .notBusy }
-            let client = virtualMachine.agentClient(connectTimeout: Self.readinessLimit)
-            do throws(MawError) {
-                return try await client.stopReadiness(within: Self.readinessLimit)
-                    .map(StopAnswer.busy) ?? .notBusy
-            } catch {
-                return .unanswered(error)
-            }
+            return await StopAnswer.asking(
+                virtualMachine.agentClient(connectTimeout: Self.readinessLimit),
+                within: Self.readinessLimit)
         }
 
         public func pressPowerKey() async throws(MawError) {
@@ -661,13 +659,17 @@
         }
 
         public func stop() async -> String {
+            await stop(within: Self.stopLimit(of: machine))
+        }
+
+        private func stop(within limit: Duration) async -> String {
             stopRequested.withLock { $0 = true }
             await stopForwarding()
             await stopMacPrograms()
             await stopDNS()
             let description: String
             do {
-                switch try await virtualMachine.stop(within: Self.stopLimit(of: machine)) {
+                switch try await virtualMachine.stop(within: limit) {
                 case .alreadyStopped:
                     description = "it had already stopped"
                 case .clean(let elapsed, let request):
@@ -783,7 +785,7 @@
                     }
                     guard case .guestAgentUnavailable = error, ContinuousClock.now < deadline
                     else {
-                        _ = await stop()
+                        _ = await stop(within: Self.failedStartStopLimit)
                         throw error
                     }
                 }

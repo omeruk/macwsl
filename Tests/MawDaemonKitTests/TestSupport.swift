@@ -265,7 +265,8 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     var stopQuestionCount: Int { stopQuestions.withLock { $0.calls } }
     var powerKeyPresses: Int { stopQuestions.withLock { $0.powerKeyPresses } }
 
-    /// Makes every `stopReadiness()` wait until `releaseStopAnswers()`.
+    /// Makes every `stopReadiness()` wait until `releaseStopAnswers()`; its answer is the one
+    /// of the moment when it was asked.
     func holdStopAnswers() {
         stopQuestions.withLock { $0.holds = true }
     }
@@ -279,6 +280,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     }
 
     func stopReadiness() async -> StopAnswer {
+        let answer = stopAnswer
         await withCheckedContinuation { continuation in
             let resumeNow = stopQuestions.withLock { state -> Bool in
                 state.calls += 1
@@ -288,7 +290,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
             }
             if resumeNow { continuation.resume() }
         }
-        return stopAnswer
+        return answer
     }
 
     func pressPowerKey() async throws(MawError) {

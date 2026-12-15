@@ -98,6 +98,34 @@ import Testing
         #expect(machine.powerKeyPresses == 0)
     }
 
+    /// An agent that answers with an error is not silent: its guest counts as busy, and its power
+    /// key is not pressed.
+    @Test func aGuestThatCannotTellCountsAsBusy() async throws {
+        let machine = try await idleMachine(
+            .unclear(.guestAgentFailed(reason: "stopReadiness: busctl: no bus")))
+        for question in 1...62 {
+            try await passAnInterval(machine, question: question)
+        }
+        #expect(postponements.first?.contains("busctl: no bus") == true, "\(postponements)")
+        #expect(lines.count(containing: "busy for 60 minutes") == 1)
+        #expect(machine.powerKeyPresses == 0)
+    }
+
+    /// Only answers count for the busy hour: silence before one does not.
+    @Test func silenceDoesNotCountAsBusyTime() async throws {
+        let machine = try await idleMachine(Self.silent)
+        for question in 1...59 {
+            try await passAnInterval(machine, question: question)
+        }
+        machine.stopAnswer = Self.locked
+        for question in 60...119 {
+            try await passAnInterval(machine, question: question)
+        }
+        #expect(lines.count(containing: "busy for 60 minutes") == 0)
+        try await passAnInterval(machine, question: 120)
+        #expect(lines.count(containing: "busy for 60 minutes") == 1)
+    }
+
     /// After 60 minutes without an answer, the daemon presses the power key, once, and forces
     /// nothing.
     @Test func anUnansweredGuestGetsAnOrderlyStopAfter60Minutes() async throws {
@@ -156,19 +184,39 @@ import Testing
         #expect(machine.powerKeyPresses == 1)
     }
 
-    /// A session that opens while the guest is being asked keeps the machine running, whatever
-    /// the answer, and the daemon asks again after the session.
-    @Test func aSessionDuringTheQuestionKeepsTheMachineRunning() async throws {
+    /// What starts to use the machine while the guest is being asked.
+    enum Use: CaseIterable { case openSession, endedSession, macProgram }
+
+    /// The use keeps the machine running although the answer is "not busy", and the daemon asks
+    /// again after it. Later questions find the guest busy, so that only the first answer could
+    /// stop the machine.
+    @Test(arguments: Use.allCases)
+    func useDuringTheQuestionKeepsTheMachineRunning(_ use: Use) async throws {
         let machine = try await idleMachine(.notBusy)
         machine.holdStopAnswers()
         clock.advance(by: .seconds(60))
         try await eventually("the guest is asked") { machine.stopQuestionCount == 1 }
-        let (lease, _) = try await registry.openSession(on: .initramfs, onEnd: ended.handler)
-        await registry.release(lease)
+        machine.stopAnswer = Self.locked
+        switch use {
+        case .openSession:
+            let (lease, _) = try await registry.openSession(on: .initramfs, onEnd: ended.handler)
+            machine.releaseStopAnswers()
+            await registry.release(lease)
+        case .endedSession:
+            let (lease, _) = try await registry.openSession(on: .initramfs, onEnd: ended.handler)
+            await registry.release(lease)
+            machine.releaseStopAnswers()
+        case .macProgram:
+            machine.activity?.add(1)
+            machine.releaseStopAnswers()
+            machine.activity?.add(-1)
+        }
         try await eventually("the idle timer starts again") { clock.sleeperCount == 1 }
-        machine.releaseStopAnswers()
+        for question in 2...4 {
+            try await passAnInterval(machine, question: question)
+        }
+        machine.stopAnswer = .notBusy
         clock.advance(by: .seconds(60))
-        try await eventually("the guest is asked again") { machine.stopQuestionCount == 2 }
         try await eventually("the machine stops") { await registry.status().isEmpty }
         #expect(machine.stopCalls == 1)
         #expect(ended.all.isEmpty)
