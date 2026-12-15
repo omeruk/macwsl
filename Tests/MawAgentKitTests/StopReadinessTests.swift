@@ -65,6 +65,12 @@ import Testing
         lock.l_type = Int16(F_WRLCK)
         lock.l_whence = Int16(SEEK_SET)
         try #require(fcntl(descriptor, F_OFD_SETLK, &lock) == 0, "errno \(errno)")
+        // Unlocked, not only closed: a child that another test forks at this moment shares the
+        // open file description, and with it the lock.
+        defer {
+            lock.l_type = Int16(F_UNLCK)
+            _ = fcntl(descriptor, F_OFD_SETLK, &lock)
+        }
         return try body()
     }
 
