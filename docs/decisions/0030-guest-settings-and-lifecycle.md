@@ -212,9 +212,9 @@ with a distribution running, a test daemon, and four dark wakes:
       interface stays at version 15.
 
     The guest protocol stays at version 13: `setClock` keeps its message and reply. The guest
-    files change, `/init` and the agent. A distribution sends no NTP queries. A user who runs
-    an NTP client of their own has two authorities again; maw offers no setting for it
-    (docs/known-limitations.md, phase 12b).
+    files change, `/init` and the agent. Ubuntu's image sends no NTP queries. A user who runs an
+    NTP client of their own, or who imports a distribution that enables one, such as chrony, has
+    two authorities again; maw offers no setting for it (docs/known-limitations.md, phase 12b).
 
 ## Consequences
 
@@ -223,5 +223,6 @@ with a distribution running, a test daemon, and four dark wakes:
   together. The daemon interface, version 15 from pull request D, binds `maw` and the app to
   `mawd`, and does not concern the guest files. D changes the daemon interface and the guest
   files, `/init` and the agent (decision 19), but not the guest protocol, so its `maw`, `mawd`,
-  app, and guest files are installed together.
+  app, and guest files are installed together. The version check does not enforce it: with D's
+  guest files and an older `mawd`, a guest's clock stays behind after a sleep.
 - A cold start takes as long as systemd-binfmt needs; the pull request records the measurement.

@@ -97,6 +97,41 @@ from `main`.
     the end), while macOS corrects the Mac's clock; macOS's own correction was not read.
   - **Phase:** 12b. Carrying the Mac's frequency correction into the guest, with `adjtimex`,
     would avoid the steps.
+- **A clock check can step a busy guest's correct clock back, and forward again.**
+  - **Seen:** `setClock` carries the Mac's time, read before the request is sent, and the agent
+    compares it with the guest's time when it handles the request. A delay in between counts as
+    an error of the guest's clock: above 25 ms, the agent sets a correct clock back by the delay,
+    and the next check sets it forward. Since pull request D, the daemon checks every 30 seconds;
+    before, it sent `setClock` once per start.
+  - **Evidence:** The last `/code-review` of pull request D found it, and a trial in a test guest
+    with 8 CPUs confirmed it (2026-12-15), with a check every second, for about a minute per load:
+    with 64 spinning shells, one step of -31.8 ms and one of +25.0 ms; with 32 loops that start
+    processes and 4 that write files, one of -43.5 ms and one of +37.9 ms; idle, none.
+    `GuestAgentClient.setClock` in `Sources/MawProtocol/GuestAgentClient.swift`;
+    `GuestClock.adjust` in `Sources/MawAgentKit/AgentServer.swift`.
+  - **Phase:** 12b. If the agent reported its time and the daemon sent back the difference, less
+    the uncertainty of the round trip, a delay would no longer count. That changes the guest
+    protocol.
+- **A distribution with 64 open connections to its agent gets no clock check.**
+  - **Seen:** Each session holds one of the agent's 64 connections, and `setClock` needs one too.
+    While 64 sessions are open, the agent refuses it with `busy`, also after a wake, and since
+    pull request D nothing else corrects the guest's clock. The daemon logs the failure, and the
+    first check after a session ends succeeds.
+  - **Evidence:** The same review and trial: with 64 sessions open, `mawd.log` had "its clock could
+    not be checked: … the agent is serving 64 connections", and "its clock can be checked again"
+    once they had ended. `AgentServer.serveOnNewThread` in
+    `Sources/MawAgentKit/AgentServer.swift`.
+  - **Phase:** 12b. The agent can keep connections free for the daemon's own short requests.
+- **The version check accepts pull request D's guest files with an older daemon.**
+  - **Seen:** D's guest files keep systemd-timesyncd from starting, and only D's daemon sets the
+    clock after a wake, but the guest protocol is 13 in both. With D's guest files and an older
+    `mawd`, distributions start without a message, and after a sleep their clocks stay behind by
+    the time asleep until they are started again. Only a development installation can mix them:
+    `scripts/fetch-guest.sh` and `mawd install` are separate steps.
+  - **Evidence:** The same review, from the code; not tried. `ProtocolVersion.current` in
+    `Sources/MawProtocol/ProtocolVersion.swift`.
+  - **Phase:** 12b. The next change of the guest protocol, such as the one that the delayed clock
+    check needs, separates the pair.
 - **No automated test changes the Mac's clock.**
   - **Seen:** When Foundation posts `NSSystemClockDidChange`, the daemon checks every running
     machine's clock at once. The unit tests send the event to `SleepCoordinator` directly; no test
@@ -114,21 +149,32 @@ from `main`.
     unsynchronized: `clock_settime` sets it so, and the agent's clearing of the correction after
     each step does too. Before pull request D, it also printed `no` until systemd-timesyncd had
     first synchronized.
+
+    `systemd-time-wait-sync.service`, which Ubuntu leaves disabled, waits for that status without
+    a time limit. In a distribution that enables it, the services start, but the calendar timers
+    do not, among them `apt-daily.timer`, `logrotate.timer`, and `fstrim.timer`, and
+    `systemctl is-system-running` stays at `starting`. `systemctl disable
+    systemd-time-wait-sync` and a restart of the distribution avoid it.
   - **Evidence:** `ClockAuthorityIntegrationTests.timesyncdDoesNotStartAfterABoot` printed it in
-    the full integration run at `72798d6` (2026-12-14), and at `602d55d` right after a boot.
+    the full integration run at `72798d6` (2026-12-14), and at `602d55d` right after a boot. A
+    trial in a test guest (2026-12-15) enabled `systemd-time-wait-sync.service` and read the
+    units and the waiting jobs 35 s after a boot.
     [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md), decision 19.
   - **Phase:** 12b. Decide whether the agent should mark the clock synchronized after a set, with
     a maximum error that the daemon's checks bound, so that `timedatectl` and programs that read
     the kernel's status report the daemon's synchronization.
-- **An NTP client that a user runs is a second time authority.**
+- **Another NTP client in a distribution is a second time authority.**
   - **Seen:** systemd-timesyncd does not start in a guest, and maw offers no setting to keep it.
-    A user who starts it, after removing `/run/maw/clock-from-mac`, or who installs another NTP
-    client such as chrony, makes the guest's clock follow two sources: the client pulls it toward
-    its server's time between the daemon's checks, and each set by the daemon clears the client's
-    frequency correction. The guest's clock then may differ from the Mac's by more than 50 ms.
+    `/init` keeps only that client from starting. A user who starts it, after removing
+    `/run/maw/clock-from-mac`, or who installs another, or an imported distribution that already
+    enables one, such as chrony, makes the guest's clock follow two sources: the client pulls it
+    toward its server's time between the daemon's checks, and each set by the daemon clears the
+    client's frequency correction. The guest's clock then may differ from the Mac's by more than
+    50 ms.
   - **Evidence:** [Decision record 0030](decisions/0030-guest-settings-and-lifecycle.md),
-    decision 19, and the experiment it describes.
-  - **Phase:** 12b. Decide whether a setting that hands the clock to the distribution's own NTP
+    decision 19, and the experiment it describes. No distribution with chrony was tried.
+  - **Phase:** 12b. Decide whether `/init` should keep the other common clients from starting
+    too, and whether a setting that hands the clock to the distribution's own NTP
     client, and stops the daemon's checks for that distribution, is wanted.
 
 - **Three review notes on the test daemon's simulated sleep remain open.**

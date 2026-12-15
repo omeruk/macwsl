@@ -772,10 +772,11 @@ reaches it from VS Code's Remote-SSH or any ssh client
   record 0030, decision 16), and every 30 seconds and when the Mac's clock is changed
   (decision 19); a running guest therefore learns when the Mac slept and when its clock was
   changed. After a step, the agent clears the kernel's frequency correction with `adjtimex`.
-- **No NTP queries.** Since pull request D of phase 12, a distribution sends none:
-  systemd-timesyncd does not start (decision record 0030, decision 19), so the guest's time
-  comes only from the daemon, and no time server learns of the guest or can move its clock. A
-  user can still start an NTP client of their own.
+- **No NTP queries from systemd-timesyncd.** Since pull request D of phase 12, it does not start
+  (decision record 0030, decision 19). In Ubuntu's image, the guest's time therefore comes only
+  from the daemon, and no time server learns of the guest or can move its clock. Another NTP
+  client, which a user starts or which an imported distribution enables, such as chrony, still
+  queries its servers and moves the clock.
 - **The provisioning machine** applies none of this file: no boot command and no swap.
 
 ### DNS through the Mac

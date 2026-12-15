@@ -599,8 +599,9 @@ Sizes take `B`, `KB`, `MB`, `GB`, or `TB`, each a power of 1,024; durations take
   clock.
 - **The clock comes from the Mac.** maw sets each running distribution's clock from the Mac's
   after a start, after a wake, every 30 seconds, and when the Mac's clock is changed, and
-  systemd-timesyncd does not start: a distribution sends no NTP queries. An NTP client that you
-  run yourself would pull the clock away from the Mac's between maw's corrections.
+  systemd-timesyncd does not start, so Ubuntu's image sends no NTP queries. Another NTP client,
+  which you run yourself or which an imported distribution enables, such as chrony, would pull
+  the clock away from the Mac's between maw's corrections.
 - **Newer guest files.** A value of `swap` or `dnsTunneling` that the installed guest files cannot
   apply stops the start as a mistake does; `scripts/fetch-guest.sh` installs the current ones.
 - **The share of your home directory** (`macShare`):
