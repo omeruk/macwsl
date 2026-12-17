@@ -54,12 +54,25 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
   what keeps it busy in a `MachineActivity`, which the registry holds as a lease. A new session
   or connection cancels the timer, which runs on `SuspendingClock`, so that time asleep does not
   count, and stands still from the Mac's `willSleep` until its wake (see "Sleep and wake").
+  When the timer fires, the daemon asks the guest agent, with a limit of 500 ms, whether the
+  distribution is busy with work of its own: a package operation, an unattended upgrade, or a
+  program that asks systemd-logind not to be stopped. A busy guest, or one that does not answer,
+  keeps running, `mawd.log` says `idle stop postponed (<n>)` with the reason, and the timer
+  starts again. After 60 minutes without an answer the daemon presses the guest's power key; it
+  never forces a busy or silent guest off because it is idle
+  ([decision record 0031](decisions/0031-stopping-a-busy-guest.md)).
+- **Unfinished packages.** 2 seconds after a distribution's start, the daemon asks its agent to run
+  `dpkg --audit`. Packages that dpkg reports appear in `mawd.log` and as a warning in
+  `maw --status`.
 - **Settings.** A distribution machine's start reads the settings (see "Settings") and
   applies them: CPUs, memory, disk synchronization, the idle timeout, forwarding, and the
   `interop` and `rosetta` defaults. An error in the file refuses the start with
   `invalidSettings`; a warning is logged and given to the session that started the machine.
-- **Clean stop.** Stopping uses `VirtualMachine.stop(timeout:)`, so the console log records
-  `shutdown: clean after <n> ms via the guest agent`, or how it stopped otherwise.
+- **Clean stop.** Stopping uses `VirtualMachine.stop(within:)`, so the console log records
+  `shutdown: clean after <n> ms via the guest agent`, or how it stopped otherwise. A
+  distribution has 100 seconds to power off (`StopLimits.distribution`), the initramfs machine 10,
+  before it is stopped by force; so has a machine whose agent did not answer at its start.
+  Several distributions stop at the same time.
 - **Terminate.** `maw --terminate <name>` stops one distribution's machine the same way (see
   "Terminating one distribution").
 - **Failure.** A machine that fails to start reports the error to every waiting request and
@@ -286,9 +299,10 @@ with the reason `maw --terminate was run`. By the machine's state:
 | Stopped | Nothing; no machine starts. | false |
 | Stopping | The request waits for that stop. | false |
 | Starting | The request waits for the start to finish, and then continues as for Running. If the start fails, the machine is stopped already. | true, or false after a failed start |
-| Running | The idle timer is cancelled, every lease ends and its client receives `sessionEnded` with the reason, and the machine stops as on `shutdown`: a clean shutdown through the guest agent, then Virtualization.framework's stop request, then a forced stop, with the limits of `VirtualMachine.stop(timeout:)`. | true |
+| Running | The idle timer is cancelled, every lease ends and its client receives `sessionEnded` with the reason, and the machine stops as on `shutdown`: a clean shutdown through the guest agent, or through the guest's power key if the agent cannot be asked, and a forced stop after 100 seconds (`VirtualMachine.stop(within:)`). | true |
 
-The daemon replies `terminated` once the machine has stopped, and `maw` prints nothing. Other
+The daemon replies `terminated` once the machine has stopped, and `maw` prints nothing, or after
+5 seconds, on standard error, that it waits. Other
 machines are not affected. A session on the terminated distribution ends with `machineStopped`
 naming the reason, after its terminal is restored; the next session starts the machine again,
 as after an idle stop.
@@ -534,7 +548,11 @@ The order of precedence, from lowest to highest: the defaults, the file, a distr
 running distribution's `/etc/maw.conf` can only turn features off ([0030](decisions/0030-guest-settings-and-lifecycle.md)).
 The provisioning machine of an installation, an export, or an import reads no settings.
 - **SIGTERM.** On SIGTERM (from launchd, `mawd install`, or `mawd uninstall`), SIGINT, or
-  SIGHUP, it stops every machine cleanly before it exits.
+  SIGHUP, it stops every machine cleanly before it exits. launchd gives it 110 seconds
+  (`ExitTimeOut`), more than the 100 that a distribution may take. From the signal on, no
+  machine starts: a request for a session fails with `machineStopped`.
+- **The end of the Mac's session.** At a logout, a restart, or a shutdown of the Mac, launchd ends
+  the daemon the same way. How long macOS then waits for it is not measured.
 - **Running or not.** It holds an exclusive `flock` on
   `~/Library/Application Support/maw/<label>.lock`. Clients that only want to know whether the
   daemon runs, such as `maw --status`, check the lock, because connecting would start the
@@ -558,11 +576,12 @@ how phase 13 moves to it.
 | Output | `~/Library/Logs/maw/mawd.log` (standard output and error) |
 | `RunAtLoad`, `KeepAlive` | absent: launchd starts the daemon on demand and does not restart it |
 | `ProcessType` | `Interactive` |
+| `ExitTimeOut` | 110 seconds, from SIGTERM until launchd kills the daemon |
 
 - `mawd install` is idempotent. When the agent is already loaded, it replaces the plist and
   restarts the daemon (`launchctl bootout`, then `bootstrap`), so that a rebuilt `mawd` takes
   effect. Between the two, it waits until launchd has removed the previous job, which launchd
-  keeps until the daemon has exited, for up to 30 seconds of time that the Mac is awake.
+  keeps until the daemon has exited, for up to 130 seconds of time that the Mac is awake.
 - `mawd uninstall` asks a running daemon to stop its machines, unloads the agent, and removes
   the plist and the lock file.
 
@@ -574,7 +593,7 @@ Every message is an XPC dictionary (`Sources/MawXPC/InterfaceCoding.swift`):
 
 | Key | Type | Content |
 |-----|------|---------|
-| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **15**. This key never changes. |
+| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **16**. This key never changes. |
 | `body` | data | the message, JSON-encoded from the `Codable` types in `Sources/MawXPC/DaemonInterface.swift` |
 | `descriptor` | fd | only in `sessionOpened`, the guest agent connection, and in `export`, the file or standard output that `maw --export` opened |
 
@@ -589,7 +608,7 @@ there is no negotiation.
 |---------|-------|---------|
 | `hello(clientVersion)` | `welcome(DaemonInfo)` | The first request on every connection. `DaemonInfo` holds the daemon's maw version, process ID, and interface version. |
 | `openSession(MachineID?)` | `sessionOpened(SessionInfo)` plus `descriptor` | Starts the machine if needed and has its guest agent dial a connection (see "Opening a session"); `nil` is the default distribution's machine. The client owns the descriptor and runs the guest protocol over it with `GuestAgentClient`. `SessionInfo` names the machine and, from interface version 12, the settings' warnings when this request started it (`settingsWarnings`), which `maw` prints on standard error, and, from interface version 13, the machine's share (`share`, a `MacShareState`: the mode and the shared folders, and, from interface version 14, whether `/etc/maw.conf` left it unmounted, `offInGuest`), against which `maw` checks its working directory. |
-| `status` | `status(DaemonStatus)` | The daemon's version, process ID, and uptime, whether it may run virtual machines, and each machine with its state, uptime, CPUs, memory, and session count, and from interface version 13 the share it started with (`share`). From interface version 12, also `SettingsStatus`: the file's name in messages, its warnings and errors as read for the reply, and the running distributions whose machine started with other settings, and, from interface version 13, whether the switches hold (`switches`, a `SwitchesState`; `nil` while the file has errors); `nil` from a daemon that reads no file. From interface version 11, also `RosettaStatus`: Rosetta's availability, asked for each reply, whether Intel binary translation is part of macOS, and the distributions that started without Rosetta's share at their last start. |
+| `status` | `status(DaemonStatus)` | The daemon's version, process ID, and uptime, whether it may run virtual machines, and each machine with its state, uptime, CPUs, memory, and session count, and from interface version 13 the share it started with (`share`), and from interface version 16 the packages that dpkg reported unfinished after its start (`unfinishedPackages`: their number and at most 16 names). From interface version 12, also `SettingsStatus`: the file's name in messages, its warnings and errors as read for the reply, and the running distributions whose machine started with other settings, and, from interface version 13, whether the switches hold (`switches`, a `SwitchesState`; `nil` while the file has errors); `nil` from a daemon that reads no file. From interface version 11, also `RosettaStatus`: Rosetta's availability, asked for each reply, whether Intel binary translation is part of macOS, and the distributions that started without Rosetta's share at their last start. |
 | `shutdown` | `shutdownComplete(ShutdownSummary)` | Stops every machine and ends its sessions. Returns once they have stopped. |
 | `install(InstallRequest)` | `installed(InstallSummary)` | Installs a distribution. The reply comes when the installation has finished; meanwhile the daemon sends `installProgress` events. `InstallRequest` holds the catalog name, an optional name to install under, the user, the password as a `Secret`, and the Mac's locale. |
 | `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. From interface version 12, `checkInstall`, `install`, and `import` fail with `invalidSettings` while the settings have errors. |

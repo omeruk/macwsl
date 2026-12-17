@@ -34,6 +34,11 @@ PCI_HOST_GENERIC=y
 SERIAL_AMBA_PL011=y
 SERIAL_AMBA_PL011_CONSOLE=y
 SERIAL_EARLYCON=y
+# The power key, which stops a guest whose agent does not answer (docs/decisions/0031).
+GPIOLIB=y
+GPIO_PL061=y
+INPUT_EVDEV=y
+KEYBOARD_GPIO=y
 MODULES=n
 BLK_DEV_INITRD=y
 RD_GZIP=y

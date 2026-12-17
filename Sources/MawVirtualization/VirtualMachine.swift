@@ -24,7 +24,7 @@
             case error(MawError)
         }
 
-        /// How `stop(timeout:)` ended.
+        /// How `stop(within:)` ended.
         public enum StopOutcome: Sendable, Equatable {
             /// The virtual machine was not running.
             case alreadyStopped
@@ -38,7 +38,8 @@
         public enum StopRequest: Sendable, Equatable, CustomStringConvertible {
             /// The guest agent's `shutdown` request.
             case agent
-            /// Virtualization.framework's `requestStop()`, used when the agent cannot be reached.
+            /// Virtualization.framework's `requestStop()`, the guest's power key, used when the
+            /// agent cannot be asked.
             case stopRequest
             /// The guest powered off on its own while a request was outstanding.
             case guest
@@ -52,10 +53,10 @@
             }
         }
 
-        /// How long `stop(timeout:)` waits for a connection to the agent, which is normally
+        /// How long `stop(within:)` waits for a connection to the agent, which is normally
         /// already listening.
         static let agentShutdownConnectTimeout = Duration.seconds(1)
-        /// How long `stop(timeout:)` waits for the agent to acknowledge `shutdown`.
+        /// How long `stop(within:)` waits for the agent to acknowledge `shutdown`.
         static let agentShutdownReplyTimeout = Duration.seconds(2)
         /// How often `connectToAgent(timeout:)` retries while the agent is not listening yet.
         static let agentConnectRetryInterval = Duration.milliseconds(20)
@@ -236,16 +237,11 @@
 
         // MARK: Stopping
 
-        /// Stops the virtual machine, trying each of these in turn until the guest has stopped:
-        ///
-        /// 1. the guest agent's `shutdown` request, then up to `timeout` for the guest to power
-        ///    off;
-        /// 2. `requestStop()`, then up to `timeout` again;
-        /// 3. a forced stop.
-        ///
-        /// The console log records which step stopped the guest, and why earlier steps did not.
+        /// Stops the virtual machine. The guest is asked through its agent or, if the agent
+        /// cannot be asked, through its power key (`requestStop()`). Once `limit` has passed for
+        /// both together, it is stopped by force. The console log records what stopped it.
         @discardableResult
-        public func stop(timeout: Duration) async throws(MawError) -> StopOutcome {
+        public func stop(within limit: Duration) async throws(MawError) -> StopOutcome {
             guard machine != nil, state == .running || state == .starting else {
                 return .alreadyStopped
             }
@@ -263,54 +259,40 @@
                         "shutdown: the paused machine did not resume: \(error.description)")
                 }
             }
-            let clock = ContinuousClock()
+            // The limit does not count time in which the Mac sleeps, as `waitForStop` does not.
+            let clock = SuspendingClock()
             let start = clock.now
 
-            // 1. The agent.
-            var reasons: [String] = []
+            // Asking the guest.
+            var why = "the guest did not stop in time"
+            var request: StopRequest? = .agent
             do {
-                try await agentClient(connectTimeout: Self.agentShutdownConnectTimeout)
-                    .shutdown()
-                if await waitForStop(timeout: timeout) {
-                    return noteCleanStop(after: clock.now - start, via: .agent)
-                }
-                reasons.append(
-                    "the guest did not stop within \(timeout.milliseconds) ms of the agent's "
-                        + "acknowledgement")
+                try await agentClient(
+                    connectTimeout: Self.agentShutdownConnectTimeout,
+                    replyTimeout: Self.agentShutdownReplyTimeout
+                ).shutdown()
             } catch {
-                reasons.append("the agent could not be asked: \(error.description)")
-            }
-            guard let machine = self.machine else {
-                return noteCleanStop(after: clock.now - start, via: .guest)
-            }
-
-            // 2. Virtualization.framework's stop request.
-            var requested = false
-            if machine.canRequestStop {
-                do {
-                    try machine.requestStop()
-                    requested = true
+                why = "the agent could not be asked: \(error.description)"
+                guard self.machine != nil else {
+                    return noteCleanStop(after: clock.now - start, via: .guest)
+                }
+                console.note("shutdown: \(why)")
+                do throws(MawError) {
+                    try pressPowerKey()
+                    request = .stopRequest
                 } catch {
-                    reasons.append("the stop request failed: \(error.localizedDescription)")
+                    request = nil
+                    why += "; the stop request failed: \(error.description)"
                 }
-            } else {
-                reasons.append("the virtual machine cannot accept a stop request")
             }
-            if requested {
-                if await waitForStop(timeout: timeout) {
-                    console.note(
-                        "shutdown: the agent was not used: \(reasons.joined(separator: "; "))")
-                    return noteCleanStop(after: clock.now - start, via: .stopRequest)
-                }
-                reasons.append(
-                    "the guest did not stop within \(timeout.milliseconds) ms of the stop request")
+            if let request, await waitForStop(timeout: limit - (clock.now - start)) {
+                return noteCleanStop(after: clock.now - start, via: request)
             }
             guard let machine = self.machine else {
                 return noteCleanStop(after: clock.now - start, via: .guest)
             }
 
-            // 3. Forced.
-            let why = reasons.joined(separator: "; ")
+            // Forced.
             do {
                 try await withCheckedThrowingContinuation {
                     (continuation: CheckedContinuation<Void, any Error>) in
@@ -331,6 +313,20 @@
                 "\(self.name, privacy: .public): forced shutdown; \(why, privacy: .public)")
             didStop(.stopped)
             return .forced(after: elapsed)
+        }
+
+        /// Presses the guest's power key, which a running systemd-logind answers with an orderly
+        /// power-off, and returns at once. A guest that ignores the key goes on running.
+        public func pressPowerKey() throws(MawError) {
+            guard let machine, machine.canRequestStop else {
+                throw .vmFailed(reason: "the virtual machine cannot accept a stop request")
+            }
+            do {
+                try machine.requestStop()
+            } catch {
+                throw VirtualizationErrors.map(error, during: .stop)
+            }
+            console.note("the power key was pressed")
         }
 
         /// Stops the virtual machine at once, without asking the guest, for a machine whose
@@ -636,12 +632,16 @@
         private func waitForStop(timeout: Duration?) async -> Bool {
             guard machine != nil else { return true }
             let id = UUID()
-            if let timeout {
+            // Time in which the Mac sleeps does not count, since the guest stands still then.
+            let timer = timeout.map { timeout in
                 Task {
-                    try? await Task.sleep(for: timeout)
+                    guard (try? await Task.sleep(for: timeout, clock: .suspending)) != nil else {
+                        return
+                    }
                     stopWaiters.removeValue(forKey: id)?.resume(returning: false)
                 }
             }
+            defer { timer?.cancel() }
             return await withCheckedContinuation { continuation in
                 stopWaiters[id] = continuation
             }

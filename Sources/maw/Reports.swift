@@ -1,5 +1,6 @@
 import Foundation
 import MawCore
+import MawProtocol
 import MawXPC
 
 /// The text of `maw --status` and `maw --version`. Pure functions, so that the tests can
@@ -31,6 +32,13 @@ enum Reports {
         // docs/decisions/0029-settings.md, decision 4.
         if let settings = status.settings {
             lines += Self.settings(settings)
+        }
+        // docs/decisions/0031-stopping-a-busy-guest.md.
+        for machine in status.machines {
+            guard let packages = machine.unfinishedPackages, packages.count > 0 else { continue }
+            lines.append(
+                "warning: When \(machine.machine.name) started, dpkg reported unfinished packages: "
+                    + "\(packages.summary). To finish them, run in it: \(PackageAudit.remedy)")
         }
         lines.append("")
         if status.machines.isEmpty {

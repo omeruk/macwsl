@@ -326,4 +326,14 @@ private let peerDeadline = Duration.seconds(60)
         }
         withExtendedLifetime(peer) {}
     }
+
+    /// The daemon logs these errors, and a value that could not be decoded is the guest's.
+    @Test func aMalformedReplysTextIsSafeToLog() throws {
+        let reply = #"{"stopReady":{"obstacle":{"packageLock":{"path":"\u001b[2J\u0007"}}}}"#
+        let error = try #require(
+            #expect(throws: FrameError.self) { try ControlMessage(json: Array(reply.utf8)) })
+        let mapped = GuestAgentClient.map(.frame(error), during: "stopReadiness").description
+        #expect(mapped.unicodeScalars.allSatisfy { $0.value >= 0x20 }, "\(mapped)")
+        #expect(mapped.contains("?[2J?"), "\(mapped)")
+    }
 }

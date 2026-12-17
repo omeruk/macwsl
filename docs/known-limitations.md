@@ -20,39 +20,22 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
-## Fix branch: after phase 12's pull request D, before phase 12b
+## WP-00, pull request (b)
 
-- **A stop can force a distribution off in the middle of a package upgrade.**
-  - **Seen:** On 2026-11-10, with the phase 11b build, an idle stop interrupted Ubuntu's
-    automatic upgrade and left the owner's distribution with half-installed packages. It ran in
-    that state for five weeks, unnoticed, until `apt-get install` refused to run with "dpkg was
-    interrupted"; `dpkg --configure -a`, as root, repaired it.
-  - **Evidence:** The logs of the Mac and of the distribution, in UTC:
-    - 14:40:06: the last session ended;
-    - 14:40:41: unattended-upgrades started to upgrade 67 packages, among them systemd, udev,
-      and systemd-resolved;
-    - 14:41:09: dpkg's last line, `status half-installed systemd:arm64 255.4-1ubuntu8.17`;
-    - 14:41:09.905: `mawd.log`, `Ubuntu-24.04: no session for 60 s`;
-    - 14:41:20.215: `mawd.log`, `Ubuntu-24.04: stopped because it was idle; shutdown: forced
-      after 10309 ms`.
-
-    Five weeks later, `dpkg --audit` listed libnss-systemd, libpam-systemd, systemd-resolved,
-    and systemd-sysv as unpacked but not configured, udev as half configured, and pending
-    triggers for dbus, libc-bin, and man-db; `/var/lib/dpkg/updates` held the files `0000` to
-    `0024`, dated Nov 10 14:41.
-  - **Cause, still present:** The idle rule counts sessions, forwarded connections, and Mac
-    programs (`MachineRegistry.idleTimerFired` in `Sources/MawDaemonKit/MachineRegistry.swift`),
-    not work that the distribution does on its own. `VirtualMachine.stop(timeout:)` in
-    `Sources/MawVirtualization/VirtualMachine.swift` then waits 5 seconds after the agent's
-    request and 5 seconds after Virtualization.framework's
-    (`VirtualMachineHandle.stopTimeout`), and forces the machine off, whatever still runs in
-    it. `maw --terminate` and `maw --shutdown` stop a machine with the same limits. This was
-    read from the code of pull request D; the failure was not reproduced with it.
-  - **Until it is fixed:** `vmIdleTimeout = never` in `~/.mawconfig` prevents idle stops, but not
-    the forced end of a stop that the user requests. `dpkg --audit`, as root, prints nothing
-    when no package was left incomplete.
-  - **Phase:** A `fix/` branch of its own, opened right after pull request D merges and before
-    phase 12b, because the defect damages a user's distribution.
+- **A requested stop, or the daemon's exit, can interrupt a package upgrade.**
+  - **Seen:** An idle stop waits for an upgrade ([0031](decisions/0031-stopping-a-busy-guest.md)),
+    but `maw --terminate`, `maw --shutdown`, `mawd install`, `mawd uninstall`, and any other
+    SIGTERM to the daemon stop a busy distribution, and force it off after 100 seconds. At a
+    logout or shutdown of the Mac, macOS may wait for less than that; this is not measured.
+    `mawd install` and `mawd uninstall` print nothing while they wait, up to 130 seconds.
+  - **Evidence:** `MachineRegistry.terminate` and `shutdown` do not ask for the guest's readiness
+    (`Sources/MawDaemonKit/MachineRegistry.swift`).
+  - **Until it is fixed:** `maw -d <name> -u root -- lslocks -n -o COMMAND,PATH` shows a package
+    operation as a line that names `/var/lib/dpkg/lock-frontend` or `/var/lib/dpkg/lock`. `maw
+    --status` warns after a start in which dpkg reported unfinished packages.
+  - **Phase:** WP-00 of `prompts/quality-program.md`, pull request (b), which makes the commands
+    refuse unless `--force` is given. The daemon's own exit, such as at the end of the Mac's
+    session, stays open under finding M-01 until WP-10.
 
 ## Phase 12b: Hardening
 
@@ -543,22 +526,21 @@ from `main`.
     does.
 - **Some shutdowns soon after a boot take about 2.6 s.**
   - **Seen:** A few clean shutdowns through the agent, of machines that had booted shortly
-    before, took about 2.6 s, against about 0.3 to 1.0 s for the others. They stayed within the
-    daemon's limit (`VirtualMachineHandle.stopTimeout`) and did not fall back to
-    Virtualization.framework's stop request. The cause is not measured.
+    before, took about 2.6 s, against about 0.3 to 1.0 s for the others. They stay far within the
+    daemon's limit of 100 seconds. The cause is not measured.
   - **Evidence:** Phase 06a on 2026-11-08 (M1 Pro, macOS 27.0.1): two terminates of 2,676 ms,
     in the full integration run of part 5, and 2,564 ms, in the owner's third check, about 10 s
     after that machine's boot; and one shutdown of 2,683 ms in part 4c. Pull request #22,
     "Notes for reviewers".
   - **Also seen in phase 10:** In `measuresShutdown`, which terminates a machine about 150 to
     200 ms after its agent answers, while systemd is still starting services such as
-    `dbus.service`, some shutdowns took about 6.6 s: the guest did not power off within 5,000 ms
-    of the agent's acknowledgement, and the daemon ended it with the stop request, still
-    cleanly. In three development runs on 2026-12-06 this happened to 6 of 15 machines with
+    `dbus.service`, some shutdowns took about 6.6 s. The guest had not powered off 5,000 ms after
+    the agent's acknowledgement, and the log names the stop request that the daemon then sent.
+    The kernel of that time had no driver for the stop request's power key, so the guest powered
+    off by itself. In three development runs on 2026-12-06 this happened to 6 of 15 machines with
     Rosetta's share and 3 of 15 with `mawd serve --without-rosetta`, more often with the share
     in each run. The console logs show the share unmounted at once in every shutdown, and 15
-    runs each cannot show whether the share is a cause. The measurement prints how many
-    shutdowns ended with the stop request.
+    runs each cannot show whether the share is a cause.
   - **The owner's official run of phase 10** (2026-12-06, commit `c53810b`): 3 of 5 shutdowns
     with Rosetta's share and 2 of 5 with `mawd serve --without-rosetta` ended with the stop
     request, at about 6.0 to 6.6 s, against about 0.4 to 0.5 s for the others. Decision record

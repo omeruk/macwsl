@@ -176,14 +176,15 @@ import XPC
         #expect(try InterfaceCoding.decode(DaemonEvent.self, from: message, as: .client) == event)
     }
 
-    /// Version 15 adds `simulateSleep` and `simulatedSleep`
+    /// Version 16 adds `MachineStatus.unfinishedPackages`
+    /// (docs/decisions/0031-stopping-a-busy-guest.md). Version 15 added `simulateSleep` and `simulatedSleep`
     /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17). Version 12 added
     /// `setRosetta`, `rosettaSet`, each distribution's and the import's `rosetta`,
     /// `DaemonStatus.settings`, `SessionInfo.settingsWarnings`, and `PortForwarding.off`
     /// (docs/decisions/0029-settings.md); version 11 added `DaemonStatus.rosetta`
     /// (docs/decisions/0028-rosetta.md).
-    @Test func isInterfaceVersion15() {
-        #expect(DaemonInterface.version == 15)
+    @Test func isInterfaceVersion16() {
+        #expect(DaemonInterface.version == 16)
     }
 
     /// The simulated sleep's request, its result, and each refusal survive the coding, and each

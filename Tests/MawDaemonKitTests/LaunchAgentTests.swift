@@ -12,6 +12,8 @@ import Testing
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
             <plist version="1.0">
             <dict>
+            \t<key>ExitTimeOut</key>
+            \t<integer>110</integer>
             \t<key>Label</key>
             \t<string>dev.maw.mawd</string>
             \t<key>MachServices</key>
