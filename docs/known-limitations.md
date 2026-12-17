@@ -837,17 +837,34 @@ from `main`.
 - **An abort can read as a complete end when the connection's buffer is exactly full.**
   - **Seen:** A host that aborts after its whole `streamEnd` frame is written sends one more
     byte, which tells the agent the abort from the host's normal close. The write does not
-    wait, so the byte is lost if the connection's buffer has no room for a single byte. The
-    guest's server then reads a complete end instead of a reset. It has received all of the
-    host's data by then, but does not learn that the Mac's side failed and that the data it
-    sent may not have arrived. This needs a server in the guest and a client on the Mac that
-    both stop reading, and data that fills the buffer to the byte.
-  - **Evidence:** A test over a pair of local sockets, not kept: the guest reported a complete
-    end in 3 of 3 runs with no room left, and an abort in 3 of 3 runs with room for one byte.
-    Whether the buffer of a connection through Virtualization.framework can fill in this way
-    was not measured. `Sources/MawProtocol/ByteRelay.swift`, `abort()`.
+    wait, so the byte is lost if the connection's buffer has no room for a single byte, and
+    the agent's relay then ends as complete. This needs a server in the guest and a client on
+    the Mac that both stop reading, and data that fills the buffer to the byte.
+  - **Evidence:** A test over a pair of local sockets, not kept: the guest's relay reported a
+    complete end in 3 of 3 runs with no room left, and an abort in 3 of 3 runs with room for
+    one byte. Whether the buffer of a connection through Virtualization.framework can fill in
+    this way was not measured. `Sources/MawProtocol/ByteRelay.swift`, `abort()`.
   - **Phase:** None. A fix would have to keep the connection open after the abort until the
     byte is written, for a limited time.
+- **A server in the guest may not notice an abort that follows the host's end.**
+  - **Seen:** The agent passes the host's end on to the server as soon as it has decoded it.
+    When the daemon aborts after that, the agent resets its connection to the server, but a
+    server that has also ended its side has already read a normal end. It does not learn that
+    its last data may not have reached the Mac's client, and the agent logs nothing.
+  - **Evidence:** Found in the code review of the branch `fix/byte-relay-end-race`; read from
+    the code, not reproduced with TCP. `Sources/MawProtocol/ByteRelay.swift`,
+    `receiveFromStream()`; `Sources/MawAgentKit/ForwardingChannel.swift`.
+  - **Phase:** None.
+- **A Mac program run from Linux can exit with 0 although its output was cut short.**
+  - **Seen:** The client in the guest does not look at how the relays of the program's output
+    ended. If it cannot write the output, for example `pbpaste > file` on a full disk, and the
+    text is small enough that the Mac's side has already sent all of it, the client still
+    exits with the program's status and prints nothing. Decision record 0025, item 3, says
+    that the receiver reports such a failure.
+  - **Evidence:** Found in the code review of the branch `fix/byte-relay-end-race`; read from
+    the code, not reproduced. `Sources/MawAgentKit/MacClient.swift`, `startRelays(_:)` and the
+    handling of `macExited`.
+  - **Phase:** None.
 - **Rosetta on macOS 14 to 26 is not verified.**
   - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
     `availability` always answers `installed`. The install command that maw names on macOS 14
