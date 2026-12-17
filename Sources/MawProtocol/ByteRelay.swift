@@ -155,7 +155,8 @@ public final class ByteRelay: @unchecked Sendable {
     private let wakeWriter: OwnedDescriptor?
     private var unacknowledged: Ending?
     /// Set, under `lock`, once the plain socket's end is read, before the `streamEnd` frame is
-    /// written: from then on, the host may close the connection at any moment.
+    /// written: from then on, the host may close the connection at any moment, and a host's
+    /// abort sends its byte.
     private var sendingEnd = false
     /// Set, under `lock`, once the `streamEnd` frame is written in full: the guest's wait for
     /// the host's close starts only then, so that a write that the host holds back is never
@@ -276,11 +277,15 @@ public final class ByteRelay: @unchecked Sendable {
             aborted = true
             lock.broadcast()
             guard !closing else { return }
-            // After the host's own end, nothing may follow; one byte makes the guest read the
-            // abort as invalid stream bytes and so as a reset. Without it, a guest that already
-            // waits for the host's close would read the shutdown below as that close and report
-            // a complete end.
-            if role == .host, endWritten {
+            // One zero byte makes the guest read the abort as invalid stream bytes and so as a
+            // reset. Without it, a guest that has the host's whole end and waits for its close
+            // would read the shutdown below as that close and report a complete end. The
+            // sending direction writes the end without the lock and records it as written only
+            // afterwards, when the guest may long have read it, so the byte is sent from the
+            // moment that the end may be on its way. The byte may then land before the end's
+            // frame, inside it, or after it: no frame type is 0, and nothing may follow the
+            // end, so the guest never reads a complete end in any of these places.
+            if role == .host, sendingEnd {
                 var byte: UInt8 = 0
                 _ = maw_send(stream.rawValue, &byte, 1)
             }
