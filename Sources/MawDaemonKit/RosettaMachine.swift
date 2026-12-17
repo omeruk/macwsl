@@ -177,6 +177,7 @@
         var startSettings: SettingsFile? { active.startSettings }
         var shareState: MacShareState? { active.shareState }
         var featuresOff: [GuestFeature] { active.featuresOff }
+        var unfinishedPackages: PackageAudit? { active.unfinishedPackages }
 
         func openSessionConnection() async throws(MawError) -> OwnedDescriptor {
             try await active.openSessionConnection()
@@ -184,6 +185,14 @@
 
         func sample() async throws(MawError) -> GuestSample {
             try await active.sample()
+        }
+
+        func stopReadiness() async -> StopAnswer {
+            await active.stopReadiness()
+        }
+
+        func pressPowerKey() async throws(MawError) {
+            try await active.pressPowerKey()
         }
 
         func stop() async -> String {

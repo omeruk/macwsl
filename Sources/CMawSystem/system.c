@@ -1226,6 +1226,17 @@ int maw_clear_clock_correction(void) {
 #endif
 }
 
+int maw_is_locked(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        return errno == ENOENT ? 0 : -errno;
+    }
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0};
+    int result = fcntl(fd, F_GETLK, &lock) == 0 ? lock.l_type != F_UNLCK : -errno;
+    close(fd);
+    return result;
+}
+
 static int mount_virtiofs(const char *tag, int directory, const char *options,
                           unsigned long flags) {
 #if defined(__linux__)

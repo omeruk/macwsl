@@ -32,6 +32,7 @@ final class TestAgent: Sendable {
         maximumConnections: Int = 64, system: GuestSystem = .testing(),
         processDirectory: String = "/nonexistent/proc",
         settings: BootSettings = BootSettings(), clock: GuestClock = GuestClock(),
+        readiness: StopReadiness = .live,
         dialBack: @escaping @Sendable () throws(DialBackError) -> OwnedDescriptor = {
             () throws(DialBackError) -> OwnedDescriptor in
             throw .connectFailed(SystemError("connect", code: ECONNREFUSED))
@@ -42,7 +43,7 @@ final class TestAgent: Sendable {
             configuration: AgentConfiguration(
                 maximumConnections: maximumConnections, requestTimeout: peerDeadline,
                 system: system, dialBack: dialBack, processDirectory: processDirectory,
-                settings: settings, clock: clock
+                settings: settings, clock: clock, readiness: readiness
             ) {
                 requests.increment()
             })

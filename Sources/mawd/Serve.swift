@@ -369,7 +369,8 @@ struct Serve: AsyncParsableCommand {
             for await number in signals.signals {
                 log.notice("received signal \(number); stopping every machine")
                 await service.cancelOperations()
-                let summary = await registry.shutdown(reason: "the maw daemon is stopping")
+                let summary = await registry.shutdown(
+                    reason: "the maw daemon is stopping", forGood: true)
                 log.notice(
                     "stopped \(summary.stoppedMachines.count) machines and "
                         + "\(summary.endedSessions) sessions; exiting")

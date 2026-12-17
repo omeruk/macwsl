@@ -1,7 +1,7 @@
 # Host and guest agent protocol
 
 The host (`mawd`, and the client library in `MawProtocol`) talks to the guest agent,
-`maw-agent`, over vsock. This document specifies protocol version **13**. The code is in
+`maw-agent`, over vsock. This document specifies protocol version **14**. The code is in
 `Sources/MawProtocol` (both sides) and `Sources/MawAgentKit` (the agent). Version 2 added the
 user a session runs as, its program (a command, a shell command line, or a login shell), its
 locale, and the input window, with which `signal` and `resize` overtake queued standard input
@@ -27,7 +27,9 @@ and open requests: `macStart`'s programs `clipboard` and `open`, `macAccepted` a
 ([0026](decisions/0026-clipboard-and-open.md)). Version 13 adds `setClock`, its `clockSet`
 reply, and `clockFailed`; `agentInfo`'s `featuresOff` and `swapActive`; `sampled`'s
 `defaultUser`; and the refusal `switchedOffInGuest`
-([0030](decisions/0030-guest-settings-and-lifecycle.md)).
+([0030](decisions/0030-guest-settings-and-lifecycle.md)). Version 14 adds `stopReadiness` and
+`packageAudit`, their replies `stopReady` and `packagesAudited`, and the errors `readinessFailed`
+and `auditFailed` ([0031](decisions/0031-stopping-a-busy-guest.md)).
 
 ## Transport
 
@@ -124,6 +126,8 @@ names, missing required fields, and wrong types are protocol errors.
 | `info` | none | `agentInfo` |
 | `sample` | none | `sampled`, or `error` (`sampleFailed`); see [Sample](#sample) |
 | `setClock` | `nanoseconds`: i64, the Mac's time since 1970 | `clockSet`, or `error` (`clockFailed`) |
+| `stopReadiness` | none | `stopReady`, or `error` (`readinessFailed`) |
+| `packageAudit` | none | `packagesAudited`, or `error` (`auditFailed`) |
 | `shutdown` | none | `shutdownAcknowledged`, or `error` (`shutdownFailed`) |
 | `dialBack` | `nonce`: 64 lowercase hexadecimal digits, the 32 bytes of the nonce | `dialedBack`, or `error` (`dialBackFailed`); see [Dial-back](#dial-back) |
 | `forwarding` | none; only on a connection that the agent dialed | `listeners`, then the channel; or `error` (`busy`, `protocolViolation`); see [Forwarding](#forwarding) |
@@ -160,6 +164,8 @@ TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO SYS`.
 | `dialedBack` | none | Reply to `dialBack`: the agent has connected to the host and sends the nonce first on that connection. |
 | `sampled` | `memoryTotalBytes`: u64, `memoryAvailableBytes`: u64, optional `ipv4Address`: string, `defaultUser`: string | Reply to `sample`; see [Sample](#sample). |
 | `clockSet` | `offsetNanoseconds`: i64, the Mac's time less the guest's; `adjusted`: bool | Reply to `setClock`. The agent steps the clock, and `adjusted` is true, when it was more than 25 ms off; after a step it also clears the kernel's frequency correction and remaining offset with `adjtimex`, and a failure of that is only logged. |
+| `stopReady` | optional `obstacle`: one of `{"packageLock": {"path": string}}`, with `/var/lib/dpkg/lock-frontend` or `/var/lib/dpkg/lock`; `{"unattendedUpgrade": {}}`; `{"inhibitor": {"who": string, "why": string}}` | Reply to `stopReadiness`: what a stop would interrupt; absent when the guest is not busy. |
+| `packagesAudited` | optional `audit`: `count`: int, and `packages`: at most 16 package names | Reply to `packageAudit`: the packages that `dpkg --audit` reports; absent while a package operation runs. A name with other characters than a Debian package name's, or a `count` below the number of names, is a protocol violation. |
 | `listeners` | `listeners`: at most 1,024 objects `{"address": "anyIPv4" \| "anyIPv6" \| "loopbackIPv4" \| "loopbackIPv6", "port": u16}`, ports from 1 to 65535, no two alike | On the forwarding channel: the guest's TCP listeners on `0.0.0.0`, `::`, `127.0.0.1`, and `::1`, all of them, once when the channel opens and whenever they change. |
 | `connectFailed` | `id`: u32, `reason`: string of at most 256 bytes | On the forwarding channel: `connect` with `id` failed before any dial. The host does not log the reason. |
 | `foregroundProgram` | `id`: u32, optional `processGroup`: i32, optional `name`: string | Reply to `foregroundQuery` with its `id`. `processGroup` is present exactly when a program other than the shell is in the foreground; `name` is its leader's command name, absent when the leader has exited. A `name` without `processGroup` is a protocol violation. |
@@ -179,6 +185,8 @@ Error codes:
 | `userNotFound` | The requested user, or the default user that `/etc/maw.conf` names, is not in `/etc/passwd`. `user` names it. | `userNotFound` |
 | `sampleFailed` | The agent could not read its memory figures for `sample`: `/proc/meminfo` cannot be read, has no `MemTotal` or no `MemAvailable`, or reports more available memory than its total. The message says which. | `guestAgentFailed` |
 | `clockFailed` | The time of `setClock` is out of range, or the kernel refused it. | `guestAgentFailed` |
+| `readinessFailed` | The agent could not tell whether the guest is busy: a lock, `/proc`, or logind's inhibitors could not be read within 400 ms. The host counts that as busy. | `guestAgentFailed` |
+| `auditFailed` | `dpkg --audit` failed or did not end within 30 seconds. | `guestAgentFailed` |
 | `dialBackFailed` | The agent could not connect to the host for `dialBack`: no source port below 1024 was free, binding one failed, or the connection failed or did not complete within 2 seconds. The message says which. | `sessionDialBackFailed` |
 
 ## Dial-back
@@ -703,15 +711,17 @@ Hosts do not depend on that line: `mawd` retries the connection until the agent 
 
 ## Shutdown
 
-The host's `VirtualMachine.stop(timeout:)` tries, in order:
+The host's `VirtualMachine.stop(within:)` has one limit for the whole stop: 100 seconds for a
+distribution and 10 for the initramfs machine. It
 
-1. the agent's `shutdown` request, then waits up to `timeout` for the VM to stop;
-2. Virtualization.framework's `requestStop()`, and waits again;
-3. a forced stop.
+1. sends the agent's `shutdown` request, with 1 second for the connection and 2 for the reply;
+2. if the agent does not answer or refuses, presses the guest's power key with
+   Virtualization.framework's `requestStop()`, which systemd-logind answers with an orderly
+   power-off;
+3. stops the VM by force once the limit has passed.
 
 The console log records the result: `shutdown: clean after <n> ms via the guest agent`,
-`via a stop request` (with the reason the agent was not used), or `shutdown: forced after
-<n> ms` with the reasons. In the guest, `shutdown` makes the agent send SIGUSR2 to `init`
+`via a stop request`, or `shutdown: forced after <n> ms`, and why the agent was not used. In the guest, `shutdown` makes the agent send SIGUSR2 to `init`
 (see `docs/decisions/0005-init-supervises-the-agent.md`).
 
 ## Versioning

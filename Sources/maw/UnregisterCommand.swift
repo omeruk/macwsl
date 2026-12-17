@@ -54,7 +54,9 @@ struct UnregisterCommand {
                 throw MawError.unregisterDeclined(stored)
             }
         }
-        let summary = try await client.unregister(stored)
+        let summary = try await StopProgress.reporting(StopProgress.stopping(stored.rawValue)) {
+            try await client.unregister(stored)
+        }
         if let newDefault = summary.newDefault {
             report("\(newDefault) is now the default distribution.")
         }

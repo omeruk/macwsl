@@ -94,6 +94,42 @@ public struct GuestAgentClient: Sendable {
         }
     }
 
+    /// Asks whether a stop would interrupt work that the guest does by itself. The whole request,
+    /// its connection included, takes at most `limit`.
+    public func stopReadiness(within limit: Duration) async throws(MawError) -> StopObstacle? {
+        let deadline = ContinuousClock.now + limit
+        let descriptor = try await connect()
+        return try await runOnDedicatedThread { () throws(MawError) -> StopObstacle? in
+            try Self.mapErrors(during: "stopReadiness") { () throws(ConnectionError) in
+                let connection = try Self.open(
+                    descriptor, sending: .stopReadiness, timeout: deadline - .now)
+                let reply = try Self.reply(
+                    on: connection, timeout: deadline - .now, to: "stopReadiness")
+                guard case .stopReady(let obstacle) = reply else {
+                    throw .unexpectedMessage("expected stopReady, received \(reply.name)")
+                }
+                return obstacle
+            }
+        }
+    }
+
+    /// Asks which packages an interrupted package operation left unfinished; `nil` while a
+    /// package operation runs.
+    public func packageAudit() async throws(MawError) -> PackageAudit? {
+        let descriptor = try await connect()
+        let timeout = replyTimeout
+        return try await runOnDedicatedThread { () throws(MawError) -> PackageAudit? in
+            try Self.mapErrors(during: "packageAudit") { () throws(ConnectionError) in
+                let connection = try Self.open(descriptor, sending: .packageAudit, timeout: timeout)
+                let reply = try Self.reply(on: connection, timeout: timeout, to: "packageAudit")
+                guard case .packagesAudited(let audit) = reply else {
+                    throw .unexpectedMessage("expected packagesAudited, received \(reply.name)")
+                }
+                return audit
+            }
+        }
+    }
+
     /// Asks the guest to power off. Returns once the agent has acknowledged; the virtual
     /// machine stops shortly after.
     public func shutdown() async throws(MawError) {
@@ -252,13 +288,20 @@ public struct GuestAgentClient: Sendable {
                 return .userNotFound(agentError.user ?? "", distribution: guestName)
             case .dialBackFailed:
                 return .sessionDialBackFailed(reason: agentError.message)
-            case .protocolViolation, .shutdownFailed, .busy, .sampleFailed, .clockFailed:
-                return .guestAgentFailed(reason: "\(request): \(agentError.message)")
+            case .protocolViolation, .shutdownFailed, .busy, .sampleFailed, .clockFailed,
+                .readinessFailed, .auditFailed:
+                return .guestAgentFailed(reason: "\(request): \(shown(agentError.message))")
             }
         case .timedOut(let what):
             return .guestAgentUnavailable(reason: "\(request): timed out waiting for \(what)")
         case .frame, .closed, .system, .unexpectedMessage:
-            return .guestAgentFailed(reason: "\(request): \(error)")
+            return .guestAgentFailed(reason: "\(request): \(shown("\(error)"))")
         }
+    }
+
+    /// A text that can hold the guest's own, such as an error's message or a value that could not
+    /// be decoded, made safe for the daemon's log and the terminal.
+    private static func shown(_ text: String) -> String {
+        DisplayableText.make(text, replacement: "?", byteLimit: 500)
     }
 }

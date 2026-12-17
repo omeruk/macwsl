@@ -1,6 +1,7 @@
 #if os(macOS)
     import Foundation
     import MawCore
+    import MawProtocol
 
     /// The XPC interface between `mawd` and its clients. docs/daemon.md specifies it.
     ///
@@ -8,7 +9,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 15
+        public static let version: UInt32 = 16
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -469,12 +470,17 @@
         /// The share the machine started with; `nil` for one without a share of its own, such
         /// as the initramfs machine. Interface version 13.
         public var share: MacShareState?
+        /// The packages that dpkg reported unfinished after the machine's start, if any.
+        /// Interface version 16.
+        public var unfinishedPackages: PackageAudit?
 
         public init(
             machine: MachineID, state: State, uptimeMilliseconds: UInt64?, cpuCount: Int,
-            memoryBytes: UInt64, sessionCount: Int, share: MacShareState? = nil
+            memoryBytes: UInt64, sessionCount: Int, share: MacShareState? = nil,
+            unfinishedPackages: PackageAudit? = nil
         ) {
             self.share = share
+            self.unfinishedPackages = unfinishedPackages
             self.machine = machine
             self.state = state
             self.uptimeMilliseconds = uptimeMilliseconds

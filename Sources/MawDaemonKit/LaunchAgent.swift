@@ -105,6 +105,8 @@
                 "ProgramArguments": arguments,
                 "MachServices": [label: true],
                 "ProcessType": "Interactive",
+                // Without it, launchd ends the daemon before a slow distribution has stopped.
+                "ExitTimeOut": Int(StopLimits.daemonExit.components.seconds),
                 "StandardOutPath": logFile.path(percentEncoded: false),
                 "StandardErrorPath": logFile.path(percentEncoded: false),
             ]

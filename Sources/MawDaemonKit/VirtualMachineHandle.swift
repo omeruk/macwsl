@@ -10,8 +10,16 @@
     public final class VirtualMachineHandle: MachineHandle {
         /// How long `start()` waits for the guest agent after the virtual machine starts.
         static let agentReadyTimeout = Duration.seconds(30)
-        /// How long `stop()` waits for the guest after each request to power off.
-        static let stopTimeout = Duration.seconds(5)
+        /// How long `stop()` waits for the guest to power off before it stops it by force. The
+        /// initramfs machine runs no services that could take longer.
+        static func stopLimit(of machine: MachineID) -> Duration {
+            if case .distribution = machine { StopLimits.distribution } else { .seconds(10) }
+        }
+        /// The same after a start whose agent did not answer, before its error is reported.
+        static let failedStartStopLimit = Duration.seconds(10)
+        /// How long `stopReadiness()` takes at most. Under load, when an answer comes late, a
+        /// stop does the most harm.
+        static let readinessLimit = Duration.milliseconds(500)
         /// How long the connection for a session's `dialBack` request may take.
         static let connectTimeout = Duration.seconds(5)
         /// How long `sample()` waits for the connection, and then for the reply.
@@ -76,6 +84,7 @@
             return file
         }
         public var featuresOff: [GuestFeature] { boot.withLock { $0.featuresOff } }
+        public var unfinishedPackages: PackageAudit? { boot.withLock { $0.unfinishedPackages } }
         private let fileAtStart: SettingsFile?
         public let activity: MachineActivity? = MachineActivity()
         /// `localhostForwarding = false` at the machine's start.
@@ -97,8 +106,11 @@
         private let boot = OSAllocatedUnfairLock(
             initialState: (
                 kernelRelease: String?.none, milliseconds: UInt64?.none, macShareMounted: false,
-                featuresOff: [GuestFeature](), swapFailed: false
+                featuresOff: [GuestFeature](), swapFailed: false,
+                unfinishedPackages: PackageAudit?.none
             ))
+        /// The question about unfinished packages after a distribution's start.
+        private let packageAudit = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
         private let log: DaemonLog
         /// For the measurements only: `sample()` sends `info` instead (`mawd serve
         /// --sample-with-info`).
@@ -428,7 +440,7 @@
                     ForegroundAnswer.displayableName(info.kernelRelease),
                     UInt64(max(0, milliseconds)),
                     info.macShareMounted, info.featuresOff,
-                    (fileAtStart?.settings.swap.bytes ?? 0) > 0 && !info.swapActive
+                    (fileAtStart?.settings.swap.bytes ?? 0) > 0 && !info.swapActive, nil
                 )
             }
             log.notice("\(machine): agent ready after \(milliseconds) ms")
@@ -451,6 +463,7 @@
                 // Beside the first session, which does not wait for it: the kernel command line
                 // set the clock in whole seconds only (decision record 0030, decision 9).
                 Task { await setClock() }
+                startPackageAudit()
             }
         }
 
@@ -587,6 +600,7 @@
         /// once and every forwarded connection is reset.
         private func stopForwarding() async {
             forwardingEnded.withLock { $0 = true }
+            packageAudit.withLock { $0 }?.cancel()
             let running = forwarder.withLock { current in
                 defer { current = nil }
                 return current
@@ -609,14 +623,53 @@
             return try await client.sample()
         }
 
+        public func stopReadiness() async -> StopAnswer {
+            // The initramfs machine does nothing by itself.
+            guard case .distribution = machine else { return .notBusy }
+            return await StopAnswer.asking(
+                virtualMachine.agentClient(connectTimeout: Self.readinessLimit),
+                within: Self.readinessLimit)
+        }
+
+        public func pressPowerKey() async throws(MawError) {
+            try await virtualMachine.pressPowerKey()
+        }
+
+        /// Asks for unfinished packages beside the sessions, and warns in the log.
+        private func startPackageAudit() {
+            let client = virtualMachine.agentClient(
+                connectTimeout: Self.connectTimeout, replyTimeout: .seconds(40))
+            let task = Task { [machine, log, boot] in
+                do throws(MawError) {
+                    let found = try await PackageAuditing.result(clock: ContinuousClock()) {
+                        () throws(MawError) in try await client.packageAudit()
+                    }
+                    guard let found, found.count > 0 else { return }
+                    boot.withLock { $0.unfinishedPackages = found }
+                    log.error(
+                        "\(machine): dpkg reports unfinished packages: \(found.summary); "
+                            + "\(PackageAudit.remedy) finishes them")
+                } catch {
+                    log.notice(
+                        "\(machine): its packages were not checked: \(error.description)")
+                }
+            }
+            packageAudit.withLock { $0 = task }
+            if forwardingEnded.withLock({ $0 }) { task.cancel() }
+        }
+
         public func stop() async -> String {
+            await stop(within: Self.stopLimit(of: machine))
+        }
+
+        private func stop(within limit: Duration) async -> String {
             stopRequested.withLock { $0 = true }
             await stopForwarding()
             await stopMacPrograms()
             await stopDNS()
             let description: String
             do {
-                switch try await virtualMachine.stop(timeout: Self.stopTimeout) {
+                switch try await virtualMachine.stop(within: limit) {
                 case .alreadyStopped:
                     description = "it had already stopped"
                 case .clean(let elapsed, let request):
@@ -732,7 +785,7 @@
                     }
                     guard case .guestAgentUnavailable = error, ContinuousClock.now < deadline
                     else {
-                        _ = await stop()
+                        _ = await stop(within: Self.failedStartStopLimit)
                         throw error
                     }
                 }

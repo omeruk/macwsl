@@ -46,6 +46,8 @@ public struct AgentConfiguration: Sendable {
     public var sessionHold: SessionHold?
     /// Sets the wall clock, in nanoseconds since 1970; tests supply their own.
     public var clock: GuestClock
+    /// Where `stopReadiness` and `packageAudit` look.
+    public var readiness: StopReadiness
 
     public init(
         maximumConnections: Int = AgentProtocol.maximumConnections,
@@ -63,6 +65,7 @@ public struct AgentConfiguration: Sendable {
         settings: BootSettings = BootSettings(),
         sessionHold: SessionHold? = nil,
         clock: GuestClock = GuestClock(),
+        readiness: StopReadiness = .live,
         powerOff: @escaping @Sendable () throws(SystemError) -> Void
     ) {
         self.forwarding = forwarding
@@ -71,6 +74,7 @@ public struct AgentConfiguration: Sendable {
         self.settings = settings
         self.sessionHold = sessionHold
         self.clock = clock
+        self.readiness = readiness
         self.maximumConnections = maximumConnections
         self.requestTimeout = requestTimeout
         self.system = system
@@ -279,6 +283,20 @@ public final class AgentServer: @unchecked Sendable {
                 let reason = "clock_settime: \(SystemError.message(for: error))"
                 connection.enqueue(.control(.error(AgentError(.clockFailed, reason))))
             }
+        case .stopReadiness:
+            do {
+                connection.enqueue(
+                    .control(.stopReady(obstacle: try configuration.readiness.obstacle())))
+            } catch {
+                connection.enqueue(.control(.error(AgentError(.readinessFailed, error.reason))))
+            }
+        case .packageAudit:
+            do {
+                connection.enqueue(
+                    .control(.packagesAudited(try configuration.readiness.unfinishedPackages())))
+            } catch {
+                connection.enqueue(.control(.error(AgentError(.auditFailed, error.reason))))
+            }
         case .shutdown:
             logger.notice("shutdown requested; powering off")
             do {
@@ -342,8 +360,8 @@ public final class AgentServer: @unchecked Sendable {
             return nil
         default:
             throw .unexpectedMessage(
-                "expected a request (exec, info, sample, setClock, shutdown, dialBack, forwarding, "
-                    + "dns, or interop), received \(request.name)")
+                "expected a request (exec, info, sample, setClock, stopReadiness, packageAudit, "
+                    + "shutdown, dialBack, forwarding, dns, or interop), received \(request.name)")
         }
         try connection.flush(until: .now + configuration.requestTimeout)
         return nil

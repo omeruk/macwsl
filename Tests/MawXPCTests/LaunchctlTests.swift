@@ -38,6 +38,13 @@ import Testing
         #expect(result.status == 128 + SIGTERM)
     }
 
+    /// launchd waits up to `ExitTimeOut` for the daemon to stop its distributions; a shorter
+    /// limit here would fail `mawd install` and `mawd uninstall` while it does.
+    @Test func waitsLongerThanLaunchdGivesTheDaemon() {
+        #expect(Launchctl.timeout > StopLimits.daemonExit)
+        #expect(Launchctl.removalTimeout > StopLimits.daemonExit)
+    }
+
     /// `bootout` returns while launchd still lists the job; the wait ends once it does not. The
     /// timeout of 60 s, on a running clock, is longer than any stall of the cooperative pool,
     /// which delays the polls while the clock runs on (docs/known-limitations.md). A wait that

@@ -80,6 +80,9 @@ distribution when maw updates it.
    Mac's ([0030](0030-guest-settings-and-lifecycle.md), decision 19). The ordering stays, for a
    user who starts it.
 
+   Since 2026-12-15, a distribution has 100 seconds to power off, not 5, and the stop request is
+   used only when the agent cannot be asked ([0031](0031-stopping-a-busy-guest.md)).
+
 ## Measurements
 
 Median of 5 runs, M1 Pro, 2026-10-22.

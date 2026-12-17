@@ -214,14 +214,16 @@ struct Maw: AsyncParsableCommand {
         print(Reports.status(try await client.status()), terminator: "")
     }
 
-    /// `--shutdown`. Prints nothing, as `wsl.exe` does. Without a running daemon, nothing runs,
+    /// `--shutdown`. Prints nothing unless it takes long, as `wsl.exe` does. Without a running daemon, nothing runs,
     /// and the daemon is not started only to be told so.
     static func shutDown() async throws {
         let label = DaemonInterface.label()
         guard DaemonClient.isRunning(label: label) else { return }
         let client = try await DaemonClient.connect(label: label)
         defer { client.close() }
-        _ = try await client.shutdown()
+        _ = try await StopProgress.reporting(StopProgress.stopping("each distribution")) {
+            try await client.shutdown()
+        }
     }
 
     /// `--list` without `--online`. The daemon owns the distributions and their machines, so
@@ -249,13 +251,16 @@ struct Maw: AsyncParsableCommand {
         try await client.setInterop(name, enabled: enabled)
     }
 
-    /// `--terminate`. Prints nothing, and returns once the machine has stopped. Unlike
+    /// `--terminate`. Prints nothing unless it takes long, and returns once the machine has
+    /// stopped. Unlike
     /// `--shutdown`, it starts the daemon if it does not run, because the daemon checks the
     /// name; a distribution that is installed but not running then succeeds at once.
     static func terminate(_ name: DistroName) async throws {
         let client = try await DaemonClient.connect()
         defer { client.close() }
-        try await client.terminate(name)
+        _ = try await StopProgress.reporting(StopProgress.stopping(name.rawValue)) {
+            try await client.terminate(name)
+        }
     }
 
     /// `--version`: maw, the daemon if it runs, and the installed guest files.

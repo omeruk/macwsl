@@ -36,6 +36,14 @@
         /// connection of its own, within about a second. Takes no lease and starts nothing.
         func sample() async throws(MawError) -> GuestSample
 
+        /// Asks the guest whether a stop would interrupt work that it does by itself
+        /// (docs/decisions/0031-stopping-a-busy-guest.md), within half a second.
+        func stopReadiness() async -> StopAnswer
+
+        /// Presses the guest's power key, as `VZVirtualMachine.requestStop()` does, and returns
+        /// at once. A guest that still works stops in order; nothing is forced.
+        func pressPowerKey() async throws(MawError)
+
         /// Stops the machine cleanly, or forcibly if the guest does not power off in time.
         /// Returns once it has stopped, with a description of how for the log.
         func stop() async -> String
@@ -62,6 +70,9 @@
         /// The features that the distribution's `/etc/maw.conf` turned off at this start, as the
         /// guest reported them: for display only.
         var featuresOff: [GuestFeature] { get }
+        /// The packages that dpkg reported unfinished after this start, or `nil` while nothing is
+        /// known: for display only.
+        var unfinishedPackages: PackageAudit? { get }
 
         /// Sets the guest's clock from the Mac's, as after a start, and returns what the agent
         /// did; `nil` if it could not be asked, which is logged.
@@ -80,6 +91,29 @@
         func pauseEnded() async
     }
 
+    /// A guest's answer to the question whether it may be stopped.
+    public enum StopAnswer: Equatable, Sendable {
+        case notBusy
+        case busy(StopObstacle)
+        /// The agent cannot tell, or refuses the question: counts as busy.
+        case unclear(MawError)
+        /// No answer in time: counts as busy as well, since a guest under the load of an upgrade
+        /// is the one that answers late.
+        case unanswered(MawError)
+
+        /// Asks the agent, which has `limit` to answer.
+        static func asking(
+            _ client: GuestAgentClient, within limit: Duration
+        ) async -> StopAnswer {
+            do throws(MawError) {
+                return try await client.stopReadiness(within: limit).map(busy) ?? .notBusy
+            } catch {
+                if case .guestAgentUnavailable = error { return .unanswered(error) }
+                return .unclear(error)
+            }
+        }
+    }
+
     extension MachineHandle {
         public var forwarding: PortForwarding? { nil }
         public func interopSwitchedOff() async {}
@@ -88,6 +122,11 @@
         public var startSettings: SettingsFile? { nil }
         public var shareState: MacShareState? { nil }
         public var featuresOff: [GuestFeature] { [] }
+        public var unfinishedPackages: PackageAudit? { nil }
+        public func stopReadiness() async -> StopAnswer { .notBusy }
+        public func pressPowerKey() async throws(MawError) {
+            throw .vmFailed(reason: "this machine has no power key")
+        }
         public func setClock() async -> ClockAdjustment? { nil }
         public func checkClock() async -> Result<ClockAdjustment, MawError> {
             .failure(.guestAgentUnavailable(reason: "this machine has no clock to check"))
