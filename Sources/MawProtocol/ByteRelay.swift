@@ -284,7 +284,9 @@ public final class ByteRelay: @unchecked Sendable {
             // afterwards, when the guest may long have read it, so the byte is sent from the
             // moment that the end may be on its way. The byte may then land before the end's
             // frame, inside it, or after it: no frame type is 0, and nothing may follow the
-            // end, so the guest never reads a complete end in any of these places.
+            // end, so the guest never reads a complete end in any of these places. The write
+            // does not wait: with the connection's buffer exactly full, the byte is lost
+            // (docs/known-limitations.md).
             if role == .host, sendingEnd {
                 var byte: UInt8 = 0
                 _ = maw_send(stream.rawValue, &byte, 1)

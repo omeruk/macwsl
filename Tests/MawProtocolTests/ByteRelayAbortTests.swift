@@ -73,6 +73,28 @@ import Testing
         #expect(guest.wait() == .aborted)
     }
 
+    /// The byte can also arrive before bytes of the frame, when the two writes run at once,
+    /// which `HeldEnd` does not show, because it goes on only after the shutdown. The places
+    /// 0 to 4 give the same six bytes.
+    @Test(arguments: [0, 5])
+    func aZeroByteInTheHostsEndIsAResetForTheGuest(position: Int) throws {
+        let (plain, server) = try Helpers.pair()
+        let (stream, host) = try Helpers.pair()
+        let guest = Helpers.Ending()
+        let guestsEnd = Helpers.Ending()
+        try #require(
+            ByteRelay.start(
+                .socket(plain), stream: stream, role: .guest(closeWaitLimit: .seconds(60)),
+                sentEnd: { guestsEnd.report(.completed) }, finished: guest.report) != nil)
+        _ = shutdown(server.rawValue, Int32(SHUT_WR))
+        try #require(guestsEnd.wait() != nil)
+        var bytes = FramedStream.endFrame
+        bytes.insert(0, at: position)
+        try writeAll(bytes, to: host.rawValue)
+        _ = shutdown(host.rawValue, Int32(SHUT_RDWR))
+        #expect(guest.wait() == .aborted)
+    }
+
     /// What the host sends in the same cases: the part of the frame, then one zero byte.
     @Test(arguments: 0...5)
     func anAbortSendsOneByteOnceTheEndHasBegun(bytesSent: Int) throws {
