@@ -834,6 +834,20 @@ from `main`.
 
 ## No phase yet
 
+- **An abort can read as a complete end when the connection's buffer is exactly full.**
+  - **Seen:** A host that aborts after its whole `streamEnd` frame is written sends one more
+    byte, which tells the agent the abort from the host's normal close. The write does not
+    wait, so the byte is lost if the connection's buffer has no room for a single byte. The
+    guest's server then reads a complete end instead of a reset. It has received all of the
+    host's data by then, but does not learn that the Mac's side failed and that the data it
+    sent may not have arrived. This needs a server in the guest and a client on the Mac that
+    both stop reading, and data that fills the buffer to the byte.
+  - **Evidence:** A test over a pair of local sockets, not kept: the guest reported a complete
+    end in 3 of 3 runs with no room left, and an abort in 3 of 3 runs with room for one byte.
+    Whether the buffer of a connection through Virtualization.framework can fill in this way
+    was not measured. `Sources/MawProtocol/ByteRelay.swift`, `abort()`.
+  - **Phase:** None. A fix would have to keep the connection open after the abort until the
+    byte is written, for a limited time.
 - **Rosetta on macOS 14 to 26 is not verified.**
   - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
     `availability` always answers `installed`. The install command that maw names on macOS 14
