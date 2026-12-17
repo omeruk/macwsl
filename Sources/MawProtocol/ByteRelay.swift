@@ -142,6 +142,7 @@ public final class ByteRelay: @unchecked Sendable {
     private let finished: @Sendable (Ending) -> Void
     /// Called once the direction from the plain side has written its `streamEnd` frame.
     private let sentEnd: (@Sendable () -> Void)?
+    private let send: Send
     private var running = 2
     private var aborted = false
     /// Set by `finishSending()`: an inherited reader stops and sends its end.
@@ -169,9 +170,11 @@ public final class ByteRelay: @unchecked Sendable {
 
     private init(
         plain: Plain, stream: OwnedDescriptor, role: Role, bufferSize: Int,
-        sentEnd: (@Sendable () -> Void)?, finished: @escaping @Sendable (Ending) -> Void
+        sentEnd: (@Sendable () -> Void)?, send: @escaping Send,
+        finished: @escaping @Sendable (Ending) -> Void
     ) {
         self.sentEnd = sentEnd
+        self.send = send
         var wake: [Int32] = [-1, -1]
         if plain.kind == .inherited, plain.reader != nil, maw_pipe(&wake) == 0 {
             _ = maw_set_nonblocking(wake[1])
@@ -214,6 +217,21 @@ public final class ByteRelay: @unchecked Sendable {
         bufferSize: Int = defaultBufferSize, sentEnd: (@Sendable () -> Void)? = nil,
         finished: @escaping @Sendable (Ending) -> Void
     ) -> ByteRelay? {
+        start(
+            plain, stream: stream, role: role, bufferSize: bufferSize, sentEnd: sentEnd,
+            send: { maw_send($0, $1, $2) }, finished: finished)
+    }
+
+    /// Writes bytes to a descriptor and returns how many, or -1 with `errno`, as `write(2)`.
+    typealias Send = @Sendable (Int32, UnsafeRawPointer, Int) -> Int
+
+    /// `start` with the function that both directions write with, so that a test can hold a
+    /// write at a chosen byte. The byte that `abort()` sends does not go through it.
+    static func start(
+        _ plain: Plain, stream: OwnedDescriptor, role: Role,
+        bufferSize: Int = defaultBufferSize, sentEnd: (@Sendable () -> Void)? = nil,
+        send: @escaping Send, finished: @escaping @Sendable (Ending) -> Void
+    ) -> ByteRelay? {
         var descriptors = [stream]
         if plain.kind != .inherited {
             descriptors += [plain.reader, plain.writer].compactMap { $0 }
@@ -229,7 +247,7 @@ public final class ByteRelay: @unchecked Sendable {
         let relay = ByteRelay(
             plain: plain, stream: stream, role: role,
             bufferSize: min(max(bufferSize, 1), AgentProtocol.streamChunkSize),
-            sentEnd: sentEnd, finished: finished)
+            sentEnd: sentEnd, send: send, finished: finished)
         guard startDetachedThread({ relay.sendToStream() }) else {
             plain.reader?.close()
             plain.writer?.close()
@@ -585,7 +603,7 @@ public final class ByteRelay: @unchecked Sendable {
         while offset < count {
             // Nothing is passed on after an abort, not even what was already read.
             if isAborted { return false }
-            let written = maw_send(destination.rawValue, pointer + offset, count - offset)
+            let written = send(destination.rawValue, pointer + offset, count - offset)
             if written > 0 {
                 offset += written
                 if destination === stream {
