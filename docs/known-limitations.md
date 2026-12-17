@@ -846,7 +846,8 @@ from `main`.
   - **Evidence:** Found in the code review of the branch `fix/byte-relay-end-race`; read from
     the code, not reproduced. `Sources/MawAgentKit/MacClient.swift`, `startRelays(_:)` and the
     handling of `macExited`.
-  - **Phase:** None.
+  - **Phase:** The branch `fix/mac-output-cut-short`, before pull request (b) of WP-00 of
+    [the quality program](../prompts/quality-program.md). It removes this entry.
 - **Rosetta on macOS 14 to 26 is not verified.**
   - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
     `availability` always answers `installed`. The install command that maw names on macOS 14
