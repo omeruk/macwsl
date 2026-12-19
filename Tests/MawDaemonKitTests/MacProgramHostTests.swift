@@ -103,14 +103,14 @@ enum MacProgramHostTests {
             _ agent: FakeAgent, enabled: Switch = Switch(),
             programGuard: MacProgramGuardLink = MacProgramGuardLink(
                 launch: MacProgramGuardTests.inProcessGuard),
-            share: MacShareScope? = nil
+            share: MacShareScope? = nil, endGrace: Duration = .milliseconds(500)
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
                 environment: MacProgramHost.Environment(
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
-                    programGuard: programGuard, endGrace: .milliseconds(500), share: share),
+                    programGuard: programGuard, endGrace: endGrace, share: share),
                 log: DaemonLog())
         }
 
@@ -355,11 +355,12 @@ enum MacProgramHostTests {
 
         /// Interop is switched off while a program in a terminal runs with output unread, here
         /// stopped by Ctrl-S: SIGHUP ends it, and its last output still reaches the guest once
-        /// the output goes on (Ctrl-Q), because the relays go on after such an end.
+        /// the output goes on (Ctrl-Q), because the relays go on after such an end. The long
+        /// grace keeps the reset that bounds such an end out of the test.
         @Test func keepsTheLastOutputWhenInteropIsSwitchedOff() async throws {
             let agent = FakeAgent()
             let enabled = Switch()
-            let host = Self.host(agent, enabled: enabled)
+            let host = Self.host(agent, enabled: enabled, endGrace: .seconds(60))
             await host.start()
             defer { Task { await host.stop() } }
             let program = LastingProgram()
@@ -397,9 +398,135 @@ enum MacProgramHostTests {
             #expect(exited == .macExited(id: 1, exit: .signal(.hup)), "\(exited)")
         }
 
+        /// Interop is switched off after a program in a terminal has exited with output that
+        /// the guest does not read: the relays go on after such an end, but after the grace and
+        /// the output's, the daemon resets the terminal, and the exit is reported within 5 s.
+        @Test func boundsTheEndOfAProgramWhoseOutputIsNotReadAfterTheSwitch() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let host = Self.host(agent, enabled: enabled)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = EndingWithOutputUnread()
+            try agent.send(.macStart(program.start))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            try program.run(through: streams[0])
+            let switched = ContinuousClock.now
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            let elapsed = ContinuousClock.now - switched
+            #expect(elapsed < .seconds(5), "macExited \(elapsed) after the switch")
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The connection to the guest is reset while a program in a terminal waits for input:
+        /// the terminal hangs up, the program reads its end, and what it writes then keeps no
+        /// exit waiting. Before, its read waited for input that could no longer come.
+        @Test func hangsUpATerminalWhoseConnectionIsResetWhileItRuns() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let script = "echo ready; read line; echo after the reset; exit 3"
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let ready = try Self.readOutput(streams[0]) {
+                String(decoding: $0, as: UTF8.self).contains("ready")
+            }
+            try #require(!ready.ended, "the stream ended before the program was ready")
+            let reset = ContinuousClock.now
+            streams[0].close()
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(3)))
+            let elapsed = ContinuousClock.now - reset
+            #expect(elapsed < .seconds(5), "macExited \(elapsed) after the reset")
+        }
+
+        /// The guest process ends while a program in a terminal that ignores SIGHUP writes on:
+        /// the terminal hangs up, and after SIGKILL the monitor's exit does not wait for output.
+        @Test func endsAProgramThatIgnoresHangUpAndWritesOn() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let script = "trap '' HUP; echo ready; while :; do echo more; done"
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let ready = try Self.readOutput(streams[0]) {
+                String(decoding: $0, as: UTF8.self).contains("ready")
+            }
+            try #require(!ready.ended, "the stream ended before the program was ready")
+            let ended = ContinuousClock.now
+            try agent.send(.macEnd(id: 1))
+            let deadline = ended + .seconds(5)
+            while await host.programCount > 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(await host.programCount == 0, "the program had not ended after 5 s")
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The terminal hangs up while a job of the program holds its foreground in a group of
+        /// its own: the daemon's end still signals that group, as before the hang-up. Both
+        /// ignore SIGHUP, so that the shell does not pass it on, and only SIGKILL ends them.
+        @Test func signalsTheForegroundGroupAfterAHangUp() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            let marker = FileManager.default.temporaryDirectory
+                .appending(path: "maw-hung-up-\(UUID().uuidString)").path(percentEncoded: false)
+            defer { unlink(marker) }
+            let job =
+                "echo ready; cat >/dev/null; : > \"$1\"; exec "
+                + program.arguments.joined(separator: " ")
+            let script = "trap '' HUP; set -m; /bin/sh -c '\(job)' job \"$0\"; :"
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, marker])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let ready = try Self.readOutput(streams[0]) {
+                String(decoding: $0, as: UTF8.self).contains("ready")
+            }
+            try #require(!ready.ended, "the stream ended before the job was ready")
+            // The reset hangs the terminal up: the job reads the end, and goes on as the program.
+            streams[0].close()
+            var deadline = ContinuousClock.now + Self.patience
+            while access(marker, F_OK) != 0 || program.isRunning() != true,
+                ContinuousClock.now < deadline
+            {
+                usleep(10_000)
+            }
+            try #require(program.isRunning() == true, "the job did not go on after the hang-up")
+            try agent.send(.macEnd(id: 1))
+            deadline = ContinuousClock.now + .seconds(5)
+            while program.isRunning() != false, ContinuousClock.now < deadline { usleep(10_000) }
+            #expect(program.isRunning() == false, "the foreground job was not ended")
+        }
+
         /// A program that closes its terminal and goes on running: the terminal still echoes a
-        /// key, and its output ends at the program's exit, when the daemon releases its copy.
-        /// The session's reference kept the terminal open before the copy too.
+        /// key, and its output ends at the program's exit. The session's reference keeps the
+        /// terminal open, without the daemon's copy too.
         @Test func endsTheTerminalsOutputOnlyAtTheProgramsExit() async throws {
             let agent = FakeAgent()
             let host = Self.host(agent)

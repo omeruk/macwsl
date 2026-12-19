@@ -76,8 +76,8 @@
             var terminal: OwnedDescriptor?
             /// The daemon's copy of the terminal's secondary side: macOS discards what a terminal
             /// holds 0.6 s after its last close, so the copy keeps the last output until the
-            /// relay reads it. Released at the exit, at an end, in the failure paths, and when
-            /// the terminal's relay ends, so that no exit waits for a read that will not come.
+            /// relay reads it. Released at an end that resets the streams, in the failure paths,
+            /// and when the terminal's relay ends, which also hangs the terminal up.
             var terminalCopy: OwnedDescriptor?
             /// Each relay, and whether it carries output to the guest.
             var relays: [(relay: ByteRelay, isOutput: Bool)] = []
@@ -555,18 +555,23 @@
                     Task { await self?.outputEnded(id) }
                 }
                 // A terminal's relay that has ended, as when the guest's connection is lost, reads
-                // no more: the copy must not hold the program's exit back for it.
-                let copy = plain.kind == .terminal ? program.terminalCopy : nil
+                // no more: the terminal hangs up, so that no exit waits for output.
+                let isTerminal = plain.kind == .terminal
+                let copy = isTerminal ? program.terminalCopy : nil
+                let hangUp: @Sendable () -> Void = {
+                    Self.release(copy, discarding: true)
+                    if isTerminal { process.hangUpTerminal() }
+                }
                 let relay = ByteRelay.start(
                     plain, stream: connection, role: .host, sentEnd: isOutput ? outputEnded : nil
                 ) { _ in
-                    Self.release(copy, discarding: true)
+                    hangUp()
                     if isOutput { outputEnded() }
                 }
                 if let relay {
                     program.relays.append((relay, isOutput))
                 } else {
-                    Self.release(copy, discarding: true)
+                    hangUp()
                     if isOutput { program.openOutputs -= 1 }
                 }
             }
@@ -603,8 +608,8 @@
         private func exited(_ id: UInt32, _ exit: MacProgramExit) {
             guard let program = programs[id] else { return }
             program.exit = exit
-            // The relay has read the last output, or the monitor's exit would not have come;
-            // releasing the copy ends the terminal's output.
+            // The relay has read the last output, or the monitor's exit would not have come. The
+            // exit has revoked the terminal already; the copy's number is closed here.
             Self.release(program.terminalCopy, discarding: false)
             if program.openOutputs <= 0 {
                 report(id, program)
@@ -657,8 +662,22 @@
             guard let process = program.process else { return }
             if resetStreams {
                 for entry in program.relays { entry.relay.abort() }
+            } else if process.terminal {
+                // A guest that does not read, as with its output stopped by Ctrl-S, must not keep
+                // the exit waiting: after the grace and the output's, the relay is reset.
+                let limit = environment.endGrace + environment.outputGrace
+                Task { [weak self] in
+                    try? await Task.sleep(for: limit)
+                    await self?.resetIfStillRunning(id, program)
+                }
             }
             reap(id, program, process)
+        }
+
+        private func resetIfStillRunning(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program, program.exit == nil else { return }
+            log.notice("\(machine): \(program.executable) did not end; resetting its terminal")
+            for entry in program.relays { entry.relay.abort() }
         }
 
         /// Closes the daemon's copy of a program's terminal once. `discarding` first drops the
