@@ -20,6 +20,42 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
+## The branch `fix/lost-output-looks-complete`
+
+- **An abort can read as a complete end when the connection's buffer is exactly full.**
+  - **Seen:** A host that aborts after its whole `streamEnd` frame is written sends one more
+    byte, which tells the agent the abort from the host's normal close. The write does not
+    wait, so the byte is lost if the connection's buffer has no room for a single byte, and
+    the agent's relay then ends as complete. This needs a server in the guest and a client on
+    the Mac that both stop reading, and data that fills the buffer to the byte.
+  - **Evidence:** A test over a pair of local sockets, not kept: the guest's relay reported a
+    complete end in 3 of 3 runs with no room left, and an abort in 3 of 3 runs with room for
+    one byte. Whether the buffer of a connection through Virtualization.framework can fill in
+    this way was not measured. `Sources/MawProtocol/ByteRelay.swift`, `abort()`.
+  - **Phase:** The branch `fix/lost-output-looks-complete`, before pull request (b) of WP-00 of
+    [the quality program](../prompts/quality-program.md), because a transfer that was cut short
+    must not read as complete. Pull request #60 recorded this entry with no phase; the owner
+    withdrew that acceptance on pull request #61.
+- **A Mac program's last output in terminal mode can be lost when the guest takes no output
+  for 0.6 seconds as the program ends.**
+  - **Seen:** On macOS 27.0.1, the last close of a pseudo-terminal's secondary side, which is
+    the program's exit unless another process holds the terminal, waits for the primary side to
+    read the output that the terminal still holds, and discards that output after about 0.6 s.
+    The daemon's relay reads the primary side only while the connection to the guest takes
+    data, so output that the program writes just before it ends can be lost if the guest takes
+    none for that long at that moment. The client cannot see the loss: the daemon's end of the
+    stream still arrives.
+  - **Evidence:** A C program on the Mac, not kept: a child process wrote 10 bytes into a
+    pseudo-terminal and exited. When the parent read after 50, 300, or 500 ms, the child's exit
+    took that long and the parent read the bytes (4 runs); when it read after 1,000 or 2,000 ms,
+    the child had exited after 0.602 to 0.605 s and the parent read end of file (5 runs). Not
+    reproduced through maw. Found while checking the code review of the branch
+    `fix/mac-output-cut-short`. The daemon closes its copy of the secondary side after the
+    spawn: `Sources/MawDaemonKit/MacProgramHost.swift`, `connected(_:_:all:)`.
+  - **Phase:** The branch `fix/lost-output-looks-complete`, before pull request (b) of WP-00 of
+    [the quality program](../prompts/quality-program.md), with a test that holds the guest's
+    output for more than 0.6 s while the program ends.
+
 ## WP-00, pull request (b)
 
 - **A requested stop, or the daemon's exit, can interrupt a package upgrade.**
@@ -816,18 +852,6 @@ from `main`.
 
 ## No phase yet
 
-- **An abort can read as a complete end when the connection's buffer is exactly full.**
-  - **Seen:** A host that aborts after its whole `streamEnd` frame is written sends one more
-    byte, which tells the agent the abort from the host's normal close. The write does not
-    wait, so the byte is lost if the connection's buffer has no room for a single byte, and
-    the agent's relay then ends as complete. This needs a server in the guest and a client on
-    the Mac that both stop reading, and data that fills the buffer to the byte.
-  - **Evidence:** A test over a pair of local sockets, not kept: the guest's relay reported a
-    complete end in 3 of 3 runs with no room left, and an abort in 3 of 3 runs with room for
-    one byte. Whether the buffer of a connection through Virtualization.framework can fill in
-    this way was not measured. `Sources/MawProtocol/ByteRelay.swift`, `abort()`.
-  - **Phase:** None. A fix would have to keep the connection open after the abort until the
-    byte is written, for a limited time.
 - **A server in the guest may not notice an abort that follows the host's end.**
   - **Seen:** The agent passes the host's end on to the server as soon as it has decoded it.
     When the daemon aborts after that, the agent resets its connection to the server, but a
@@ -836,26 +860,8 @@ from `main`.
   - **Evidence:** Found in the code review of the branch `fix/byte-relay-end-race`; read from
     the code, not reproduced with TCP. `Sources/MawProtocol/ByteRelay.swift`,
     `receiveFromStream()`; `Sources/MawAgentKit/ForwardingChannel.swift`.
-  - **Phase:** None.
-- **A Mac program's last output in terminal mode can be lost when the guest takes no output
-  for 0.6 seconds as the program ends.**
-  - **Seen:** On macOS 27.0.1, the last close of a pseudo-terminal's secondary side, which is
-    the program's exit unless another process holds the terminal, waits for the primary side to
-    read the output that the terminal still holds, and discards that output after about 0.6 s.
-    The daemon's relay reads the primary side only while the connection to the guest takes
-    data, so output that the program writes just before it ends can be lost if the guest takes
-    none for that long at that moment. The client cannot see the loss: the daemon's end of the
-    stream still arrives.
-  - **Evidence:** A C program on the Mac, not kept: a child process wrote 10 bytes into a
-    pseudo-terminal and exited. When the parent read after 50, 300, or 500 ms, the child's exit
-    took that long and the parent read the bytes (4 runs); when it read after 1,000 or 2,000 ms,
-    the child had exited after 0.602 to 0.605 s and the parent read end of file (5 runs). Not
-    reproduced through maw. Found while checking the code review of the branch
-    `fix/mac-output-cut-short`. The daemon closes its copy of the secondary side after the
-    spawn: `Sources/MawDaemonKit/MacProgramHost.swift`, `connected(_:_:all:)`.
-  - **Phase:** None. A fix would have the daemon keep its copy until it has read the output to
-    its end after the program's exit, with a test that holds the guest's output for more than
-    0.6 s while the program ends.
+  - **Phase:** None, by the owner's decision: TCP gives a server that has already closed its
+    side no notice of a later reset either.
 - **Rosetta on macOS 14 to 26 is not verified.**
   - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
     `availability` always answers `installed`. The install command that maw names on macOS 14
