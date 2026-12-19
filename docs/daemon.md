@@ -235,7 +235,9 @@ their security in docs/security.md, "Mac programs from Linux").
 - **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
   then the program is reaped; it stays a zombie until then, so that its group's ID cannot be
   reused. The same happens when the guest process ends (`macEnd`), when the switch is turned
-  off, and when the machine stops.
+  off, and when the machine stops. In terminal mode, the terminal hangs up when its relay
+  ends, as when the connection to the guest is lost, and the relay is reset if a program that
+  the switch ended has not ended after the grace and 250 ms more (decision record 0025).
 - **The guard.** Before the first Mac program of its run, the daemon starts
   `mawd guard-mac-programs` (`MacProgramGuard`), the same executable, in a session of its own,
   with a pipe from the daemon as its standard input and `/dev/null` as its standard output and
