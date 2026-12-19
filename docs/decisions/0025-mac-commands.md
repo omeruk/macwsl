@@ -575,21 +575,40 @@ same signal (decision 11): `yes | mac /bin/cat | head -n 1` printed `y`, and bas
 `PIPESTATUS` showed 141 for `mac`.
 
 **The decision.** The relay records the `errno` of a write to Linux that fails, before it
-resets the stream (`ByteRelay.plainWriteError`). The client looks at the streams that carry
-output, and never at standard input, which the daemon resets once the program has gone. Once
-the program and every relay have ended, the first such stream whose relay aborted, or could not
-start, decides how the client ends (`MacClient.ending(after:cut:command:failure:)`):
+resets the stream (`ByteRelay.plainWriteError`), and whether the host's end of the stream
+arrived (`ByteRelay.receivedEnd`). The client looks at the streams that carry output, and never
+at standard input, which the daemon resets once the program has gone. Once the program and
+every relay have ended, the first such stream whose write to Linux failed decides how the
+client ends (`MacClient.ending(after:cut:command:failure:)`), and failing that, the first whose
+relay aborted before the host's end arrived, or could not start. A relay that aborted only
+after the host's end arrived had passed on all of the output, so it is no cut.
 
 1. **A reader that has gone** (`EPIPE`): the client ends by SIGPIPE, without a message, as a
    Linux program that writes to the pipe does. A shell's `$?` is 141.
-2. **Any other cut**, such as a full disk or a connection that ended early: the client prints
+2. **Any other cut**, such as a full disk or output of which not all arrived: the client prints
    one line on standard error, such as `mac: standard output was cut short: No space left on
    device`, and ends with status 255 for `mac` and 1 for `pbpaste`, the status of its other
    failures ([0026](0026-clipboard-and-open.md), decision 6), when the program succeeded, and
-   with the program's own status when it failed. Without a writable standard error, the line
-   is lost, and the status still shows the failure.
-3. **A program that a signal ended** ends the client by that signal in both cases, as decision
-   11 requires, so that Ctrl-C still stops a shell's loop.
+   with the program's own status when it failed. A program that still wrote when the client
+   reset its stream ends by SIGPIPE: it did not fail itself, and the client ends with 255.
+   Without a writable standard error, the line is lost, and the status still shows the failure.
+3. **A program that a signal ended** ends the client by that signal in both cases, except for
+   the SIGPIPE of item 2, as decision 11 requires, so that Ctrl-C still stops a shell's loop.
+
+A closed standard stream stays `/dev/null` for the program
+([security model](../security.md), "Closed standard streams"): what the program writes there
+is discarded, which is no cut.
+
+**A terminal's input after the program.** In terminal mode, one stream carries both the
+program's output and the keys typed. On macOS 27.0.1, a write to a pseudo-terminal's primary
+side fails with EIO once the program has closed its terminal, and the daemon's relay aborted on
+that failure: a key that reached it between the program's end and the client's own end reset
+the stream, and output that the relay had read but not yet sent was lost. The daemon's relay
+now drops such keys, which no program can read, and the output goes on to its end. The code
+review of `fix/mac-output-cut-short` found this; a unit test with a pseudo-terminal covers it,
+because an end-to-end test would depend on when the keys arrive. macOS also discards output
+that a terminal still holds 0.6 s after the program's end if the daemon has not read it
+([known limitations](../known-limitations.md)).
 
 `pbpaste` comes to the same decision when the daemon reports the paste done, because it had
 sent the whole text before the write failed, and when it reports `unreachable`, because the

@@ -837,6 +837,25 @@ from `main`.
     the code, not reproduced with TCP. `Sources/MawProtocol/ByteRelay.swift`,
     `receiveFromStream()`; `Sources/MawAgentKit/ForwardingChannel.swift`.
   - **Phase:** None.
+- **A Mac program's last output in terminal mode can be lost when the guest takes no output
+  for 0.6 seconds as the program ends.**
+  - **Seen:** On macOS 27.0.1, the last close of a pseudo-terminal's secondary side, which is
+    the program's exit unless another process holds the terminal, waits for the primary side to
+    read the output that the terminal still holds, and discards that output after about 0.6 s.
+    The daemon's relay reads the primary side only while the connection to the guest takes
+    data, so output that the program writes just before it ends can be lost if the guest takes
+    none for that long at that moment. The client cannot see the loss: the daemon's end of the
+    stream still arrives.
+  - **Evidence:** A C program on the Mac, not kept: a child process wrote 10 bytes into a
+    pseudo-terminal and exited. When the parent read after 50, 300, or 500 ms, the child's exit
+    took that long and the parent read the bytes (4 runs); when it read after 1,000 or 2,000 ms,
+    the child had exited after 0.602 to 0.605 s and the parent read end of file (5 runs). Not
+    reproduced through maw. Found while checking the code review of the branch
+    `fix/mac-output-cut-short`. The daemon closes its copy of the secondary side after the
+    spawn: `Sources/MawDaemonKit/MacProgramHost.swift`, `connected(_:_:all:)`.
+  - **Phase:** None. A fix would have the daemon keep its copy until it has read the output to
+    its end after the program's exit, with a test that holds the guest's output for more than
+    0.6 s while the program ends.
 - **Rosetta on macOS 14 to 26 is not verified.**
   - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
     `availability` always answers `installed`. The install command that maw names on macOS 14
