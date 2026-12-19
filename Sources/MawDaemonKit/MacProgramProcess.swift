@@ -101,6 +101,8 @@ public final class MacProgramProcess: @unchecked Sendable {
     private var exitStatus: MacProgramExit?
     private var reaped = false
     private var terminalPrimary: Int32 = -1
+    /// The terminal's foreground group when `hangUpTerminal` closed the primary side.
+    private var foregroundAtHangUp: pid_t = 0
 
     private init(pid: pid_t, child: pid_t, terminal: Bool) {
         self.pid = pid
@@ -200,6 +202,20 @@ public final class MacProgramProcess: @unchecked Sendable {
         for descriptor in unused where descriptor >= 0 { close(descriptor) }
     }
 
+    /// Closes the process's copy of the primary side once the terminal's relay has ended and
+    /// closed its own: the terminal hangs up, its output is dropped, and the program's writes
+    /// fail, so that no exit waits for output that nothing will read. The foreground group
+    /// is kept, so that `finish` still reaches it.
+    public func hangUpTerminal() {
+        let descriptor = lock.withLock { () -> Int32 in
+            let descriptor = terminalPrimary
+            if descriptor >= 0 { foregroundAtHangUp = tcgetpgrp(descriptor) }
+            terminalPrimary = -1
+            return descriptor
+        }
+        if descriptor >= 0 { close(descriptor) }
+    }
+
     /// Sets the terminal's window size through the process's own copy of the primary side.
     public func resize(_ size: TerminalSize) {
         lock.withLock {
@@ -256,7 +272,7 @@ public final class MacProgramProcess: @unchecked Sendable {
         // the descriptor is the process's own copy for as long as `tcgetpgrp` reads it.
         let foreground = lock.withLock { () -> pid_t? in
             guard !reaped else { return nil }
-            return terminalPrimary >= 0 ? tcgetpgrp(terminalPrimary) : 0
+            return terminalPrimary >= 0 ? tcgetpgrp(terminalPrimary) : foregroundAtHangUp
         }
         guard let foreground else { return [] }
         return foreground > 0 && foreground != pid ? [pid, foreground] : [pid]

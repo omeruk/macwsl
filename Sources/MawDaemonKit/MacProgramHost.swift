@@ -74,6 +74,11 @@
             var pending: [DialBackGate.Pending] = []
             var process: MacProgramProcess?
             var terminal: OwnedDescriptor?
+            /// The daemon's copy of the terminal's secondary side: macOS discards what a terminal
+            /// holds 0.6 s after its last close, so the copy keeps the last output until the
+            /// relay reads it. Released at an end that resets the streams, in the failure paths,
+            /// and when the terminal's relay ends, which also hangs the terminal up.
+            var terminalCopy: OwnedDescriptor?
             /// Each relay, and whether it carries output to the guest.
             var relays: [(relay: ByteRelay, isOutput: Bool)] = []
             var openOutputs = 0
@@ -436,6 +441,12 @@
                     program.terminal = owned
                     plains.append(.terminal(owned))
                     childEnds.append(secondary)
+                    let copy = fcntl(secondary, F_DUPFD_CLOEXEC, 0)
+                    guard copy >= 0 else {
+                        failed = true
+                        break
+                    }
+                    program.terminalCopy = OwnedDescriptor(copy)
                     standard.input = secondary
                     standard.output = secondary
                     if start.terminal?.standardError == true { standard.error = secondary }
@@ -475,6 +486,7 @@
             }
             guard !failed else {
                 closeChildEnds()
+                Self.release(program.terminalCopy, discarding: true)
                 for connection in connections { connection.close() }
                 programs[id] = nil
                 refuse(
@@ -501,6 +513,7 @@
             case .success(let started):
                 process = started
             case .failure(let error):
+                Self.release(program.terminalCopy, discarding: true)
                 for connection in connections { connection.close() }
                 programs[id] = nil
                 refuse(
@@ -511,6 +524,7 @@
             guard await runOnDedicatedThread({ () -> Bool in programGuard.add(process) }) else {
                 // Unknown to the guard, the program would outlive a crash of the daemon.
                 process.send(.kill)
+                Self.release(program.terminalCopy, discarding: true)
                 Task { await process.finish(grace: .zero) }
                 for connection in connections { connection.close() }
                 programs[id] = nil
@@ -540,15 +554,25 @@
                     guard first else { return }
                     Task { await self?.outputEnded(id) }
                 }
+                // A terminal's relay that has ended, as when the guest's connection is lost, reads
+                // no more: the terminal hangs up, so that no exit waits for output.
+                let isTerminal = plain.kind == .terminal
+                let copy = isTerminal ? program.terminalCopy : nil
+                let hangUp: @Sendable () -> Void = {
+                    Self.release(copy, discarding: true)
+                    if isTerminal { process.hangUpTerminal() }
+                }
                 let relay = ByteRelay.start(
                     plain, stream: connection, role: .host, sentEnd: isOutput ? outputEnded : nil
                 ) { _ in
+                    hangUp()
                     if isOutput { outputEnded() }
                 }
                 if let relay {
                     program.relays.append((relay, isOutput))
-                } else if isOutput {
-                    program.openOutputs -= 1
+                } else {
+                    hangUp()
+                    if isOutput { program.openOutputs -= 1 }
                 }
             }
             program.link.send(.control(.macStarted(id: id)))
@@ -584,6 +608,9 @@
         private func exited(_ id: UInt32, _ exit: MacProgramExit) {
             guard let program = programs[id] else { return }
             program.exit = exit
+            // The relay has read the last output, or the monitor's exit would not have come. The
+            // exit has revoked the terminal already; the copy's number is closed here.
+            Self.release(program.terminalCopy, discarding: false)
             if program.openOutputs <= 0 {
                 report(id, program)
                 return
@@ -628,11 +655,38 @@
             program.ended = true
             for pending in program.pending { environment.gate.cancel(pending) }
             program.pending = []
+            // With its streams reset, nothing reads the terminal any more, and the exit must not
+            // wait for it. Otherwise the relays go on, and the copy keeps what the program writes
+            // as it ends, as on SIGHUP, until they have read it or end themselves.
+            if resetStreams { Self.release(program.terminalCopy, discarding: true) }
             guard let process = program.process else { return }
             if resetStreams {
                 for entry in program.relays { entry.relay.abort() }
+            } else if process.terminal {
+                // A guest that does not read, as with its output stopped by Ctrl-S, must not keep
+                // the exit waiting: after the grace and the output's, the relay is reset.
+                let limit = environment.endGrace + environment.outputGrace
+                Task { [weak self] in
+                    try? await Task.sleep(for: limit)
+                    await self?.resetIfStillRunning(id, program)
+                }
             }
             reap(id, program, process)
+        }
+
+        private func resetIfStillRunning(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program, program.exit == nil else { return }
+            log.notice("\(machine): \(program.executable) did not end; resetting its terminal")
+            for entry in program.relays { entry.relay.abort() }
+        }
+
+        /// Closes the daemon's copy of a program's terminal once. `discarding` first drops the
+        /// output that nothing will read: a last close would wait 0.6 s for it, and the
+        /// monitor's exit with it.
+        private static func release(_ copy: OwnedDescriptor?, discarding: Bool) {
+            guard let descriptor = copy?.take(), descriptor >= 0 else { return }
+            if discarding { _ = tcflush(descriptor, TCOFLUSH) }
+            Darwin.close(descriptor)
         }
 
         private func reap(_ id: UInt32, _ program: Program, _ process: MacProgramProcess) {

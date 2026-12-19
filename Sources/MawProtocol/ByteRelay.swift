@@ -172,6 +172,8 @@ public final class ByteRelay: @unchecked Sendable {
     private var plainWriteFailure: Int32?
     /// Under `lock`: whether the peer's end of the stream has arrived.
     private var peerEnded = false
+    /// Set, under `lock`, once the host's sending direction waits for room to write its end.
+    private var waitingForRoomForItsEnd = false
 
     /// The `errno` of the write to the plain side that failed, after which the relay aborted,
     /// or `nil` if none failed. It is recorded before the abort, so that it is known before the
@@ -258,6 +260,7 @@ public final class ByteRelay: @unchecked Sendable {
             _ = maw_set_nonblocking(descriptor.rawValue)
             _ = maw_suppress_sigpipe(descriptor.rawValue)
         }
+        if role == .host { requireRoomForAnAbortAfterTheEnd(on: stream) }
         var role = role
         if case .guest(let limit) = role {
             role = .guest(closeWaitLimit: closeWaitLimit(limit))
@@ -302,8 +305,8 @@ public final class ByteRelay: @unchecked Sendable {
             // moment that the end may be on its way. The byte may then land before the end's
             // frame, inside it, or after it: no frame type is 0, and nothing may follow the
             // end, so the guest never reads a complete end in any of these places. The write
-            // does not wait: with the connection's buffer exactly full, the byte is lost
-            // (docs/known-limitations.md).
+            // does not wait: the host writes its end only with room beyond it (`sendEnd()`),
+            // and nothing after it, so the byte always fits.
             if role == .host, sendingEnd {
                 var byte: UInt8 = 0
                 _ = maw_send(stream.rawValue, &byte, 1)
@@ -385,8 +388,12 @@ public final class ByteRelay: @unchecked Sendable {
         directionEnded()
     }
 
-    /// Sends the `streamEnd` frame and records it, or aborts.
+    /// Sends the `streamEnd` frame and records it, or aborts. The host first waits until the
+    /// connection is writable, which on a Unix socket means that its send low-water mark,
+    /// at least 6 bytes, is free: the end then leaves room for an abort's byte.
     private func sendEnd() {
+        // The wait fails only once the relay has aborted.
+        guard role != .host || waitForRoomForTheEnd() else { return }
         lock.withLock { sendingEnd = true }
         let sent = FramedStream.endFrame.withUnsafeBytes {
             sendAll($0.baseAddress!, $0.count, to: stream)
@@ -401,6 +408,37 @@ public final class ByteRelay: @unchecked Sendable {
             abort()
         }
     }
+
+    /// The least send low-water mark of a host's connection: the `streamEnd` frame and an
+    /// abort's byte. A Unix socket on macOS has 2,048 (docs/protocol.md); one that has less is
+    /// raised, so that `sendEnd()`'s wait leaves room for the byte.
+    static let leastSendLowWaterMark: Int32 = 6
+
+    static func requireRoomForAnAbortAfterTheEnd(on stream: OwnedDescriptor) {
+        var mark: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(stream.rawValue, SOL_SOCKET, SO_SNDLOWAT, &mark, &size) == 0,
+            mark < leastSendLowWaterMark
+        else { return }
+        var least = leastSendLowWaterMark
+        _ = setsockopt(stream.rawValue, SOL_SOCKET, SO_SNDLOWAT, &least, size)
+    }
+
+    /// Waits until the stream's connection is writable, or reports `false` after an abort.
+    private func waitForRoomForTheEnd() -> Bool {
+        var request = pollfd(fd: stream.rawValue, events: Int16(POLLOUT), revents: 0)
+        while poll(&request, 1, 0) <= 0 || request.revents & Int16(POLLOUT) == 0 {
+            if isAborted { return false }
+            if request.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 { return true }
+            lock.withLock { waitingForRoomForItsEnd = true }
+            Self.wait(for: stream, Int32(POLLOUT))
+            request.revents = 0
+        }
+        return !isAborted
+    }
+
+    /// Whether the host's sending direction has waited for room to write its end.
+    var waitsForRoomForItsEnd: Bool { lock.withLock { waitingForRoomForItsEnd } }
 
     /// Waits until an inherited reader has input or its end, or `finishSending()` was called;
     /// returns false once the relay has aborted, so that no input is taken from the shell after

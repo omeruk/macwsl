@@ -584,6 +584,28 @@ extension MacClient {
         _ start: MacStart, notices: [String], socketPath: String = AgentProtocol.interopSocketPath,
         streams: Streams = Streams(), handlesSignals: Bool = true
     ) -> Ending {
+        run(
+            start, notices: notices, socketPath: socketPath, streams: streams,
+            handlesSignals: handlesSignals, startRelay: startRelay)
+    }
+
+    /// Starts one stream's relay, or returns `nil` with its descriptors closed.
+    typealias StartRelay =
+        @Sendable (
+            ByteRelay.Plain, OwnedDescriptor, @escaping @Sendable (ByteRelay.Ending) -> Void
+        ) -> ByteRelay?
+
+    static let startRelay: StartRelay = { plain, stream, finished in
+        ByteRelay.start(
+            plain, stream: stream,
+            role: .guest(closeWaitLimit: AgentProtocol.streamCloseWaitLimit), finished: finished)
+    }
+
+    /// `run` with the function that starts each relay, so that a test can make one fail.
+    static func run(
+        _ start: MacStart, notices: [String], socketPath: String, streams: Streams,
+        handlesSignals: Bool, startRelay: @escaping StartRelay
+    ) -> Ending {
         for notice in notices { try? writeAll(Array(notice.utf8), to: streams.error) }
         let name = programName(start)
         let command = start.program.isBuiltIn ? start.arguments.first ?? "mac" : "mac"
@@ -594,7 +616,7 @@ extension MacClient {
         }
         let session = Session(
             agent: OwnedDescriptor(descriptor), start: start, streams: streams, name: name,
-            command: command)
+            command: command, startRelay: startRelay)
         if handlesSignals && !start.program.isBuiltIn { session.handleSignals() }
         return session.run()
     }
@@ -626,6 +648,7 @@ extension MacClient {
         let name: String
         /// The name that messages begin with: `mac`, `pbcopy`, `pbpaste`, or `xdg-open`.
         let command: String
+        private let startRelay: StartRelay
         private let lock = ConditionLock()
         private let writeLock = ConditionLock()
         private var started = false
@@ -641,13 +664,14 @@ extension MacClient {
 
         init(
             agent: OwnedDescriptor, start: MacStart, streams: Streams, name: String,
-            command: String = "mac"
+            command: String, startRelay: @escaping StartRelay
         ) {
             self.agent = agent
             self.start = start
             self.streams = streams
             self.name = name
             self.command = command
+            self.startRelay = startRelay
         }
 
         func run() -> Ending {
@@ -800,10 +824,7 @@ extension MacClient {
                     openRelays += 1
                     if let output { outputs.append(output) }
                 }
-                let relay = ByteRelay.start(
-                    plain, stream: OwnedDescriptor(connection),
-                    role: .guest(closeWaitLimit: AgentProtocol.streamCloseWaitLimit)
-                ) { [self] ending in
+                let relay = startRelay(plain, OwnedDescriptor(connection)) { [self] ending in
                     lock.withLock {
                         output?.ending = ending
                         openRelays -= 1
