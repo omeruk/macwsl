@@ -117,7 +117,13 @@ extension InteropIntegrationTests {
     static func testDaemon(label: String) throws -> pid_t {
         try #require(label != "dev.maw.mawd" && label.hasPrefix("dev.maw.mawd."))
         let escaped = label.replacingOccurrences(of: ".", with: "[.]")
-        let daemon = try onlyProcess(matching: " serve --label \(escaped)( |$)")
+        // launchd's children only: a Mac program's monitor, a fork of the daemon, matches too.
+        let found = try run(
+            "/usr/bin/pgrep", ["-P", "1", "-f", "--", " serve --label \(escaped)( |$)"]
+        )
+        .split(separator: "\n").compactMap { pid_t($0) }
+        try #require(found.count == 1, "\(found.count) test daemons run")
+        let daemon = found[0]
         try requireTestDaemon(daemon, label: label)
         return daemon
     }
@@ -156,15 +162,17 @@ extension InteropIntegrationTests {
         var change = kevent(
             ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
             fflags: NOTE_EXIT, data: 0, udata: nil)
+        // Registered alone, so that a failure is an error of the call: ESRCH for a process that
+        // has already exited, which counts as its exit, and any other error as no exit.
+        if kevent(queue, &change, 1, nil, 0, nil) < 0 { return errno == ESRCH }
         var event = kevent()
         var timeout = timespec(
             tv_sec: Int(limit.components.seconds),
             tv_nsec: Int(limit.components.attoseconds / 1_000_000_000))
         var ready: Int32
         repeat {
-            ready = kevent(queue, &change, 1, &event, 1, &timeout)
+            ready = kevent(queue, nil, 0, &event, 1, &timeout)
         } while ready < 0 && errno == EINTR
-        // A process that has already exited makes the registration fail with ESRCH.
-        return ready > 0 || (ready < 0 && errno == ESRCH)
+        return ready > 0 && event.flags & UInt16(EV_ERROR) == 0
     }
 }
