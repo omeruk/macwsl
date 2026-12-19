@@ -107,6 +107,7 @@ import Testing
             try writeAll(Helpers.dataFrame([1, 2, 3]) + FramedStream.endFrame, to: peer.rawValue)
             #expect(guest.wait() == .aborted)
             #expect(relay.plainWriteError == expected)
+            #expect(!relay.receivedEnd)
             peer.close()
         }
         gone.write.close()
@@ -146,8 +147,31 @@ import Testing
             peer.close()
             #expect(guest.wait() == (early ? .aborted : .completed))
             #expect(relay.plainWriteError == nil)
+            #expect(relay.receivedEnd == !early)
             #expect(Helpers.readToEnd(output.read) == [1, 2, 3])
         }
+    }
+
+    /// The host's abort after its end, which sends one zero byte, still aborts the guest's
+    /// relay, but the output that came before the end has arrived in full: the relay records
+    /// the end, and a Mac program's client takes the output for complete.
+    @Test func keepsTheEndThatArrivedBeforeAnAbort() throws {
+        let output = try Self.pipePair()
+        let (peer, guestStream) = try Helpers.pair()
+        let guest = Helpers.Ending()
+        let relay = try #require(
+            ByteRelay.start(
+                .inherited(reader: nil, writer: OwnedDescriptor(dup(output.write.rawValue))),
+                stream: guestStream, role: .guest(closeWaitLimit: .seconds(60)),
+                finished: guest.report))
+        output.write.close()
+        try writeAll(
+            Helpers.dataFrame([1, 2, 3]) + FramedStream.endFrame + [0], to: peer.rawValue)
+        #expect(guest.wait() == .aborted)
+        #expect(relay.receivedEnd)
+        #expect(relay.plainWriteError == nil)
+        #expect(Helpers.readToEnd(output.read) == [1, 2, 3])
+        peer.close()
     }
 
     @Test func refusesDataForADirectionThePlainSideDoesNotHave() throws {

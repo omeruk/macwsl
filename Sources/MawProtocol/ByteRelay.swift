@@ -170,6 +170,8 @@ public final class ByteRelay: @unchecked Sendable {
     private var closing = false
     /// Under `lock`: the `errno` of the first write to the plain side that failed.
     private var plainWriteFailure: Int32?
+    /// Under `lock`: whether the peer's end of the stream has arrived.
+    private var peerEnded = false
 
     /// The `errno` of the write to the plain side that failed, after which the relay aborted,
     /// or `nil` if none failed. It is recorded before the abort, so that it is known before the
@@ -177,6 +179,12 @@ public final class ByteRelay: @unchecked Sendable {
     /// from another failure, such as a full disk (docs/decisions/0025-mac-commands.md,
     /// "Correction of 2026-12-19").
     public var plainWriteError: Int32? { lock.withLock { plainWriteFailure } }
+
+    /// Whether the peer's end of the stream arrived, after all that the peer sent before it had
+    /// been written to the plain side (or dropped, for a terminal that its program has closed).
+    /// An abort afterwards takes none of it back (docs/decisions/0025-mac-commands.md,
+    /// "Correction of 2026-12-19").
+    public var receivedEnd: Bool { lock.withLock { peerEnded } }
 
     private init(
         plain: Plain, stream: OwnedDescriptor, role: Role, bufferSize: Int,
@@ -447,6 +455,7 @@ public final class ByteRelay: @unchecked Sendable {
                                 break receiving
                             }
                         case .end:
+                            lock.withLock { peerEnded = true }
                             endPlainWriter()
                             if case .guest(let limit) = role {
                                 closeWait = CloseWait(limit: limit)
