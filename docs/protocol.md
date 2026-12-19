@@ -270,9 +270,11 @@ host                                            agent
    The two writes can run at the same time, so the byte arrives before the frame, inside it,
    or after it. No frame type is 0, and rule 1 allows nothing after `streamEnd`, so each place
    is a protocol violation or leaves a frame incomplete, and the agent reads the abort as a
-   reset, never as the host's close, even when it already waits for that close. The byte is
-   lost if the connection's buffer is exactly full
-   ([docs/known-limitations.md](known-limitations.md)).
+   reset, never as the host's close, even when it already waits for that close. The byte
+   always has room: the host writes its `streamEnd` frame only once the connection is
+   writable, which on a Unix socket means that its send low-water mark is free (2,048 bytes
+   on macOS; the host raises a lower mark to 6), and it writes nothing after the frame but
+   this byte.
 3. **The host closes first.** The host closes the connection once it has sent its
    `streamEnd` and received the agent's. The agent never closes first while both ends have
    not passed, except on an error; once they have, it waits for the host's close.
