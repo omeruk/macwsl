@@ -42,7 +42,14 @@ extension InteropIntegrationTests {
                 await session.waitForOutput(containing: "first line"), "\(session.output)")
             try Self.requireTestDaemon(daemon, label: maw.label)
             try #require(kill(daemon, SIGSTOP) == 0)
-            defer { kill(daemon, SIGCONT) }
+            var stopped = true
+            // A path that leaves the daemon stopped continues it, once it is still the test
+            // daemon; the script's cleanup continues it otherwise.
+            defer {
+                if stopped, (try? Self.requireTestDaemon(daemon, label: maw.label)) != nil {
+                    kill(daemon, SIGCONT)
+                }
+            }
             let line = Array("last line\n".utf8)
             #expect(write(writer, line, line.count) == line.count)
             close(writer)
@@ -53,6 +60,7 @@ extension InteropIntegrationTests {
                 await runOnDedicatedThread { Self.waitForExit(of: cat, within: .seconds(10)) },
                 "cat did not exit")
             #expect(kill(daemon, SIGCONT) == 0)
+            stopped = false
             #expect(
                 await session.waitForOutput(containing: "-end", count: 2),
                 "\(session.output)")

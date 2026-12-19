@@ -318,7 +318,8 @@ cleanup() {
     # `serve --label <the test label>` and that launchd started is continued: the owner's
     # daemon has no --label, and a Mac program's monitor, a fork of the daemon, is not
     # launchd's child.
-    for pid in $(pgrep -f -- " serve --label $label( |\$)" || true); do
+    label_pattern=$(printf '%s\n' "$label" | sed 's/[.]/[.]/g')
+    for pid in $(pgrep -f -- " serve --label $label_pattern( |\$)" || true); do
         if [ "$(ps -o ppid= -p "$pid" | tr -d ' ')" = 1 ]; then
             kill -CONT "$pid" 2> /dev/null || true
         fi
