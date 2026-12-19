@@ -60,6 +60,56 @@ import Testing
         }
     }
 
+    /// A host that aborts while it writes its end writes one zero byte, which the connection
+    /// may take at any place: before the end's frame, inside it, or after it
+    /// (docs/protocol.md, "Framed byte streams", item 2). Wherever it lands, the stream must
+    /// not read as a complete one. `end` is the part of the frame before the byte, and `rest`
+    /// what follows it.
+    private func expectNoCleanEnd(_ end: [UInt8], rest: [UInt8], pieceSize: Int) {
+        var decoder = FramedStreamDecoder()
+        var error: FramedStreamError?
+        /// Feeds `bytes` in pieces, as far as the decoder accepts them.
+        func feed(_ bytes: [UInt8]) {
+            for start in stride(from: 0, to: bytes.count, by: pieceSize) where error == nil {
+                let piece = Array(bytes[start..<min(start + pieceSize, bytes.count)])
+                var offset = 0
+                piece.withUnsafeBytes { raw in
+                    do throws(FramedStreamError) {
+                        while try decoder.next(raw, from: &offset) != nil {}
+                    } catch let refusal {
+                        error = refusal
+                    }
+                }
+            }
+        }
+        if end == FramedStream.endFrame {
+            feed(end)
+            #expect(decoder.hasEnded)
+            #expect(error == nil)
+            feed([0] + rest)
+            #expect(error == .bytesAfterEnd)
+        } else {
+            feed(end + [0] + rest)
+            #expect(!decoder.hasEnded)
+            #expect(error != nil || !decoder.isBetweenFrames)
+        }
+    }
+
+    /// The rest of the frame still follows the byte, as when the two writes run at once.
+    @Test(arguments: 0...5, [1, 64])
+    func aZeroByteInTheEndIsNoCleanEnd(position: Int, pieceSize: Int) {
+        expectNoCleanEnd(
+            Array(FramedStream.endFrame.prefix(position)),
+            rest: Array(FramedStream.endFrame.dropFirst(position)), pieceSize: pieceSize)
+    }
+
+    /// The connection ends after the byte, as with the shutdown that follows it.
+    @Test(arguments: 0...5, [1, 64])
+    func aZeroByteAfterAPartOfTheEndIsNoCleanEnd(count: Int, pieceSize: Int) {
+        expectNoCleanEnd(
+            Array(FramedStream.endFrame.prefix(count)), rest: [], pieceSize: pieceSize)
+    }
+
     @Test func refusesFramesOfOtherTypesAndSizes() {
         #expect(throws: FramedStreamError.unexpectedType(0x02)) {
             try Self.decode(Frame.control(.info).encoded, pieceSize: 64)

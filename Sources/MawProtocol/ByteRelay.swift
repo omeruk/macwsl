@@ -142,6 +142,7 @@ public final class ByteRelay: @unchecked Sendable {
     private let finished: @Sendable (Ending) -> Void
     /// Called once the direction from the plain side has written its `streamEnd` frame.
     private let sentEnd: (@Sendable () -> Void)?
+    private let send: Send
     private var running = 2
     private var aborted = false
     /// Set by `finishSending()`: an inherited reader stops and sends its end.
@@ -154,7 +155,8 @@ public final class ByteRelay: @unchecked Sendable {
     private let wakeWriter: OwnedDescriptor?
     private var unacknowledged: Ending?
     /// Set, under `lock`, once the plain socket's end is read, before the `streamEnd` frame is
-    /// written: from then on, the host may close the connection at any moment.
+    /// written: from then on, the host may close the connection at any moment, and a host's
+    /// abort sends its byte.
     private var sendingEnd = false
     /// Set, under `lock`, once the `streamEnd` frame is written in full: the guest's wait for
     /// the host's close starts only then, so that a write that the host holds back is never
@@ -169,9 +171,11 @@ public final class ByteRelay: @unchecked Sendable {
 
     private init(
         plain: Plain, stream: OwnedDescriptor, role: Role, bufferSize: Int,
-        sentEnd: (@Sendable () -> Void)?, finished: @escaping @Sendable (Ending) -> Void
+        sentEnd: (@Sendable () -> Void)?, send: @escaping Send,
+        finished: @escaping @Sendable (Ending) -> Void
     ) {
         self.sentEnd = sentEnd
+        self.send = send
         var wake: [Int32] = [-1, -1]
         if plain.kind == .inherited, plain.reader != nil, maw_pipe(&wake) == 0 {
             _ = maw_set_nonblocking(wake[1])
@@ -214,6 +218,21 @@ public final class ByteRelay: @unchecked Sendable {
         bufferSize: Int = defaultBufferSize, sentEnd: (@Sendable () -> Void)? = nil,
         finished: @escaping @Sendable (Ending) -> Void
     ) -> ByteRelay? {
+        start(
+            plain, stream: stream, role: role, bufferSize: bufferSize, sentEnd: sentEnd,
+            send: { maw_send($0, $1, $2) }, finished: finished)
+    }
+
+    /// Writes bytes to a descriptor and returns how many, or -1 with `errno`, as `write(2)`.
+    typealias Send = @Sendable (Int32, UnsafeRawPointer, Int) -> Int
+
+    /// `start` with the function that both directions write with, so that a test can hold a
+    /// write at a chosen byte. The byte that `abort()` sends does not go through it.
+    static func start(
+        _ plain: Plain, stream: OwnedDescriptor, role: Role,
+        bufferSize: Int = defaultBufferSize, sentEnd: (@Sendable () -> Void)? = nil,
+        send: @escaping Send, finished: @escaping @Sendable (Ending) -> Void
+    ) -> ByteRelay? {
         var descriptors = [stream]
         if plain.kind != .inherited {
             descriptors += [plain.reader, plain.writer].compactMap { $0 }
@@ -229,7 +248,7 @@ public final class ByteRelay: @unchecked Sendable {
         let relay = ByteRelay(
             plain: plain, stream: stream, role: role,
             bufferSize: min(max(bufferSize, 1), AgentProtocol.streamChunkSize),
-            sentEnd: sentEnd, finished: finished)
+            sentEnd: sentEnd, send: send, finished: finished)
         guard startDetachedThread({ relay.sendToStream() }) else {
             plain.reader?.close()
             plain.writer?.close()
@@ -258,11 +277,17 @@ public final class ByteRelay: @unchecked Sendable {
             aborted = true
             lock.broadcast()
             guard !closing else { return }
-            // After the host's own end, nothing may follow; one byte makes the guest read the
-            // abort as invalid stream bytes and so as a reset. Without it, a guest that already
-            // waits for the host's close would read the shutdown below as that close and report
-            // a complete end.
-            if role == .host, endWritten {
+            // One zero byte makes the guest read the abort as invalid stream bytes and so as a
+            // reset. Without it, a guest that has the host's whole end and waits for its close
+            // would read the shutdown below as that close and report a complete end. The
+            // sending direction writes the end without the lock and records it as written only
+            // afterwards, when the guest may long have read it, so the byte is sent from the
+            // moment that the end may be on its way. The byte may then land before the end's
+            // frame, inside it, or after it: no frame type is 0, and nothing may follow the
+            // end, so the guest never reads a complete end in any of these places. The write
+            // does not wait: with the connection's buffer exactly full, the byte is lost
+            // (docs/known-limitations.md).
+            if role == .host, sendingEnd {
                 var byte: UInt8 = 0
                 _ = maw_send(stream.rawValue, &byte, 1)
             }
@@ -585,7 +610,7 @@ public final class ByteRelay: @unchecked Sendable {
         while offset < count {
             // Nothing is passed on after an abort, not even what was already read.
             if isAborted { return false }
-            let written = maw_send(destination.rawValue, pointer + offset, count - offset)
+            let written = send(destination.rawValue, pointer + offset, count - offset)
             if written > 0 {
                 offset += written
                 if destination === stream {

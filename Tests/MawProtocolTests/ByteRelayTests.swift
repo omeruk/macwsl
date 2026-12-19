@@ -79,6 +79,16 @@ import Testing
         return poll(&request, 1, milliseconds) > 0
     }
 
+    /// Whether `condition` holds within `endDeadline`.
+    static func eventually(_ condition: () -> Bool) -> Bool {
+        let deadline = ContinuousClock.now + endDeadline
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return false }
+            usleep(1_000)
+        }
+        return true
+    }
+
     static func dataFrame(_ bytes: [UInt8]) -> [UInt8] {
         Frame(type: .streamData, payload: bytes).encoded
     }

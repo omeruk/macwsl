@@ -262,10 +262,14 @@ host                                            agent
    does not carry a guest's half-close once data waits for the host, and discards data that
    the guest has sent when the guest closes after the host has half-closed
    ([decision record 0023](decisions/0023-localhost-forwarding.md), "Correction of
-   2026-11-28"). The end of a direction is its `streamEnd` frame. A host that aborts after its
-   own `streamEnd` frame sends one byte after it, before the shutdown: rule 1 makes that byte a
-   protocol violation, so the agent reads the abort as a reset, never as the host's close, even
-   when it already waits for that close.
+   2026-11-28"). The end of a direction is its `streamEnd` frame. A host that aborts once
+   it has begun to write its own `streamEnd` frame sends one zero byte before the shutdown.
+   The two writes can run at the same time, so the byte arrives before the frame, inside it,
+   or after it. No frame type is 0, and rule 1 allows nothing after `streamEnd`, so each place
+   is a protocol violation or leaves a frame incomplete, and the agent reads the abort as a
+   reset, never as the host's close, even when it already waits for that close. The byte is
+   lost if the connection's buffer is exactly full
+   ([docs/known-limitations.md](known-limitations.md)).
 3. **The host closes first.** The host closes the connection once it has sent its
    `streamEnd` and received the agent's. The agent never closes first while both ends have
    not passed, except on an error; once they have, it waits for the host's close.
