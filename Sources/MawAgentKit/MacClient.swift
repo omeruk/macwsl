@@ -510,8 +510,8 @@ extension MacClient {
         enum Cause: Equatable, Sendable {
             /// A write to Linux failed with this `errno`.
             case write(Int32)
-            /// The stream's connection ended before its `streamEnd` frame.
-            case connection
+            /// The relay ended before the host's end of the stream arrived.
+            case incomplete
             /// The stream could not be relayed at all.
             case notRelayed
         }
@@ -521,13 +521,9 @@ extension MacClient {
     }
 
     /// How a run ends when the program ended with `exit` and `cut` of its output did not reach
-    /// Linux, and the line that the client prints first, if any
-    /// (docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19"). A reader that has gone
-    /// (`EPIPE`) ends the client by SIGPIPE without a line, as it ends a Linux program that
-    /// writes to it. Any other cut is named on standard error, and the client fails with
-    /// `failure`, 255 for `mac` and 1 for `pbpaste`, where the program succeeded; a program that
-    /// failed keeps its status. A program that a signal ended keeps its signal in every case, so
-    /// that Ctrl-C still stops a shell's loop (decision 11).
+    /// Linux, and the line that the client prints first, if any: SIGPIPE for a reader that has
+    /// gone, else the line and `failure` (255 for `mac`, 1 for `pbpaste`) unless the program
+    /// failed itself (docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19").
     static func ending(after exit: MacExit, cut: CutShort?, command: String, failure: Int32)
         -> (ending: Ending, message: String?)
     {
@@ -537,6 +533,8 @@ extension MacClient {
         case .signal(let signal): own = .signal(signal)
         }
         guard let cut else { return (own, nil) }
+        // A program that a signal ended keeps it, so that Ctrl-C still stops a shell's loop
+        // (decision 11).
         if cut.cause == .write(EPIPE) {
             if case .signal = exit { return (own, nil) }
             return (.signal(.pipe), nil)
@@ -551,16 +549,21 @@ extension MacClient {
         let reason =
             switch cut.cause {
             case .write(let code): SystemError.message(for: code)
-            case .connection: "its connection to the Mac ended early"
+            case .incomplete: "not all of it arrived from the Mac"
             case .notRelayed: "it could not be relayed"
             }
         let message = "\(command): \(stream) was cut short: \(reason)\n"
-        if case .code(0) = exit { return (.status(failure), message) }
-        return (own, message)
+        switch exit {
+        // A program that still wrote when the client reset the stream ends by SIGPIPE: the cut,
+        // not the program, failed.
+        case .code(0), .signal(.pipe): return (.status(failure), message)
+        default: return (own, message)
+        }
     }
 
     /// A stream that carries the program's output to Linux: its relay, once started, and how
-    /// the relay ended. Read and written under the session's lock.
+    /// the relay ended.
+    // Sendable: `relay` and `ending` are read and written only under the session's lock.
     final class OutputRelay: @unchecked Sendable {
         let stream: MacStream
         var relay: ByteRelay?
@@ -831,18 +834,21 @@ extension MacClient {
             }
         }
 
-        /// The first stream of the program's output that did not reach Linux in full, once its
-        /// relay has ended: one whose relay aborted or could not start. With `writesOnly`, only
-        /// one whose write to Linux failed, which its relay records before it resets the stream.
+        /// The first stream of the program's output that did not reach Linux in full, once the
+        /// relays have ended: a failed write, whose cause is known, before a relay that aborted
+        /// before the host's end of its stream arrived, or could not start. With `writesOnly`,
+        /// only a failed write, which its relay records before it resets the stream.
         private func cutShort(writesOnly: Bool) -> CutShort? {
             let ended = lock.withLock { outputs.map { ($0.stream, $0.relay, $0.ending) } }
-            for (stream, relay, ending) in ended {
+            for (stream, relay, _) in ended {
                 if let error = relay?.plainWriteError {
                     return CutShort(stream: stream, cause: .write(error))
                 }
-                if !writesOnly, ending == .aborted {
-                    return CutShort(stream: stream, cause: relay == nil ? .notRelayed : .connection)
-                }
+            }
+            if writesOnly { return nil }
+            for (stream, relay, ending) in ended where ending == .aborted {
+                guard let relay else { return CutShort(stream: stream, cause: .notRelayed) }
+                if !relay.receivedEnd { return CutShort(stream: stream, cause: .incomplete) }
             }
             return nil
         }

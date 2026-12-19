@@ -33,6 +33,9 @@ extension InteropServerTests.Load {
         program: .named("cat"), arguments: ["cat"], workingDirectory: "/mnt/mac")
     static let paste = MacStart(
         program: .clipboard(.paste), arguments: ["pbpaste"], workingDirectory: "/mnt/mac")
+    static let catInATerminal = MacStart(
+        program: .named("cat"), arguments: ["cat"], workingDirectory: "/mnt/mac",
+        terminal: MacTerminal(rows: 24, columns: 80, type: nil, standardError: true))
 
     /// A descriptor open for reading only, which a write fails on with `EBADF`.
     static func unwritable() throws -> Int32 {
@@ -41,23 +44,24 @@ extension InteropServerTests.Load {
         return descriptor
     }
 
-    /// Runs `MacClient.run` for `start` against the agent, with /dev/null as its standard input
-    /// and `output` and `error` as its standard output and error. The test plays the daemon: it
-    /// sends `text` and the end on the stream of standard output, `errorText`, if any, and the
-    /// end on that of standard error, and its end on the input's stream, whose connection it
-    /// closes without that end with `resetsInput`, as the daemon resets the input of a program
-    /// that has gone; then it sends `answer`, and closes each connection 200 ms later. Without
-    /// `error`, a pipe that the test reads is standard error.
+    /// Runs `MacClient.run` for `start` while the test plays the daemon: `text` and the end on
+    /// each output stream (`cutsOutput`: no end; `abortsAfterTheOutput`: the daemon's abort after
+    /// it), `errorText` and the end on standard error, the end on the input (`resetsInput`: a
+    /// reset after `answer`), then `answer`. Without `input`, standard input is /dev/null;
+    /// without `error`, standard error is a pipe that the test reads.
     static func runAgainstTheHost(
-        _ start: MacStart, output: Int32, error: Int32? = nil, answer: Answer,
-        resetsInput: Bool = false, text: String = "from the Mac", errorText: String? = nil
+        _ start: MacStart, input given: Int32? = nil, output: Int32, error: Int32? = nil,
+        answer: Answer, resetsInput: Bool = false, cutsOutput: Bool = false,
+        abortsAfterTheOutput: Bool = false, text: String = "from the Mac",
+        errorText: String? = nil
     ) throws -> ClientRun {
         let fixture = try Self.fixture()
         let channel = try #require(fixture.channel)
-        let input = open("/dev/null", O_RDONLY | O_CLOEXEC)
+        let input = given ?? open("/dev/null", O_RDONLY | O_CLOEXEC)
         try #require(input >= 0)
         var errorPipe: [Int32] = [-1, -1]
         if error == nil { try #require(maw_pipe(&errorPipe) == 0) }
+        // Sendable: `ending` is read and written only under `lock`.
         final class Outcome: @unchecked Sendable {
             let lock = ConditionLock()
             var ending: MacClient.Ending?
@@ -104,9 +108,14 @@ extension InteropServerTests.Load {
                     if resetsInput { continue }
                     try writeAll(FramedStream.endFrame, to: connection.rawValue)
                 case .output, .terminal:
+                    // The daemon's abort after its end sends one zero byte, then shuts down.
+                    let end = cutsOutput ? [] : FramedStream.endFrame
                     try writeAll(
-                        Frame(type: .streamData, payload: Array(text.utf8)).encoded
-                            + FramedStream.endFrame, to: connection.rawValue)
+                        Frame(type: .streamData, payload: Array(text.utf8)).encoded + end
+                            + (abortsAfterTheOutput ? [0] : []), to: connection.rawValue)
+                    if cutsOutput || abortsAfterTheOutput {
+                        _ = shutdown(connection.rawValue, Int32(SHUT_WR))
+                    }
                 case .error:
                     let data =
                         errorText.map { Frame(type: .streamData, payload: Array($0.utf8)).encoded }
@@ -135,7 +144,7 @@ extension InteropServerTests.Load {
         // A client still running may write later: its descriptors stay open until it has ended,
         // so that it never writes to a number that another test has reused.
         guard ending != nil else { return ClientRun(ending: nil, error: "") }
-        close(input)
+        if given == nil { close(input) }
         if error == nil {
             close(errorPipe[1])
             var buffer = [UInt8](repeating: 0, count: 1024)
@@ -153,11 +162,13 @@ extension InteropServerTests.Load {
 
     /// `mac /bin/echo hi > /dev/full`: output that cannot be written is reported on standard
     /// error, with status 255 when the program succeeded, and with the program's own status
-    /// or signal when it failed itself.
+    /// or signal when it failed itself. SIGPIPE after the cut, as for `yes | mac /bin/cat >
+    /// /dev/full`, comes from the client's reset of the stream: the program did not fail.
     @Test(arguments: [
         (MacExit.code(0), MacClient.Ending.status(255)),
         (MacExit.code(3), MacClient.Ending.status(3)),
         (MacExit.signal(.term), MacClient.Ending.signal(.term)),
+        (MacExit.signal(.pipe), MacClient.Ending.status(255)),
     ])
     func reportsOutputThatCouldNotBeWritten(exit: MacExit, ending: MacClient.Ending) throws {
         let output = try Self.unwritable()
@@ -192,6 +203,59 @@ extension InteropServerTests.Load {
             close(output)
             close(error)
         }
+    }
+
+    /// Output whose connection ended before the daemon's end of it is reported as incomplete.
+    @Test func reportsOutputThatEndedBeforeItsEnd() throws {
+        let output = open("/dev/null", O_WRONLY | O_CLOEXEC)
+        try #require(output >= 0)
+        let run = try Self.runAgainstTheHost(
+            Self.cat, output: output, answer: .exited(.code(0)), cutsOutput: true)
+        #expect(run.ending == .status(255))
+        #expect(
+            run.error == "mac: standard output was cut short: not all of it arrived from the Mac\n")
+        if run.ending != nil { close(output) }
+    }
+
+    /// A write that failed names its cause, and so decides before an output that only ended
+    /// early: standard error's reader has gone, and the client ends by SIGPIPE.
+    @Test func prefersAFailedWriteToAnOutputThatEndedEarly() throws {
+        let output = open("/dev/null", O_WRONLY | O_CLOEXEC)
+        try #require(output >= 0)
+        var pipe: [Int32] = [-1, -1]
+        try #require(maw_pipe(&pipe) == 0)
+        close(pipe[0])
+        let run = try Self.runAgainstTheHost(
+            Self.cat, output: output, error: pipe[1], answer: .exited(.code(0)),
+            cutsOutput: true, errorText: "error from the Mac")
+        #expect(run.ending == .signal(.pipe))
+        if run.ending != nil {
+            close(output)
+            close(pipe[1])
+        }
+    }
+
+    /// In terminal mode the stream also carries the keys typed. The daemon's abort after the
+    /// output's end, as once for keys that reached a terminal that its program had closed,
+    /// takes nothing of the output away: the client ends with the program's status.
+    @Test func takesAnAbortAfterTheTerminalsOutputForNoFailure() throws {
+        // A terminal's input that has not ended, so that the client's end comes only after
+        // `macExited`, as at a terminal.
+        var keys: [Int32] = [-1, -1]
+        try #require(maw_pipe(&keys) == 0)
+        var pipe: [Int32] = [-1, -1]
+        try #require(maw_pipe(&pipe) == 0)
+        let run = try Self.runAgainstTheHost(
+            Self.catInATerminal, input: keys[0], output: pipe[1], answer: .exited(.code(0)),
+            abortsAfterTheOutput: true)
+        #expect(run.ending == .status(0))
+        #expect(run.error == "")
+        guard run.ending != nil else { return }
+        for descriptor in [keys[0], keys[1], pipe[1]] { close(descriptor) }
+        var buffer = [UInt8](repeating: 0, count: 256)
+        let count = read(pipe[0], &buffer, buffer.count)
+        #expect(String(decoding: buffer.prefix(max(count, 0)), as: UTF8.self) == "from the Mac")
+        close(pipe[0])
     }
 
     /// The daemon resets the input of a program that has gone, as for `yes | mac /usr/bin/true`:
@@ -260,9 +324,15 @@ extension InteropServerTests.Load {
         (.code(0), full, .status(255), fullLine),
         (.code(3), full, .status(3), fullLine),
         (.signal(.term), full, .signal(.term), fullLine),
+        // SIGPIPE after any other cut comes from the client's reset: the program did not fail.
+        (.signal(.pipe), full, .status(255), fullLine),
         (
-            .code(0), Cut(stream: .error, cause: .connection), .status(255),
-            "mac: standard error was cut short: its connection to the Mac ended early\n"
+            .code(0), Cut(stream: .error, cause: .incomplete), .status(255),
+            "mac: standard error was cut short: not all of it arrived from the Mac\n"
+        ),
+        (
+            .signal(.pipe), Cut(stream: .output, cause: .incomplete), .status(255),
+            "mac: standard output was cut short: not all of it arrived from the Mac\n"
         ),
         (
             .code(0), Cut(stream: .terminal, cause: .notRelayed), .status(255),
