@@ -353,6 +353,50 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
+        /// Interop is switched off while a program in a terminal runs with output unread, here
+        /// stopped by Ctrl-S: SIGHUP ends it, and its last output still reaches the guest once
+        /// the output goes on (Ctrl-Q), because the relays go on after such an end.
+        @Test func keepsTheLastOutputWhenInteropIsSwitchedOff() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let host = Self.host(agent, enabled: enabled)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            let script =
+                "stty -ixany; echo ready; read line; echo last line; exec "
+                + program.arguments.joined(separator: " ")
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let ready = try Self.readOutput(streams[0]) {
+                String(decoding: $0, as: UTF8.self).contains("ready")
+            }
+            try #require(!ready.ended, "the stream ended before the program was ready")
+            let keys = Frame(type: .streamData, payload: [0x13] + Array("go\n".utf8))
+            try writeAll(keys.encoded, to: streams[0].rawValue)
+            var deadline = ContinuousClock.now + Self.patience
+            while program.isRunning() != true, ContinuousClock.now < deadline { usleep(10_000) }
+            try #require(program.isRunning() == true, "the program did not reach its sleep")
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            deadline = ContinuousClock.now + Self.patience
+            while program.isRunning() != false, ContinuousClock.now < deadline { usleep(10_000) }
+            try #require(program.isRunning() == false, "SIGHUP did not end the program")
+            try writeAll(Frame(type: .streamData, payload: [0x11]).encoded, to: streams[0].rawValue)
+            let rest = try Self.readOutput(streams[0]) {
+                String(decoding: $0, as: UTF8.self).contains("last line")
+            }
+            #expect(String(decoding: rest.bytes, as: UTF8.self).contains("last line"), "\(rest)")
+            let exited = try agent.next()
+            #expect(exited == .macExited(id: 1, exit: .signal(.hup)), "\(exited)")
+        }
+
         /// A program that closes its terminal and goes on running: the terminal still echoes a
         /// key, and its output ends at the program's exit, when the daemon releases its copy.
         /// The session's reference kept the terminal open before the copy too.

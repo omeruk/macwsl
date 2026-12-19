@@ -650,8 +650,10 @@
             program.ended = true
             for pending in program.pending { environment.gate.cancel(pending) }
             program.pending = []
-            // The program is being ended: its exit must not wait for a guest that is gone.
-            Self.release(program.terminalCopy, discarding: resetStreams)
+            // With its streams reset, nothing reads the terminal any more, and the exit must not
+            // wait for it. Otherwise the relays go on, and the copy keeps what the program writes
+            // as it ends, as on SIGHUP, until they have read it or end themselves.
+            if resetStreams { Self.release(program.terminalCopy, discarding: true) }
             guard let process = program.process else { return }
             if resetStreams {
                 for entry in program.relays { entry.relay.abort() }
