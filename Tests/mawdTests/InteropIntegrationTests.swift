@@ -112,9 +112,9 @@ struct InteropIntegrationTests {
     }
 
     /// Output that Linux cannot take, here into `/dev/full`, is reported on standard error,
-    /// never taken for a success: status 255 when the Mac program succeeded, its own status when
-    /// it failed, and a status that is not 0 when standard error cannot be written either
-    /// (decision record 0025, "Correction of 2026-12-19").
+    /// never taken for a success: status 255 when the Mac program succeeded or ended by the
+    /// SIGPIPE that the cut caused while it still wrote, its own status when it failed, and a
+    /// status that is not 0 without a writable standard error (0025, "Correction of 2026-12-19").
     @Test func reportsOutputThatIsCutShort() async throws {
         try await inTheRunsDirectory {
             let result = try await maw.guestShell(
@@ -122,17 +122,21 @@ struct InteropIntegrationTests {
                 mac /bin/echo hi > /dev/full; echo "full=$?"
                 echo hi | mac /bin/cat - /nonexistent/maw-cut > /dev/full; echo "failed=$?"
                 mac /bin/echo hi > /dev/full 2> /dev/full; echo "both=$?"
+                bash -c 'yes | mac /bin/cat > /dev/full; echo "writing=${PIPESTATUS[1]}"'
                 """, timeout: .seconds(60))
-            #expect(lines(result) == ["full=255", "failed=1", "both=255"], "\(text(result))")
+            #expect(
+                lines(result) == ["full=255", "failed=1", "both=255", "writing=255"],
+                "\(text(result))")
             let errors = result.standardError.split(
                 separator: "\n", omittingEmptySubsequences: false)
             let cut = "mac: standard output was cut short: No space left on device"
-            #expect(errors.count == 4 && errors.last == "", "\(text(result))")
+            #expect(errors.count == 5 && errors.last == "", "\(text(result))")
             #expect(errors.first == Substring(cut), "\(text(result))")
             #expect(
                 errors.dropFirst().first?.contains("/nonexistent/maw-cut: No such file") == true,
                 "\(text(result))")
             #expect(errors.dropFirst(2).first == Substring(cut), "\(text(result))")
+            #expect(errors.dropFirst(3).first == Substring(cut), "\(text(result))")
         }
     }
 
