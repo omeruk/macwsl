@@ -117,11 +117,19 @@ import Testing
     /// A host's end that would fill the connection to the last byte leaves no room for the
     /// abort's byte, and the guest read the abort as a complete end. The test fills the
     /// connection's buffer, frees exactly the room of the data's frame and the end, and then
-    /// gives what the host sent to a guest's relay, which must report an abort.
-    @Test func anAbortAfterAnEndThatWouldFillTheConnectionIsAResetForTheGuest() throws {
+    /// gives what the host sent to a guest's relay, which must report an abort. With a send
+    /// low-water mark of 1, the relay raises the mark to 6, or the end would fill the room.
+    @Test(arguments: [nil, 1] as [Int32?])
+    func anAbortAfterAnEndThatWouldFillTheConnectionIsAResetForTheGuest(
+        lowWaterMark: Int32?
+    ) throws {
         let (client, plain) = try Helpers.pair()
         let (stream, peer) = try Helpers.pair()
         try #require(maw_set_nonblocking(stream.rawValue) == 0)
+        if var mark = lowWaterMark {
+            let size = socklen_t(MemoryLayout<Int32>.size)
+            try #require(setsockopt(stream.rawValue, SOL_SOCKET, SO_SNDLOWAT, &mark, size) == 0)
+        }
         var filled = 0
         var byte: UInt8 = 0x78
         while maw_send(stream.rawValue, &byte, 1) == 1 { filled += 1 }
@@ -137,6 +145,10 @@ import Testing
             .socket(plain), stream: stream, role: .host,
             sentEnd: { sentEnd.report(.completed) }, finished: host.report)
         let relay = try #require(started)
+        var mark: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        try #require(getsockopt(stream.rawValue, SOL_SOCKET, SO_SNDLOWAT, &mark, &size) == 0)
+        #expect(mark >= 6, "the send low-water mark is \(mark)")
         try writeAll(data, to: client.rawValue)
         _ = shutdown(client.rawValue, Int32(SHUT_WR))
         // The relay aborts once it has written its end, or once it waits for room to write it.
