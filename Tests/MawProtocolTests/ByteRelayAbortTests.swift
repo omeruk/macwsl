@@ -114,12 +114,11 @@ import Testing
         #expect(Helpers.readToEnd(peer) == Array(FramedStream.endFrame.prefix(bytesSent)) + [0])
     }
 
-    /// A host's end that fills the connection to the last byte leaves no room for the abort's
-    /// byte. The host must then not have sent a complete end: the bytes after the data must
-    /// not be exactly the `streamEnd` frame, which the guest would read as a complete end.
-    /// The test fills the connection's buffer and frees exactly as much as the data's frame
-    /// and the end take.
-    @Test func anAbortAfterAnEndThatFillsTheConnectionIsNoCompleteEnd() throws {
+    /// A host's end that would fill the connection to the last byte leaves no room for the
+    /// abort's byte, and the guest read the abort as a complete end. The test fills the
+    /// connection's buffer, frees exactly the room of the data's frame and the end, and then
+    /// gives what the host sent to a guest's relay, which must report an abort.
+    @Test func anAbortAfterAnEndThatWouldFillTheConnectionIsAResetForTheGuest() throws {
         let (client, plain) = try Helpers.pair()
         let (stream, peer) = try Helpers.pair()
         try #require(maw_set_nonblocking(stream.rawValue) == 0)
@@ -147,9 +146,24 @@ import Testing
         relay.abort()
         #expect(host.wait() == .aborted)
         let received = try #require(Helpers.readToEnd(peer))
-        let rest = Array(received.dropFirst(filled - room))
-        #expect(Array(rest.prefix(frame.count)) == frame)
-        #expect(Array(rest.dropFirst(frame.count)) != FramedStream.endFrame, "\(rest)")
+        let sent = Array(received.dropFirst(filled - room))
+        #expect(Array(sent.prefix(frame.count)) == frame, "\(sent)")
+        // What the host sent after the bytes that the test wrote, given to a guest's relay that
+        // has sent its own end and waits for the host's close.
+        let (guestPlain, server) = try Helpers.pair()
+        let (guestStream, hostSide) = try Helpers.pair()
+        let guest = Helpers.Ending()
+        let guestsEnd = Helpers.Ending()
+        try #require(
+            ByteRelay.start(
+                .socket(guestPlain), stream: guestStream,
+                role: .guest(closeWaitLimit: .seconds(60)),
+                sentEnd: { guestsEnd.report(.completed) }, finished: guest.report) != nil)
+        _ = shutdown(server.rawValue, Int32(SHUT_WR))
+        try #require(guestsEnd.wait() != nil)
+        try writeAll(sent, to: hostSide.rawValue)
+        _ = shutdown(hostSide.rawValue, Int32(SHUT_RDWR))
+        #expect(guest.wait() == .aborted, "the host sent \(sent)")
         withExtendedLifetime(client) {}
     }
 

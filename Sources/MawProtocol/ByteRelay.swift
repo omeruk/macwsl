@@ -392,10 +392,8 @@ public final class ByteRelay: @unchecked Sendable {
     /// connection is writable, which on a Unix socket means that its send low-water mark,
     /// at least 6 bytes, is free: the end then leaves room for an abort's byte.
     private func sendEnd() {
-        guard role != .host || waitForRoomForTheEnd() else {
-            abort()
-            return
-        }
+        // The wait fails only once the relay has aborted.
+        guard role != .host || waitForRoomForTheEnd() else { return }
         lock.withLock { sendingEnd = true }
         let sent = FramedStream.endFrame.withUnsafeBytes {
             sendAll($0.baseAddress!, $0.count, to: stream)
