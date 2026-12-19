@@ -156,12 +156,14 @@ struct InteropIntegrationTests {
     }
 
     /// A reader that has gone before the output comes ends `mac` by SIGPIPE, without a message,
-    /// although the Mac program, which wrote into its pipe in time, exited with 0.
+    /// although the Mac program, which wrote into its pipe in time, exited with 0. `mac` starts
+    /// only once the reader, through a FIFO, reports that it has closed its input.
     @Test func endsBySIGPIPEWhenTheReaderHasGoneBeforeTheOutput() async throws {
         try await inTheRunsDirectory {
             let result = try await maw.guestShell(
-                "bash -c '{ sleep 1; mac /bin/echo hi; } | { exec <&-; sleep 3; };"
-                    + " echo \"s=${PIPESTATUS[0]}\"'", timeout: .seconds(30))
+                "bash -c 'd=$(mktemp -d); mkfifo \"$d/f\";"
+                    + " { read -r _ < \"$d/f\"; mac /bin/echo hi; } | { exec <&-; : > \"$d/f\"; };"
+                    + " s=${PIPESTATUS[0]}; rm -r \"$d\"; echo \"s=$s\"'", timeout: .seconds(30))
             #expect(lines(result) == ["s=141"], "\(text(result))")
             #expect(result.standardError.isEmpty, "\(text(result))")
         }

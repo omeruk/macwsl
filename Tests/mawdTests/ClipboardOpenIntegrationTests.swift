@@ -224,9 +224,13 @@ struct ClipboardOpenIntegrationTests {
                             full.standardError == cut, "\(text.count) bytes: \(self.text(full))")
                     }
                     await maw.setPasteboard("short \(marker)")
+                    // `pbpaste` starts only once the reader, through a FIFO, reports that it
+                    // has closed its input.
                     let gone = try await maw.guestShell(
-                        "bash -c '{ sleep 1; pbpaste; } | { exec <&-; sleep 3; };"
-                            + " echo \"s=${PIPESTATUS[0]}\"'", timeout: .seconds(30))
+                        "bash -c 'd=$(mktemp -d); mkfifo \"$d/f\";"
+                            + " { read -r _ < \"$d/f\"; pbpaste; } | { exec <&-; : > \"$d/f\"; };"
+                            + " s=${PIPESTATUS[0]}; rm -r \"$d\"; echo \"s=$s\"'",
+                        timeout: .seconds(30))
                     #expect(gone.output == "s=141\n", "\(self.text(gone))")
                     #expect(gone.standardError.isEmpty, "\(self.text(gone))")
                 }
