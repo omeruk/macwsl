@@ -61,10 +61,13 @@ extension InteropServerTests.Load {
         try #require(input >= 0)
         var errorPipe: [Int32] = [-1, -1]
         if error == nil { try #require(maw_pipe(&errorPipe) == 0) }
-        // Sendable: `ending` is read and written only under `lock`.
+        // Sendable: `ending` is read and written only under `lock`; the semaphore is safe to use
+        // from any thread.
         final class Outcome: @unchecked Sendable {
             let lock = ConditionLock()
             var ending: MacClient.Ending?
+            /// Signaled once `ending` is set.
+            let ended = DispatchSemaphore(value: 0)
         }
         let outcome = Outcome()
         let streams = MacClient.Streams(input: input, output: output, error: error ?? errorPipe[1])
@@ -74,12 +77,11 @@ extension InteropServerTests.Load {
                     start, notices: [], socketPath: fixture.path, streams: streams,
                     handlesSignals: false)
                 outcome.lock.withLock { outcome.ending = ending }
+                outcome.ended.signal()
             })
         func waitForTheClient() -> MacClient.Ending? {
-            let deadline = ContinuousClock.now + Self.patience
-            while outcome.lock.withLock({ outcome.ending }) == nil, ContinuousClock.now < deadline {
-                usleep(10_000)
-            }
+            let patience = DispatchTimeInterval.seconds(Int(Self.patience.components.seconds))
+            _ = outcome.ended.wait(timeout: .now() + patience)
             return outcome.lock.withLock { outcome.ending }
         }
         var connections: [OwnedDescriptor] = []
@@ -123,6 +125,14 @@ extension InteropServerTests.Load {
                     try writeAll(data + FramedStream.endFrame, to: connection.rawValue)
                 }
             }
+            let deadline = ContinuousClock.now + Self.patience
+            if case .refused = answer {
+                // The daemon refuses only once the client's reset of the output has reached it.
+                for (stream, connection) in zip(request.streams, connections)
+                where stream == .output || stream == .terminal {
+                    Self.awaitTheClient(on: connection.rawValue, toItsClose: true, until: deadline)
+                }
+            }
             switch answer {
             case .exited(let exit):
                 channel.enqueue(.control(.macExited(id: request.id, exit: exit)))
@@ -131,10 +141,14 @@ extension InteropServerTests.Load {
                     .control(.macRefused(id: request.id, refusal: refusal, reason: nil)))
             }
             try channel.flush(until: .now + Self.patience)
+            // The daemon closes a stream once it has the client's end on it, or the client's close.
+            for (stream, connection) in zip(request.streams, connections)
+            where !(resetsInput && stream == .input) {
+                Self.awaitTheClient(on: connection.rawValue, toItsClose: false, until: deadline)
+            }
             if resetsInput, let index = request.streams.firstIndex(of: .input) {
                 connections[index].close()
             }
-            usleep(200_000)
         } catch {
             Issue.record(error)
         }
@@ -158,6 +172,44 @@ extension InteropServerTests.Load {
             close(errorPipe[0])
         }
         return ClientRun(ending: ending, error: String(decoding: message, as: UTF8.self))
+    }
+
+    /// Reads what the client sends on `connection` after its dial-back nonce until its end, or
+    /// with `toItsClose` until it closes the connection, and records an issue if neither comes
+    /// before `deadline`.
+    static func awaitTheClient(
+        on connection: Int32, toItsClose: Bool, until deadline: ContinuousClock.Instant
+    ) {
+        var decoder = FramedStreamDecoder()
+        var nonceLeft = Frame.dialBackNonce(DialBackNonce.random()).encoded.count
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            var request = [pollfd(fd: connection, events: Int16(POLLIN), revents: 0)]
+            guard (try? pollDescriptors(&request, timeout: pollTimeout(until: deadline))) ?? 0 > 0
+            else {
+                Issue.record("the client neither ended nor closed its stream in time")
+                return
+            }
+            let count = read(connection, &buffer, buffer.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { return }
+            if toItsClose { continue }
+            let ended = buffer.withUnsafeBytes { bytes in
+                let received = UnsafeRawBufferPointer(rebasing: bytes[..<count])
+                var offset = min(nonceLeft, count)
+                nonceLeft -= offset
+                do {
+                    while let event = try decoder.next(received, from: &offset) {
+                        if event == .end { return true }
+                    }
+                } catch {
+                    Issue.record("the client's stream: \(error)")
+                    return true
+                }
+                return false
+            }
+            if ended { return }
+        }
     }
 
     /// `mac /bin/echo hi > /dev/full`: output that cannot be written is reported on standard
