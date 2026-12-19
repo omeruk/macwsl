@@ -837,17 +837,6 @@ from `main`.
     the code, not reproduced with TCP. `Sources/MawProtocol/ByteRelay.swift`,
     `receiveFromStream()`; `Sources/MawAgentKit/ForwardingChannel.swift`.
   - **Phase:** None.
-- **A Mac program run from Linux can exit with 0 although its output was cut short.**
-  - **Seen:** The client in the guest does not look at how the relays of the program's output
-    ended. If it cannot write the output, for example `pbpaste > file` on a full disk, and the
-    text is small enough that the Mac's side has already sent all of it, the client still
-    exits with the program's status and prints nothing. Decision record 0025, item 3, says
-    that the receiver reports such a failure.
-  - **Evidence:** Found in the code review of the branch `fix/byte-relay-end-race`; read from
-    the code, not reproduced. `Sources/MawAgentKit/MacClient.swift`, `startRelays(_:)` and the
-    handling of `macExited`.
-  - **Phase:** The branch `fix/mac-output-cut-short`, before pull request (b) of WP-00 of
-    [the quality program](../prompts/quality-program.md). It removes this entry.
 - **Rosetta on macOS 14 to 26 is not verified.**
   - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
     `availability` always answers `installed`. The install command that maw names on macOS 14
