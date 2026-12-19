@@ -182,6 +182,31 @@ import Testing
         #expect(host.wait() == .completed)
     }
 
+    /// Keys typed after the program has closed its terminal have no reader: a write to the
+    /// primary side then fails with EIO, and the relay drops them instead of resetting the
+    /// stream, so that the program's output still reaches its end (decision record 0025,
+    /// "Correction of 2026-12-19").
+    @Test func dropsInputForATerminalThatItsProgramHasClosed() throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 24, 80) == 0)
+        let (hostStream, peer) = try Helpers.pair()
+        let host = Helpers.Ending()
+        try #require(
+            ByteRelay.start(
+                .terminal(OwnedDescriptor(primary)), stream: hostStream, role: .host,
+                finished: host.report) != nil)
+        try writeAll(Array("out".utf8), to: secondary)
+        // macOS returns from the last close once the relay has read the output.
+        close(secondary)
+        try writeAll(Helpers.dataFrame(Array("typed".utf8)), to: peer.rawValue)
+        let frames = try #require(try Helpers.readFramesToEnd(peer))
+        let data = frames.filter { $0.type == .streamData }.flatMap(\.payload)
+        #expect(String(decoding: data, as: UTF8.self) == "out")
+        try writeAll(FramedStream.endFrame, to: peer.rawValue)
+        #expect(host.wait() == .completed)
+    }
+
     /// `finishSending()` sends an inherited reader's end at once, while the reader has no input:
     /// a terminal's input has no end of its own, and the client finishes it after every Mac
     /// program. Waiting for the reader's poll interval instead cost up to 100 ms.
