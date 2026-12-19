@@ -862,6 +862,20 @@ from `main`.
     `receiveFromStream()`; `Sources/MawAgentKit/ForwardingChannel.swift`.
   - **Phase:** None, by the owner's decision: TCP gives a server that has already closed its
     side no notice of a later reset either.
+- **In terminal mode, three messages of the guest's `mac` end without a carriage return.**
+  - **Seen:** In terminal mode, which `pbpaste` never uses, `mac` makes the guest's terminal raw
+    while the Mac program runs, which turns off the translation of a line feed into a carriage
+    return and a line feed, and restores the terminal only once its conversation with the agent
+    has ended. Three lines that it writes before then end with a line feed alone, so the shell's
+    next prompt can start partway across the line: "mac: `<stream>` was cut short: `<reason>`",
+    "mac: the connection to the Mac was lost", and "mac: the agent broke the protocol". The text
+    of each line is complete; only where the next line starts is affected.
+  - **Evidence:** `Sources/MawAgentKit/MacClient.swift`: `end(after:cut:)`, which writes the
+    line of `MacClient.ending(after:cut:command:failure:)`; `converse()`; and
+    `brokeTheProtocol(passed:)`. `run()` calls `restoreTerminal()` only after `converse()` has
+    returned. Found by the independent review of pull request #61 (finding C-4); read from the
+    code, not reproduced.
+  - **Phase:** None. The owner accepted this entry on pull request #61.
 - **Rosetta on macOS 14 to 26 is not verified.**
   - **Seen:** The owner's Mac runs macOS 27, where Intel binary translation is part of macOS and
     `availability` always answers `installed`. The install command that maw names on macOS 14
