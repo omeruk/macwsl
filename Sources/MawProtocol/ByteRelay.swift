@@ -168,6 +168,15 @@ public final class ByteRelay: @unchecked Sendable {
     /// Set, under `lock`, before both descriptors are closed: `abort()` must not shut down a
     /// number that may already belong to another socket.
     private var closing = false
+    /// Under `lock`: the `errno` of the first write to the plain side that failed.
+    private var plainWriteFailure: Int32?
+
+    /// The `errno` of the write to the plain side that failed, after which the relay aborted,
+    /// or `nil` if none failed. It is recorded before the abort, so that it is known before the
+    /// peer can see the reset: a Mac program's client tells a reader that has gone (`EPIPE`)
+    /// from another failure, such as a full disk (docs/decisions/0025-mac-commands.md,
+    /// "Correction of 2026-12-19").
+    public var plainWriteError: Int32? { lock.withLock { plainWriteFailure } }
 
     private init(
         plain: Plain, stream: OwnedDescriptor, role: Role, bufferSize: Int,
@@ -611,16 +620,22 @@ public final class ByteRelay: @unchecked Sendable {
             // Nothing is passed on after an abort, not even what was already read.
             if isAborted { return false }
             let written = send(destination.rawValue, pointer + offset, count - offset)
+            let code = errno
             if written > 0 {
                 offset += written
                 if destination === stream {
                     lock.withLock { bytesSentToStream += written }
                 }
-            } else if written < 0 && Self.mustWait(errno) {
+            } else if written < 0 && Self.mustWait(code) {
                 // A peer that does not read would otherwise hold an aborted relay forever.
                 if isAborted { return false }
                 Self.wait(for: destination, Int32(POLLOUT))
             } else {
+                if written < 0, destination === writer {
+                    lock.withLock {
+                        if plainWriteFailure == nil { plainWriteFailure = code }
+                    }
+                }
                 return false
             }
         }
