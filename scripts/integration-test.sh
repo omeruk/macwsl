@@ -313,6 +313,16 @@ restore_state_file() {
 
 cleanup() {
     exit_status=$?
+    # A test may stop the test daemon with SIGSTOP; if the test process ended before it sent
+    # SIGCONT, the daemon would stay stopped and could not shut down. Only a process that runs
+    # `serve --label <the test label>` and that launchd started is continued: the owner's
+    # daemon has no --label, and a Mac program's monitor, a fork of the daemon, is not
+    # launchd's child.
+    for pid in $(pgrep -f -- " serve --label $label( |\$)" || true); do
+        if [ "$(ps -o ppid= -p "$pid" | tr -d ' ')" = 1 ]; then
+            kill -CONT "$pid" 2> /dev/null || true
+        fi
+    done
     keep_logs=false
     if [ "$exit_status" -ne 0 ]; then
         keep_logs=true
