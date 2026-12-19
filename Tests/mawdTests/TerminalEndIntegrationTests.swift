@@ -33,8 +33,9 @@ extension InteropIntegrationTests {
             var writerIsOpen = true
             defer { if writerIsOpen { close(writer) } }
             let cat = try Self.onlyProcess(matching: "cat \(name)$")
-            // The daemon starts its relays only after it has closed its own descriptors of the
-            // program's terminal, so a line that arrives shows that only the program holds it.
+            // The daemon starts its relays only after it has closed the descriptors that it opened
+            // for the program's start, so a line that arrives shows that none of them is left;
+            // the daemon's copy of the terminal, which the fix adds, is kept on purpose.
             let first = Array("first line\n".utf8)
             #expect(write(writer, first, first.count) == first.count)
             try #require(
@@ -84,8 +85,12 @@ extension InteropIntegrationTests {
                 return opening.descriptor >= 0 ? opening.descriptor : nil
             }
             let release = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-            opening.opened.wait()
-            if opening.descriptor >= 0 { close(opening.descriptor) }
+            // If the release fails too, the thread stays in its open; the test fails anyway.
+            if opening.opened.wait(timeout: .now() + .seconds(5)) == .success,
+                opening.descriptor >= 0
+            {
+                close(opening.descriptor)
+            }
             if release >= 0 { close(release) }
             return nil
         }
