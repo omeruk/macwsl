@@ -235,3 +235,55 @@ extension InteropServerTests.Load {
         if run.ending != nil { close(pipe[1]) }
     }
 }
+
+/// How the client ends when output was cut short (`MacClient.ending(after:cut:command:failure:)`,
+/// docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19").
+@Suite struct MacClientEndingTests {
+    typealias Cut = MacClient.CutShort
+
+    static let full = Cut(stream: .output, cause: .write(ENOSPC))
+    static let gone = Cut(stream: .output, cause: .write(EPIPE))
+    static let fullLine = "mac: standard output was cut short: No space left on device\n"
+
+    static let cases: [(MacExit, Cut?, MacClient.Ending, String?)] = [
+        // Nothing cut: the program's own ending.
+        (.code(0), nil, .status(0), nil),
+        (.code(3), nil, .status(3), nil),
+        (.signal(.int), nil, .signal(.int), nil),
+        // A reader that has gone: SIGPIPE without a line, unless a signal ended the program.
+        (.code(0), gone, .signal(.pipe), nil),
+        (.code(3), gone, .signal(.pipe), nil),
+        (.code(0), Cut(stream: .error, cause: .write(EPIPE)), .signal(.pipe), nil),
+        (.signal(.pipe), gone, .signal(.pipe), nil),
+        (.signal(.int), gone, .signal(.int), nil),
+        // Any other cut: a line, and 255 where the program succeeded.
+        (.code(0), full, .status(255), fullLine),
+        (.code(3), full, .status(3), fullLine),
+        (.signal(.term), full, .signal(.term), fullLine),
+        (
+            .code(0), Cut(stream: .error, cause: .connection), .status(255),
+            "mac: standard error was cut short: its connection to the Mac ended early\n"
+        ),
+        (
+            .code(0), Cut(stream: .terminal, cause: .notRelayed), .status(255),
+            "mac: the terminal's output was cut short: it could not be relayed\n"
+        ),
+    ]
+
+    @Test func endsAsTheTableSays() {
+        for (exit, cut, ending, message) in Self.cases {
+            let result = MacClient.ending(after: exit, cut: cut, command: "mac", failure: 255)
+            #expect(result.ending == ending, "\(exit), \(String(describing: cut))")
+            #expect(result.message == message, "\(exit), \(String(describing: cut))")
+        }
+    }
+
+    /// `pbpaste` fails with 1, the status of its other failures.
+    @Test func pasteFailsWithStatus1() {
+        let result = MacClient.ending(
+            after: .code(0), cut: Self.full, command: "pbpaste", failure: 1)
+        #expect(result.ending == .status(1))
+        #expect(
+            result.message == "pbpaste: standard output was cut short: No space left on device\n")
+    }
+}

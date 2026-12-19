@@ -2,10 +2,10 @@
 ///
 /// Both sides send their version first on every connection and close the connection if the
 /// versions differ, so that a host and a guest agent from different builds never misread each
-/// other. Any change to the messages in `ControlMessage`, or to the frames or what a connection
-/// carries after them, increments the version.
+/// other. Any change to the messages in `ControlMessage`, to the frames or what a connection
+/// carries after them, or to what the guest files do, increments the version.
 public enum ProtocolVersion {
-    public static let current: UInt32 = 14
+    public static let current: UInt32 = 15
 }
 
 /// Constants of the wire protocol.

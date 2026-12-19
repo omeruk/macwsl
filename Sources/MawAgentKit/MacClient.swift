@@ -505,6 +505,72 @@ extension MacClient {
         case signal(Signal)
     }
 
+    /// A stream of the Mac program's output that did not reach Linux in full.
+    struct CutShort: Equatable, Sendable {
+        enum Cause: Equatable, Sendable {
+            /// A write to Linux failed with this `errno`.
+            case write(Int32)
+            /// The stream's connection ended before its `streamEnd` frame.
+            case connection
+            /// The stream could not be relayed at all.
+            case notRelayed
+        }
+
+        let stream: MacStream
+        let cause: Cause
+    }
+
+    /// How a run ends when the program ended with `exit` and `cut` of its output did not reach
+    /// Linux, and the line that the client prints first, if any
+    /// (docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19"). A reader that has gone
+    /// (`EPIPE`) ends the client by SIGPIPE without a line, as it ends a Linux program that
+    /// writes to it. Any other cut is named on standard error, and the client fails with
+    /// `failure`, 255 for `mac` and 1 for `pbpaste`, where the program succeeded; a program that
+    /// failed keeps its status. A program that a signal ended keeps its signal in every case, so
+    /// that Ctrl-C still stops a shell's loop (decision 11).
+    static func ending(after exit: MacExit, cut: CutShort?, command: String, failure: Int32)
+        -> (ending: Ending, message: String?)
+    {
+        let own: Ending
+        switch exit {
+        case .code(let code): own = .status(code)
+        case .signal(let signal): own = .signal(signal)
+        }
+        guard let cut else { return (own, nil) }
+        if cut.cause == .write(EPIPE) {
+            if case .signal = exit { return (own, nil) }
+            return (.signal(.pipe), nil)
+        }
+        let stream =
+            switch cut.stream {
+            case .output: "standard output"
+            case .error: "standard error"
+            case .terminal: "the terminal's output"
+            case .input: "standard input"
+            }
+        let reason =
+            switch cut.cause {
+            case .write(let code): SystemError.message(for: code)
+            case .connection: "its connection to the Mac ended early"
+            case .notRelayed: "it could not be relayed"
+            }
+        let message = "\(command): \(stream) was cut short: \(reason)\n"
+        if case .code(0) = exit { return (.status(failure), message) }
+        return (own, message)
+    }
+
+    /// A stream that carries the program's output to Linux: its relay, once started, and how
+    /// the relay ended. Read and written under the session's lock.
+    final class OutputRelay: @unchecked Sendable {
+        let stream: MacStream
+        var relay: ByteRelay?
+        var ending: ByteRelay.Ending?
+
+        init(stream: MacStream) {
+            self.stream = stream
+        }
+    }
+
     /// Runs `start` through the agent's socket at `socketPath` and returns how the client is to
     /// end. With `handlesSignals`, it passes the process's signals on to the Mac program, which
     /// only the binary itself does: it blocks them in every thread.
@@ -563,6 +629,8 @@ extension MacClient {
         private var pendingSignals: [Signal] = []
         private var relays: [ByteRelay] = []
         private var readers: [ByteRelay] = []
+        /// The streams that carry the program's output to Linux, in the order of `streams`.
+        private var outputs: [OutputRelay] = []
         private var openRelays = 0
         private var savedTerminal: termios?
         private var raw = false
@@ -635,6 +703,12 @@ extension MacClient {
                     switch try? frame.controlMessage() {
                     case .macRefused(_, let refusal, let reason):
                         for descriptor in passed { close(descriptor) }
+                        // `pbpaste > /dev/full` with a long text: the daemon saw the reset of
+                        // a relay whose write had failed, and the relay recorded the failure
+                        // before it reset the stream, so it is known by now.
+                        if refusal == .unreachable, let cut = cutShort(writesOnly: true) {
+                            return end(after: .code(0), cut: cut)
+                        }
                         // `pbpaste | head -c 1`: the reader went, and the daemon saw the
                         // stream reset. A Linux program would have ended by SIGPIPE.
                         if case .clipboard(.paste) = start.program, refusal == .unreachable,
@@ -670,10 +744,7 @@ extension MacClient {
                         stopAsTheProgramDid()
                     case .macExited(_, let exit):
                         finish()
-                        switch exit {
-                        case .code(let code): return .status(code)
-                        case .signal(let signal): return .signal(signal)
-                        }
+                        return end(after: exit, cut: cutShort(writesOnly: false))
                     default:
                         return brokeTheProtocol(passed: passed)
                     }
@@ -719,21 +790,32 @@ extension MacClient {
                     plain = .inherited(
                         reader: nil, writer: MacClient.copy(of: streams.error, writing: true))
                 }
-                lock.withLock { openRelays += 1 }
+                // The daemon resets the input of a program that has gone: only the streams
+                // that carry output count when the client decides how it ends.
+                let output = stream == .input ? nil : OutputRelay(stream: stream)
+                lock.withLock {
+                    openRelays += 1
+                    if let output { outputs.append(output) }
+                }
                 let relay = ByteRelay.start(
                     plain, stream: OwnedDescriptor(connection),
                     role: .guest(closeWaitLimit: AgentProtocol.streamCloseWaitLimit)
-                ) { [self] _ in
+                ) { [self] ending in
                     lock.withLock {
+                        output?.ending = ending
                         openRelays -= 1
                         lock.broadcast()
                     }
                 }
                 guard let relay else {
-                    lock.withLock { openRelays -= 1 }
+                    lock.withLock {
+                        openRelays -= 1
+                        output?.ending = .aborted
+                    }
                     continue
                 }
                 lock.withLock {
+                    output?.relay = relay
                     relays.append(relay)
                     if stream == .terminal || stream == .input { readers.append(relay) }
                 }
@@ -747,6 +829,31 @@ extension MacClient {
             lock.withLock {
                 while openRelays > 0 { lock.wait() }
             }
+        }
+
+        /// The first stream of the program's output that did not reach Linux in full, once its
+        /// relay has ended: one whose relay aborted or could not start. With `writesOnly`, only
+        /// one whose write to Linux failed, which its relay records before it resets the stream.
+        private func cutShort(writesOnly: Bool) -> CutShort? {
+            let ended = lock.withLock { outputs.map { ($0.stream, $0.relay, $0.ending) } }
+            for (stream, relay, ending) in ended {
+                if let error = relay?.plainWriteError {
+                    return CutShort(stream: stream, cause: .write(error))
+                }
+                if !writesOnly, ending == .aborted {
+                    return CutShort(stream: stream, cause: relay == nil ? .notRelayed : .connection)
+                }
+            }
+            return nil
+        }
+
+        /// How the run ends, after the line that `MacClient.ending` asks for, if any.
+        private func end(after exit: MacExit, cut: CutShort?) -> Ending {
+            let (ending, message) = MacClient.ending(
+                after: exit, cut: cut, command: command,
+                failure: start.program.isBuiltIn ? 1 : 255)
+            if let message { try? writeAll(Array(message.utf8), to: streams.error) }
+            return ending
         }
 
         // MARK: The terminal
