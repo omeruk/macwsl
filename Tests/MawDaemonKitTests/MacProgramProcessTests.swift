@@ -719,8 +719,8 @@ func awaitExit(
     @Test func signalsARecordedForegroundGroupOnlyInTheProgramsSession() {
         let own = getpgrp()
         #expect(MacProgramProcess.foregroundGroup(own, inSession: getsid(0)) == own)
-        // launchd leads a session of its own, which no member of the test's group is in.
-        #expect(MacProgramProcess.foregroundGroup(own, inSession: 1) == 0)
+        // No process has this ID, so no member of the test's group is in a session it leads.
+        #expect(MacProgramProcess.foregroundGroup(own, inSession: .max) == 0)
         #expect(MacProgramProcess.foregroundGroup(0, inSession: getsid(0)) == 0)
     }
 }
