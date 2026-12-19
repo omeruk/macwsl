@@ -205,12 +205,11 @@ struct ClipboardOpenIntegrationTests {
         }
     }
 
-    /// Text that Linux cannot take, here into `/dev/full`, is reported with status 1: a short
-    /// text, which the daemon has sent in full when the write fails, and a long one, which it
-    /// could not send. A reader that has gone before a short text comes ends `pbpaste` by
-    /// SIGPIPE. maw starts in the run's own directory, so that no notice about the working
-    /// directory reaches standard error, wherever the tests run from (decision record 0025,
-    /// "Correction of 2026-12-19").
+    /// Text that Linux cannot take, here into `/dev/full`, is reported with status 1, whether the
+    /// daemon had sent all of it when the write failed (a short text) or not (4 MiB); a reader
+    /// that has gone before a short text ends `pbpaste` by SIGPIPE (0025, "Correction of
+    /// 2026-12-19"). maw starts in the run's own directory, so that no notice about the working
+    /// directory reaches standard error.
     @Test func reportsTextThatCouldNotBeWritten() async throws {
         try await maw.withClipboardAndOpener {
             try await maw.withMacDirectory { mac, _ in

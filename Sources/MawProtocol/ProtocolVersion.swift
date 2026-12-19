@@ -1,9 +1,8 @@
-/// The host <-> guest wire protocol, specified in docs/protocol.md.
-///
-/// Both sides send their version first on every connection and close the connection if the
-/// versions differ, so that a host and a guest agent from different builds never misread each
-/// other. Any change to the messages in `ControlMessage`, to the frames or what a connection
-/// carries after them, or to what the guest files do, increments the version.
+/// The host <-> guest wire protocol, specified in docs/protocol.md. Both sides send their
+/// version first on every connection and close it if the versions differ, so that a host and a
+/// guest agent from different builds never misread each other. Any change to the messages in
+/// `ControlMessage`, to the frames or what a connection carries after them, or to what the
+/// guest files do, increments the version.
 public enum ProtocolVersion {
     public static let current: UInt32 = 15
 }
