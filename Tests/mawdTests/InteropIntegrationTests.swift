@@ -101,6 +101,74 @@ struct InteropIntegrationTests {
         #expect(lines(result)[1].contains("No such file or directory"), "\(text(result))")
     }
 
+    // MARK: Output that is cut short
+
+    /// `body`, with maw started in the run's own directory under the share, so that no notice
+    /// about the working directory reaches standard error, wherever the tests run from.
+    func inTheRunsDirectory<T>(_ body: () async throws -> T) async throws -> T {
+        try await maw.withMacDirectory { mac, _ in
+            try await maw.inDirectory(mac.path(percentEncoded: false), body)
+        }
+    }
+
+    /// Output that Linux cannot take, here into `/dev/full`, is reported on standard error,
+    /// never taken for a success: status 255 when the Mac program succeeded or ended by the
+    /// SIGPIPE that the cut caused while it still wrote, its own status when it failed, and a
+    /// status that is not 0 without a writable standard error (0025, "Correction of 2026-12-19").
+    @Test func reportsOutputThatIsCutShort() async throws {
+        try await inTheRunsDirectory {
+            let result = try await maw.guestShell(
+                """
+                mac /bin/echo hi > /dev/full; echo "full=$?"
+                echo hi | mac /bin/cat - /nonexistent/maw-cut > /dev/full; echo "failed=$?"
+                mac /bin/echo hi > /dev/full 2> /dev/full; echo "both=$?"
+                bash -c 'yes | mac /bin/cat > /dev/full; echo "writing=${PIPESTATUS[1]}"'
+                """, timeout: .seconds(60))
+            #expect(
+                lines(result) == ["full=255", "failed=1", "both=255", "writing=255"],
+                "\(text(result))")
+            let errors = result.standardError.split(
+                separator: "\n", omittingEmptySubsequences: false)
+            let cut = "mac: standard output was cut short: No space left on device"
+            #expect(errors.count == 5 && errors.last == "", "\(text(result))")
+            #expect(errors.first == Substring(cut), "\(text(result))")
+            #expect(
+                errors.dropFirst().first?.contains("/nonexistent/maw-cut: No such file") == true,
+                "\(text(result))")
+            #expect(errors.dropFirst(2).first == Substring(cut), "\(text(result))")
+            #expect(errors.dropFirst(3).first == Substring(cut), "\(text(result))")
+        }
+    }
+
+    /// A reader that goes ends the Mac program by SIGPIPE, and `mac` by the same signal, without
+    /// a message: `head` takes one line and the pipeline ends. `/usr/bin/yes` is not among the
+    /// tests' Mac programs, so the guest's `yes` writes through the Mac's `/bin/cat`.
+    @Test func endsByTheProgramsSIGPIPEWhenTheReaderGoes() async throws {
+        try await inTheRunsDirectory {
+            let started = ContinuousClock.now
+            let result = try await maw.guestShell(
+                "bash -c 'yes | mac /bin/cat | head -n 1; echo \"s=${PIPESTATUS[1]}\"'",
+                timeout: .seconds(30))
+            #expect(lines(result) == ["y", "s=141"], "\(text(result))")
+            #expect(result.standardError.isEmpty, "\(text(result))")
+            #expect(ContinuousClock.now - started < .seconds(30))
+        }
+    }
+
+    /// A reader that has gone before the output comes ends `mac` by SIGPIPE, without a message,
+    /// although the Mac program, which wrote into its pipe in time, exited with 0. `mac` starts
+    /// only once the reader, through a FIFO, reports that it has closed its input.
+    @Test func endsBySIGPIPEWhenTheReaderHasGoneBeforeTheOutput() async throws {
+        try await inTheRunsDirectory {
+            let result = try await maw.guestShell(
+                "bash -c 'd=$(mktemp -d); mkfifo \"$d/f\";"
+                    + " { read -r _ < \"$d/f\"; mac /bin/echo hi; } | { exec <&-; : > \"$d/f\"; };"
+                    + " s=${PIPESTATUS[0]}; rm -r \"$d\"; echo \"s=$s\"'", timeout: .seconds(30))
+            #expect(lines(result) == ["s=141"], "\(text(result))")
+            #expect(result.standardError.isEmpty, "\(text(result))")
+        }
+    }
+
     // MARK: The terminal and signals
 
     /// In a terminal, the Mac program has a terminal of the guest's size, follows a resize,

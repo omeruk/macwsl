@@ -205,6 +205,40 @@ struct ClipboardOpenIntegrationTests {
         }
     }
 
+    /// Text that Linux cannot take, here into `/dev/full`, is reported with status 1, whether the
+    /// daemon had sent all of it when the write failed (a short text) or not (4 MiB); a reader
+    /// that has gone before a short text ends `pbpaste` by SIGPIPE (0025, "Correction of
+    /// 2026-12-19"). maw starts in the run's own directory, so that no notice about the working
+    /// directory reaches standard error.
+    @Test func reportsTextThatCouldNotBeWritten() async throws {
+        try await maw.withClipboardAndOpener {
+            try await maw.withMacDirectory { mac, _ in
+                try await maw.inDirectory(mac.path(percentEncoded: false)) {
+                    let cut = "pbpaste: standard output was cut short: No space left on device\n"
+                    for text in ["short \(marker)", String(repeating: "x", count: 4 << 20)] {
+                        await maw.setPasteboard(text)
+                        let full = try await maw.guestShell(
+                            "pbpaste > /dev/full; echo \"s=$?\"", timeout: .seconds(60))
+                        #expect(full.output == "s=1\n", "\(text.count) bytes: \(self.text(full))")
+                        #expect(
+                            full.standardError == cut, "\(text.count) bytes: \(self.text(full))")
+                    }
+                    await maw.setPasteboard("short \(marker)")
+                    // `pbpaste` starts only once the reader, through a FIFO, reports that it
+                    // has closed its input.
+                    let gone = try await maw.guestShell(
+                        "bash -c 'd=$(mktemp -d); mkfifo \"$d/f\";"
+                            + " { read -r _ < \"$d/f\"; pbpaste; } | { exec <&-; : > \"$d/f\"; };"
+                            + " s=${PIPESTATUS[0]}; rm -r \"$d\"; echo \"s=$s\"'",
+                        timeout: .seconds(30))
+                    #expect(gone.output == "s=141\n", "\(self.text(gone))")
+                    #expect(gone.standardError.isEmpty, "\(self.text(gone))")
+                }
+            }
+            expectNothingPrivateInTheLog()
+        }
+    }
+
     // MARK: Decision 10
 
     /// A locked session, one that is not on the console, and no session at all refuse the

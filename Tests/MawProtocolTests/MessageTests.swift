@@ -274,14 +274,11 @@ import Testing
         #expect(ProtocolVersion.current >= 10)
     }
 
-    /// Version 11 adds the interop channel: `interop`, the `mac…` messages, and vsock port
-    /// 19802 (docs/decisions/0025-mac-commands.md). Version 12 adds the clipboard and open
-    /// requests (docs/decisions/0026-clipboard-and-open.md). Version 13 adds `setClock`, what
-    /// `/etc/maw.conf` turned off, and the sample's default user
-    /// (docs/decisions/0030-guest-settings-and-lifecycle.md). Version 14 adds `stopReadiness`
-    /// and `packageAudit` (docs/decisions/0031-stopping-a-busy-guest.md).
-    @Test func speaksVersion14() {
-        #expect(ProtocolVersion.current == 14)
+    /// docs/protocol.md lists what each version changed. Version 15 changes no message: the
+    /// guest's `mac` and `pbpaste` report output that did not reach Linux in full
+    /// (docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19").
+    @Test func speaksVersion15() {
+        #expect(ProtocolVersion.current == 15)
         #expect(AgentProtocol.interopStreamPort == 0x4D5A)
     }
 

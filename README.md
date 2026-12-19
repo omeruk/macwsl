@@ -389,6 +389,15 @@ MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are
   would stop by SIGTTIN until then.
 - When the Linux process ends, its Mac program ends, its background children included, and so
   does every Mac program of a distribution when the distribution stops.
+- Output that `mac` cannot write is never reported as a success. When the reader has gone, as
+  in `mac cat file | head -n 1`, `mac` ends by SIGPIPE without a message, as a Linux program
+  does. When the output cannot be written for another reason, as on a full disk, `mac` prints
+  one line on standard error and exits with 255, or with the program's own status or signal if
+  the program failed itself; a program that ends by SIGPIPE because `mac` stopped taking its
+  output did not fail itself. `pbpaste` does the same, with status 1. A closed standard stream
+  is `/dev/null` for a Mac program, so what the program writes there is discarded.
+  [docs/decisions/0025-mac-commands.md](docs/decisions/0025-mac-commands.md), "Correction of
+  2026-12-19", records the details.
 - **A Mac program from Linux uses the privacy permissions that you gave `mawd`, and a question
   that it causes names `mawd`.** Allowing `mawd` access to Documents lets every distribution
   read it this way.

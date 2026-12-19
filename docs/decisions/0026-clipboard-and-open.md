@@ -245,6 +245,7 @@ platform does").
    | A file that does not exist | | | 2 |
    | Refused by decision 13, or the open failed | | | 4 |
    | Interop refused, as for a Mac program (switched off, user, namespace, unreachable, busy, rate) | 126 | 126 | 126 |
+   | Text that Linux could not take, as on a full disk ([0025](0025-mac-commands.md), "Correction of 2026-12-19") | | 1 | |
 
    `xdg-open`'s statuses are those of `xdg-open(1)`, so that a program that calls it reads them
    as it would there.

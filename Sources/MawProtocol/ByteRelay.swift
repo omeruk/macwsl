@@ -61,7 +61,7 @@ public final class ByteRelay: @unchecked Sendable {
             /// Pipes that the relay owns: the stream's end closes `writer`.
             case pipes
             /// A pseudo-terminal's primary side, `reader` and `writer` alike: an end changes
-            /// nothing; the program's exit ends its output.
+            /// nothing; the program's exit ends its output, and input after it is dropped.
             case terminal
             /// Copies of descriptors that the process inherited: never made nonblocking here,
             /// read only once `poll(2)` reports input, with EAGAIN as none, and an end changes
@@ -168,6 +168,23 @@ public final class ByteRelay: @unchecked Sendable {
     /// Set, under `lock`, before both descriptors are closed: `abort()` must not shut down a
     /// number that may already belong to another socket.
     private var closing = false
+    /// Under `lock`: the `errno` of the first write to the plain side that failed.
+    private var plainWriteFailure: Int32?
+    /// Under `lock`: whether the peer's end of the stream has arrived.
+    private var peerEnded = false
+
+    /// The `errno` of the write to the plain side that failed, after which the relay aborted,
+    /// or `nil` if none failed. It is recorded before the abort, so that it is known before the
+    /// peer can see the reset: a Mac program's client tells a reader that has gone (`EPIPE`)
+    /// from another failure, such as a full disk (docs/decisions/0025-mac-commands.md,
+    /// "Correction of 2026-12-19").
+    public var plainWriteError: Int32? { lock.withLock { plainWriteFailure } }
+
+    /// Whether the peer's end of the stream arrived, after all that the peer sent before it had
+    /// been written to the plain side (or dropped, for a terminal that its program has closed).
+    /// An abort afterwards takes none of it back (docs/decisions/0025-mac-commands.md,
+    /// "Correction of 2026-12-19").
+    public var receivedEnd: Bool { lock.withLock { peerEnded } }
 
     private init(
         plain: Plain, stream: OwnedDescriptor, role: Role, bufferSize: Int,
@@ -438,6 +455,7 @@ public final class ByteRelay: @unchecked Sendable {
                                 break receiving
                             }
                         case .end:
+                            lock.withLock { peerEnded = true }
                             endPlainWriter()
                             if case .guest(let limit) = role {
                                 closeWait = CloseWait(limit: limit)
@@ -611,16 +629,26 @@ public final class ByteRelay: @unchecked Sendable {
             // Nothing is passed on after an abort, not even what was already read.
             if isAborted { return false }
             let written = send(destination.rawValue, pointer + offset, count - offset)
+            let code = errno
             if written > 0 {
                 offset += written
                 if destination === stream {
                     lock.withLock { bytesSentToStream += written }
                 }
-            } else if written < 0 && Self.mustWait(errno) {
+            } else if written < 0 && Self.mustWait(code) {
                 // A peer that does not read would otherwise hold an aborted relay forever.
                 if isAborted { return false }
                 Self.wait(for: destination, Int32(POLLOUT))
             } else {
+                if written < 0, destination === writer {
+                    // A terminal that its program has closed fails each write with EIO: what was
+                    // typed after the program ended has no reader and is dropped, so that the
+                    // program's output still reaches its end and the stream is not reset.
+                    if plainKind == .terminal, code == EIO { return true }
+                    lock.withLock {
+                        if plainWriteFailure == nil { plainWriteFailure = code }
+                    }
+                }
                 return false
             }
         }

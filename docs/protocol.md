@@ -1,7 +1,7 @@
 # Host and guest agent protocol
 
 The host (`mawd`, and the client library in `MawProtocol`) talks to the guest agent,
-`maw-agent`, over vsock. This document specifies protocol version **14**. The code is in
+`maw-agent`, over vsock. This document specifies protocol version **15**. The code is in
 `Sources/MawProtocol` (both sides) and `Sources/MawAgentKit` (the agent). Version 2 added the
 user a session runs as, its program (a command, a shell command line, or a login shell), its
 locale, and the input window, with which `signal` and `resize` overtake queued standard input
@@ -29,7 +29,10 @@ reply, and `clockFailed`; `agentInfo`'s `featuresOff` and `swapActive`; `sampled
 `defaultUser`; and the refusal `switchedOffInGuest`
 ([0030](decisions/0030-guest-settings-and-lifecycle.md)). Version 14 adds `stopReadiness` and
 `packageAudit`, their replies `stopReady` and `packagesAudited`, and the errors `readinessFailed`
-and `auditFailed` ([0031](decisions/0031-stopping-a-busy-guest.md)).
+and `auditFailed` ([0031](decisions/0031-stopping-a-busy-guest.md)). Version 15 changes no
+message: the guest's `mac` and `pbpaste` report output that did not reach Linux in full, and
+the host drops keys that arrive for a terminal whose program has closed it
+([0025](decisions/0025-mac-commands.md), "Correction of 2026-12-19").
 
 ## Transport
 
@@ -432,21 +435,26 @@ client        agent                                        host
    `macStreams` frame, with the descriptors (`SCM_RIGHTS`), and keeps no copy. It holds
    `macStarted`, `macStopped`, and `macExited` for a client until that frame has gone, so that
    the client relays the output of a program that ends at once.
-4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's
-   output, or 250 ms after its exit if a descendant keeps the output open. The output's end is
-   the host's `streamEnd` on each output stream; in terminal mode the client ends the stream's
-   other direction, the terminal's input, only after `macExited`. A client whose program ended
-   by a signal ends itself by that signal, without a core file; one whose program stopped
-   (`macStopped`) stops itself by SIGTSTP until it continues. A spawn that fails is
-   `macRefused` with `notFound` or `notExecutable` and the Mac's reason. The client's signals and
-   window sizes travel as `macSignal` and `macResize`; when the client's connection ends before
-   `macExited`, the agent sends `macEnd`, and the host ends the program. A client that sends,
-   after its request, a frame that cannot be decoded, any other message, or more than 64 KiB
-   that do not complete a frame (`InteropServer.maximumBufferedAfterRequest`) is ended in the
-   same way: the agent sends `macEnd`, unless the program has already ended, and closes its
-   connection. A client that receives a frame that cannot be decoded, or a message that the
-   agent does not send, reports that the agent broke the protocol and ends with status 255.
-   When the channel ends, the agent refuses the requests that have not started with
+4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's output,
+   or 250 ms after its exit if a descendant keeps the output open. The output's end is the
+   host's `streamEnd` on each output stream; in terminal mode the client ends the stream's other
+   direction, the terminal's input, only after `macExited`, and the host drops input that
+   arrives after the program has closed the terminal. A client whose program ended by a signal
+   ends itself by that signal, without a core file. A client whose output did not reach Linux in
+   full ends by SIGPIPE when its reader has gone, and otherwise names the stream on standard
+   error and ends with status 255 (`pbpaste`: 1), or with the program's own status or signal
+   when the program failed; a SIGPIPE that the client's reset of the stream caused is no failure
+   of the program's ([0025](decisions/0025-mac-commands.md), "Correction of 2026-12-19"). One
+   whose program stopped (`macStopped`) stops itself by SIGTSTP until it continues. A spawn that
+   fails is `macRefused` with `notFound` or `notExecutable` and the Mac's reason. The client's
+   signals and window sizes travel as `macSignal` and `macResize`; when the client's connection
+   ends before `macExited`, the agent sends `macEnd`, and the host ends the program. A client
+   that sends, after its request, a frame that cannot be decoded, any other message, or more
+   than 64 KiB that do not complete a frame (`InteropServer.maximumBufferedAfterRequest`) is
+   ended in the same way: the agent sends `macEnd`, unless the program has already ended, and
+   closes its connection. A client that receives a frame that cannot be decoded, or a message
+   that the agent does not send, reports that the agent broke the protocol and ends with status
+   255. When the channel ends, the agent refuses the requests that have not started with
    `unreachable` and closes the other clients' connections, and the host ends every program of
    the machine.
 5. **Any other message** on the channel, in either direction, is a protocol violation, and

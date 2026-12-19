@@ -85,6 +85,95 @@ import Testing
         #expect(guest.wait() == .completed)
     }
 
+    /// A write to the plain side that fails is recorded with its `errno` before the relay
+    /// aborts, so that a Mac program's client can tell a reader that has gone from another
+    /// failure (docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19"): a pipe
+    /// without its reader gives `EPIPE`, and a descriptor open for reading only `EBADF`.
+    @Test func recordsTheErrorOfAWriteToThePlainSide() throws {
+        // As the agent and the client do, so that the write to the pipe fails with EPIPE.
+        signal(SIGPIPE, SIG_IGN)
+        let gone = try Self.pipePair()
+        gone.read.close()
+        let readOnly = OwnedDescriptor(open("/dev/null", O_RDONLY | O_CLOEXEC))
+        try #require(readOnly.rawValue >= 0)
+        for (writer, expected) in [(gone.write, EPIPE), (readOnly, EBADF)] {
+            let (peer, guestStream) = try Helpers.pair()
+            let guest = Helpers.Ending()
+            let relay = try #require(
+                ByteRelay.start(
+                    .inherited(reader: nil, writer: OwnedDescriptor(dup(writer.rawValue))),
+                    stream: guestStream, role: .guest(closeWaitLimit: .seconds(60)),
+                    finished: guest.report))
+            try writeAll(Helpers.dataFrame([1, 2, 3]) + FramedStream.endFrame, to: peer.rawValue)
+            #expect(guest.wait() == .aborted)
+            #expect(relay.plainWriteError == expected)
+            #expect(!relay.receivedEnd)
+            peer.close()
+        }
+        gone.write.close()
+        readOnly.close()
+    }
+
+    /// A relay that completes, or that aborts because its stream ends early, records no failed
+    /// write: the client then reports a connection that ended, not a write.
+    @Test func recordsNoWriteErrorWithoutAFailedWrite() throws {
+        for early in [false, true] {
+            let output = try Self.pipePair()
+            let (peer, guestStream) = try Helpers.pair()
+            let guest = Helpers.Ending()
+            let relay = try #require(
+                ByteRelay.start(
+                    .inherited(reader: nil, writer: OwnedDescriptor(dup(output.write.rawValue))),
+                    stream: guestStream, role: .guest(closeWaitLimit: .seconds(60)),
+                    finished: guest.report))
+            output.write.close()
+            try writeAll(
+                Helpers.dataFrame([1, 2, 3]) + (early ? [] : FramedStream.endFrame),
+                to: peer.rawValue)
+            // A host closes only once the guest's end has come, which the relay without a
+            // reader sends at once; the relay keeps its copy of the output open until then.
+            var end = [UInt8](repeating: 0, count: FramedStream.endFrame.count)
+            var received = 0
+            while received < end.count {
+                var ready = pollfd(fd: peer.rawValue, events: Int16(POLLIN), revents: 0)
+                try #require(poll(&ready, 1, 10_000) > 0, "no end from the guest")
+                let count = end.withUnsafeMutableBytes {
+                    read(peer.rawValue, $0.baseAddress! + received, $0.count - received)
+                }
+                try #require(count > 0)
+                received += count
+            }
+            #expect(end == FramedStream.endFrame)
+            peer.close()
+            #expect(guest.wait() == (early ? .aborted : .completed))
+            #expect(relay.plainWriteError == nil)
+            #expect(relay.receivedEnd == !early)
+            #expect(Helpers.readToEnd(output.read) == [1, 2, 3])
+        }
+    }
+
+    /// The host's abort after its end, which sends one zero byte, still aborts the guest's
+    /// relay, but the output that came before the end has arrived in full: the relay records
+    /// the end, and a Mac program's client takes the output for complete.
+    @Test func keepsTheEndThatArrivedBeforeAnAbort() throws {
+        let output = try Self.pipePair()
+        let (peer, guestStream) = try Helpers.pair()
+        let guest = Helpers.Ending()
+        let relay = try #require(
+            ByteRelay.start(
+                .inherited(reader: nil, writer: OwnedDescriptor(dup(output.write.rawValue))),
+                stream: guestStream, role: .guest(closeWaitLimit: .seconds(60)),
+                finished: guest.report))
+        output.write.close()
+        try writeAll(
+            Helpers.dataFrame([1, 2, 3]) + FramedStream.endFrame + [0], to: peer.rawValue)
+        #expect(guest.wait() == .aborted)
+        #expect(relay.receivedEnd)
+        #expect(relay.plainWriteError == nil)
+        #expect(Helpers.readToEnd(output.read) == [1, 2, 3])
+        peer.close()
+    }
+
     @Test func refusesDataForADirectionThePlainSideDoesNotHave() throws {
         let macOutput = try Self.pipePair()
         let (hostStream, peer) = try Helpers.pair()
@@ -110,6 +199,31 @@ import Testing
                 finished: host.report) != nil)
         try writeAll(Array("out".utf8), to: secondary)
         close(secondary)
+        let frames = try #require(try Helpers.readFramesToEnd(peer))
+        let data = frames.filter { $0.type == .streamData }.flatMap(\.payload)
+        #expect(String(decoding: data, as: UTF8.self) == "out")
+        try writeAll(FramedStream.endFrame, to: peer.rawValue)
+        #expect(host.wait() == .completed)
+    }
+
+    /// Keys typed after the program has closed its terminal have no reader: a write to the
+    /// primary side then fails with EIO, and the relay drops them instead of resetting the
+    /// stream, so that the program's output still reaches its end (decision record 0025,
+    /// "Correction of 2026-12-19").
+    @Test func dropsInputForATerminalThatItsProgramHasClosed() throws {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 24, 80) == 0)
+        let (hostStream, peer) = try Helpers.pair()
+        let host = Helpers.Ending()
+        try #require(
+            ByteRelay.start(
+                .terminal(OwnedDescriptor(primary)), stream: hostStream, role: .host,
+                finished: host.report) != nil)
+        try writeAll(Array("out".utf8), to: secondary)
+        // macOS returns from the last close once the relay has read the output.
+        close(secondary)
+        try writeAll(Helpers.dataFrame(Array("typed".utf8)), to: peer.rawValue)
         let frames = try #require(try Helpers.readFramesToEnd(peer))
         let data = frames.filter { $0.type == .streamData }.flatMap(\.payload)
         #expect(String(decoding: data, as: UTF8.self) == "out")

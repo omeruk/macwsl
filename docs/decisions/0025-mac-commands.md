@@ -171,7 +171,8 @@ belong to pull request B and are recorded in decision record 0026.
    waits for that close for as long as its send queue shrinks. A direction that a stream does
    not use, such as the Mac-to-guest direction of standard input, carries its `streamEnd` at
    once. A connection that ends before its `streamEnd` is a failure that the receiver reports,
-   never a complete end. The daemon copies both directions, between the stream and a pipe or a
+   never a complete end ("Correction of 2026-12-19" defines how the client in the guest reports
+   it). The daemon copies both directions, between the stream and a pipe or a
    pseudo-terminal that it owns, rather than giving the Mac program the connection: the guest's
    input needs the copy for its in-band end, the copy cost nothing measurable for output
    (319.1 against 313.7 MB/s), one mechanism serves both directions, and the Mac program sees
@@ -298,7 +299,8 @@ belong to pull request B and are recorded in decision record 0026.
     USR1, USR2, and ALRM by name, and TSTP, and CONT when the client continues. WINCH becomes
     a window size. The client ignores SIGPIPE: a
     write that fails ends that stream, and the Mac program then receives EPIPE or SIGPIPE on its
-    pipe. The daemon signals the program's process group in pipe mode and the terminal's
+    pipe; the client then ends as "Correction of 2026-12-19" describes. The daemon signals the
+    program's process group in pipe mode and the terminal's
     foreground process group in terminal mode. The exit status is the Mac program's code, or
     128 plus the Linux number of the signal that ended it, which the daemon sends by name.
     **When a signal ended the Mac program, the client ends itself by the same signal**, as sudo
@@ -547,3 +549,71 @@ added to the cold start.
   program reads, as for `/mnt/mac` ([0021](0021-mac-share.md)).
 - The behavior relied on was measured on macOS 27.0.1 on one M1 Pro; macOS 14 to 26 are
   untested.
+
+## Correction of 2026-12-19
+
+The code review of the branch `fix/byte-relay-end-race` found that decision 3's rule, that the
+receiver reports a connection that ends before its `streamEnd`, did not hold for the client in
+the guest, and the branch `fix/mac-output-cut-short` corrects it. Decision 3 defines no exit
+statuses; this correction defines them. The figures below were taken through the test daemon
+on the Mac described above, macOS 27.0.1, on battery power.
+
+**The defect.** The client did not look at how the relays of the program's output ended, so
+output that it could not write ended with the Mac program's status and no message. With
+`main`'s code (`f842a70`) and the guest files of its Guest run 50461867264, 3 of 3 times each:
+
+- `mac /bin/echo hi > /dev/full` exited with 0, and so did the same command with standard
+  error also into `/dev/full`.
+- `pbpaste > /dev/full` exited with 0 for a short text, which the daemon had sent in full
+  before the write failed, and with 126 and "the Mac cannot be reached from this distribution
+  right now" for a text of 4 MiB, which the daemon could not send.
+- In `{ sleep 1; mac /bin/echo hi; } | { exec <&-; sleep 3; }`, the Mac program wrote into its
+  pipe in time and exited with 0, and `mac` exited with 0 although its reader had gone.
+
+A Mac program that writes after the reader has gone already ended by SIGPIPE, and `mac` by the
+same signal (decision 11): `yes | mac /bin/cat | head -n 1` printed `y`, and bash's
+`PIPESTATUS` showed 141 for `mac`.
+
+**The decision.** The relay records the `errno` of a write to Linux that fails, before it
+resets the stream (`ByteRelay.plainWriteError`), and whether the host's end of the stream
+arrived (`ByteRelay.receivedEnd`). The client looks at the streams that carry output, and never
+at standard input, which the daemon resets once the program has gone. Once the program and
+every relay have ended, the first such stream whose write to Linux failed decides how the
+client ends (`MacClient.ending(after:cut:command:failure:)`), and failing that, the first whose
+relay aborted before the host's end arrived, or could not start. A relay that aborted only
+after the host's end arrived had passed on all of the output, so it is no cut.
+
+1. **A reader that has gone** (`EPIPE`): the client ends by SIGPIPE, without a message, as a
+   Linux program that writes to the pipe does. A shell's `$?` is 141.
+2. **Any other cut**, such as a full disk or output of which not all arrived: the client prints
+   one line on standard error, such as `mac: standard output was cut short: No space left on
+   device`, and ends with status 255 for `mac` and 1 for `pbpaste`, the status of its other
+   failures ([0026](0026-clipboard-and-open.md), decision 6), when the program succeeded, and
+   with the program's own status when it failed. A program that still wrote when the client
+   reset its stream ends by SIGPIPE: it did not fail itself, and the client ends with 255.
+   Without a writable standard error, the line is lost, and the status still shows the failure.
+3. **A program that a signal ended** ends the client by that signal in both cases, except for
+   the SIGPIPE of item 2, as decision 11 requires, so that Ctrl-C still stops a shell's loop.
+
+A closed standard stream stays `/dev/null` for the program
+([security model](../security.md), "Closed standard streams"): what the program writes there
+is discarded, which is no cut.
+
+**A terminal's input after the program.** In terminal mode, one stream carries both the
+program's output and the keys typed. On macOS 27.0.1, a write to a pseudo-terminal's primary
+side fails with EIO once the program has closed its terminal, and the daemon's relay aborted on
+that failure: a key that reached it between the program's end and the client's own end reset
+the stream, and output that the relay had read but not yet sent was lost. The daemon's relay
+now drops such keys, which no program can read, and the output goes on to its end. The code
+review of `fix/mac-output-cut-short` found this; a unit test with a pseudo-terminal covers it,
+because an end-to-end test would depend on when the keys arrive. macOS also discards output
+that a terminal still holds 0.6 s after the program's end if the daemon has not read it
+([known limitations](../known-limitations.md)).
+
+`pbpaste` comes to the same decision when the daemon reports the paste done, because it had
+sent the whole text before the write failed, and when it reports `unreachable`, because the
+client's reset stopped it: the relay records the failure before the reset, so the client knows
+it when the refusal arrives.
+
+**The protocol.** No message changes. The guest files behave differently, so the guest protocol
+becomes version 15; the daemon interface stays at version 16.
