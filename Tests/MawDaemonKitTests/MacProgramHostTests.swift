@@ -61,9 +61,13 @@ enum MacProgramHostTests {
             }
 
             func next() throws -> ControlMessage {
+                try next(within: MacProgramHostTests.Load.patience)
+            }
+
+            /// The next message, or a thrown error once `limit` has passed without one.
+            func next(within limit: Duration) throws -> ControlMessage {
                 let channel = try #require(waitForChannel())
-                return try channel.receiveControl(
-                    until: .now + MacProgramHostTests.Load.patience, expecting: "a message")
+                return try channel.receiveControl(until: .now + limit, expecting: "a message")
             }
 
             /// Dials one connection per nonce through the gate, as the agent does, and returns the
@@ -246,13 +250,18 @@ enum MacProgramHostTests {
         /// A program in a terminal that writes its last line and exits while the terminal's
         /// output is stopped by Ctrl-S. Without IXANY, which a new terminal has, only Ctrl-Q
         /// restarts the output, so the last output stays unread at the program's exit.
-        struct EndingWithOutputUnread {
-            let token = UInt32.random(in: 100_000...999_999)
+        final class EndingWithOutputUnread {
+            /// Where the program reports its process ID.
+            let pipe: ProgramPipe
+
+            init() throws { pipe = try ProgramPipe() }
 
             var start: MacStart {
                 MacProgramHostTests.Load.inATerminal([
                     "/bin/sh", "-c",
-                    "stty -ixany; echo ready; read line; echo last line; : \(token)",
+                    "exec 3>\"$0\"; echo pid $$ >&3; stty -ixany; echo ready; read line; "
+                        + "echo last line",
+                    pipe.path,
                 ])
             }
 
@@ -263,18 +272,122 @@ enum MacProgramHostTests {
                     String(decoding: $0, as: UTF8.self).contains("ready")
                 }
                 try #require(!ready.ended, "the stream ended before the program was ready")
+                let exit = try #require(
+                    pipe.watchProcess(within: MacProgramHostTests.Load.patience),
+                    "the program did not report its process ID")
                 let keys = Frame(type: .streamData, payload: [0x13] + Array("go\n".utf8))
                 try writeAll(keys.encoded, to: stream.rawValue)
-                let pattern = "last line; : \(token)$"
-                let deadline = ContinuousClock.now + MacProgramHostTests.Load.patience
-                while MacProgramHostTests.Load.run("/usr/bin/pgrep", ["-f", pattern]) != 1,
-                    ContinuousClock.now < deadline
-                {
-                    usleep(10_000)
-                }
                 try #require(
-                    MacProgramHostTests.Load.run("/usr/bin/pgrep", ["-f", pattern]) == 1,
+                    exit.wait(within: MacProgramHostTests.Load.patience),
                     "the program did not exit")
+            }
+        }
+
+        /// A FIFO that a test's program opens for writing, as descriptor 3: the test waits with
+        /// poll(2) for what the program writes to it. The test holds a writer of its own, so
+        /// that the FIFO never reads as ended. macOS reports neither through poll(2) nor through
+        /// kqueue that the last writer closed a FIFO, so an exit is watched with `watchProcess`.
+        final class ProgramPipe {
+            let path: String
+            private let reader: Int32
+            private let keeper: Int32
+            private var received: [UInt8] = []
+
+            init() throws {
+                path = FileManager.default.temporaryDirectory
+                    .appending(path: "maw-pipe-\(UUID().uuidString)").path(percentEncoded: false)
+                try #require(mkfifo(path, 0o600) == 0)
+                reader = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+                keeper = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+                try #require(reader >= 0 && keeper >= 0)
+            }
+
+            deinit {
+                close(reader)
+                close(keeper)
+                unlink(path)
+            }
+
+            /// Whether `text` arrived within `limit`.
+            func wait(for text: String, within limit: Duration) -> Bool {
+                let deadline = ContinuousClock.now + limit
+                while !String(decoding: received, as: UTF8.self).contains(text) {
+                    guard let count = readSome(until: deadline), count > 0 else { return false }
+                }
+                return true
+            }
+
+            /// Waits for the line `pid <number>` that a program writes with `echo pid $$ >&3`,
+            /// and watches that process's exit, or `nil` after `limit`.
+            func watchProcess(within limit: Duration) -> ProcessExit? {
+                let deadline = ContinuousClock.now + limit
+                while true {
+                    let text = String(decoding: received, as: UTF8.self)
+                    if let start = text.range(of: "pid "),
+                        let end = text[start.upperBound...].firstIndex(of: "\n"),
+                        let pid = pid_t(text[start.upperBound..<end])
+                    {
+                        return ProcessExit(pid)
+                    }
+                    guard let count = readSome(until: deadline), count > 0 else { return nil }
+                }
+            }
+
+            /// Reads what has arrived: its count, 0 at the end, or `nil` at the deadline.
+            private func readSome(until deadline: ContinuousClock.Instant) -> Int? {
+                while true {
+                    let left = deadline - .now
+                    guard left > .zero else { return nil }
+                    let milliseconds =
+                        left.components.seconds * 1000
+                        + left.components.attoseconds / 1_000_000_000_000_000 + 1
+                    var entry = pollfd(fd: reader, events: Int16(POLLIN), revents: 0)
+                    let ready = poll(&entry, 1, Int32(clamping: milliseconds))
+                    if ready < 0, errno == EINTR { continue }
+                    guard ready > 0 else { return nil }
+                    var buffer = [UInt8](repeating: 0, count: 256)
+                    let count = read(reader, &buffer, buffer.count)
+                    if count >= 0 {
+                        received += buffer.prefix(count)
+                        return count
+                    }
+                    guard errno == EAGAIN || errno == EINTR else { return nil }
+                }
+            }
+        }
+
+        /// A process's exit, watched through kqueue (`EVFILT_PROC`, `NOTE_EXIT`) from the moment
+        /// it is made; a process that has exited already counts as exited.
+        final class ProcessExit {
+            private let queue: Int32
+            private let gone: Bool
+
+            init(_ pid: pid_t) {
+                queue = kqueue()
+                var change = kevent(
+                    ident: UInt(pid), filter: Int16(EVFILT_PROC),
+                    flags: UInt16(EV_ADD | EV_ONESHOT), fflags: UInt32(NOTE_EXIT), data: 0,
+                    udata: nil)
+                gone = kevent(queue, &change, 1, nil, 0, nil) < 0 && errno == ESRCH
+            }
+
+            deinit { close(queue) }
+
+            /// Whether the process exited within `limit`.
+            func wait(within limit: Duration) -> Bool {
+                if gone { return true }
+                let deadline = ContinuousClock.now + limit
+                while true {
+                    let left = deadline - .now
+                    guard left > .zero else { return false }
+                    var timeout = timespec(
+                        tv_sec: Int(left.components.seconds),
+                        tv_nsec: Int(left.components.attoseconds / 1_000_000_000))
+                    var event = kevent()
+                    let count = kevent(queue, nil, 0, &event, 1, &timeout)
+                    if count > 0 { return true }
+                    if count == 0 || errno != EINTR { return false }
+                }
             }
         }
 
@@ -311,7 +424,7 @@ enum MacProgramHostTests {
             let host = Self.host(agent)
             await host.start()
             defer { Task { await host.stop() } }
-            let program = EndingWithOutputUnread()
+            let program = try EndingWithOutputUnread()
             try agent.send(.macStart(program.start))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
@@ -334,7 +447,7 @@ enum MacProgramHostTests {
             let host = Self.host(agent)
             await host.start()
             defer { Task { await host.stop() } }
-            let program = EndingWithOutputUnread()
+            let program = try EndingWithOutputUnread()
             try agent.send(.macStart(program.start))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
@@ -343,13 +456,11 @@ enum MacProgramHostTests {
             let streams = try agent.dial(nonces)
             #expect(try agent.next() == .macStarted(id: 1))
             try program.run(through: streams[0])
-            let ended = ContinuousClock.now
             try agent.send(.macEnd(id: 1))
-            let deadline = ended + .seconds(5)
-            while await host.programCount > 0, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            #expect(await host.programCount == 0, "the program had not ended after 5 s")
+            // The daemon reports the exit once the monitor has exited.
+            let exited = try? agent.next(within: .seconds(5))
+            #expect(
+                exited == .macExited(id: 1, exit: .code(0)), "the program had not ended after 5 s")
             withExtendedLifetime(streams) {}
         }
 
@@ -365,10 +476,12 @@ enum MacProgramHostTests {
             defer { Task { await host.stop() } }
             let program = LastingProgram()
             defer { program.end() }
+            let pipe = try ProgramPipe()
             let script =
-                "stty -ixany; echo ready; read line; echo last line; exec "
-                + program.arguments.joined(separator: " ")
-            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script])))
+                "exec 3>\"$0\"; echo pid $$ >&3; stty -ixany; echo ready; read line; "
+                + "echo last line; "
+                + "echo sleeping >&3; exec " + program.arguments.joined(separator: " ")
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, pipe.path])))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
@@ -379,16 +492,17 @@ enum MacProgramHostTests {
                 String(decoding: $0, as: UTF8.self).contains("ready")
             }
             try #require(!ready.ended, "the stream ended before the program was ready")
+            let exit = try #require(
+                pipe.watchProcess(within: Self.patience),
+                "the program did not report its process ID")
             let keys = Frame(type: .streamData, payload: [0x13] + Array("go\n".utf8))
             try writeAll(keys.encoded, to: streams[0].rawValue)
-            var deadline = ContinuousClock.now + Self.patience
-            while program.isRunning() != true, ContinuousClock.now < deadline { usleep(10_000) }
-            try #require(program.isRunning() == true, "the program did not reach its sleep")
+            try #require(
+                pipe.wait(for: "sleeping", within: Self.patience),
+                "the program did not reach its sleep")
             enabled.lock.withLock { enabled.on = false }
             await host.switchedOff()
-            deadline = ContinuousClock.now + Self.patience
-            while program.isRunning() != false, ContinuousClock.now < deadline { usleep(10_000) }
-            try #require(program.isRunning() == false, "SIGHUP did not end the program")
+            try #require(exit.wait(within: Self.patience), "SIGHUP did not end the program")
             try writeAll(Frame(type: .streamData, payload: [0x11]).encoded, to: streams[0].rawValue)
             let rest = try Self.readOutput(streams[0]) {
                 String(decoding: $0, as: UTF8.self).contains("last line")
@@ -407,7 +521,7 @@ enum MacProgramHostTests {
             let host = Self.host(agent, enabled: enabled)
             await host.start()
             defer { Task { await host.stop() } }
-            let program = EndingWithOutputUnread()
+            let program = try EndingWithOutputUnread()
             try agent.send(.macStart(program.start))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
@@ -471,13 +585,12 @@ enum MacProgramHostTests {
                 String(decoding: $0, as: UTF8.self).contains("ready")
             }
             try #require(!ready.ended, "the stream ended before the program was ready")
-            let ended = ContinuousClock.now
             try agent.send(.macEnd(id: 1))
-            let deadline = ended + .seconds(5)
-            while await host.programCount > 0, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            #expect(await host.programCount == 0, "the program had not ended after 5 s")
+            // The daemon reports the exit once the monitor has exited.
+            let exited = try? agent.next(within: .seconds(5))
+            #expect(
+                exited == .macExited(id: 1, exit: .signal(.kill)),
+                "the program had not ended after 5 s")
             withExtendedLifetime(streams) {}
         }
 
@@ -491,14 +604,12 @@ enum MacProgramHostTests {
             defer { Task { await host.stop() } }
             let program = LastingProgram()
             defer { program.end() }
-            let marker = FileManager.default.temporaryDirectory
-                .appending(path: "maw-hung-up-\(UUID().uuidString)").path(percentEncoded: false)
-            defer { unlink(marker) }
+            let pipe = try ProgramPipe()
             let job =
-                "echo ready; cat >/dev/null; : > \"$1\"; exec "
+                "echo ready; cat >/dev/null; exec 3>\"$1\"; echo pid $$ >&3; echo hung up >&3; exec "
                 + program.arguments.joined(separator: " ")
             let script = "trap '' HUP; set -m; /bin/sh -c '\(job)' job \"$0\"; :"
-            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, marker])))
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, pipe.path])))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
@@ -511,17 +622,12 @@ enum MacProgramHostTests {
             try #require(!ready.ended, "the stream ended before the job was ready")
             // The reset hangs the terminal up: the job reads the end, and goes on as the program.
             streams[0].close()
-            var deadline = ContinuousClock.now + Self.patience
-            while access(marker, F_OK) != 0 || program.isRunning() != true,
-                ContinuousClock.now < deadline
-            {
-                usleep(10_000)
-            }
-            try #require(program.isRunning() == true, "the job did not go on after the hang-up")
+            try #require(
+                pipe.wait(for: "hung up", within: Self.patience),
+                "the job did not go on after the hang-up")
+            let exit = try #require(pipe.watchProcess(within: Self.patience))
             try agent.send(.macEnd(id: 1))
-            deadline = ContinuousClock.now + .seconds(5)
-            while program.isRunning() != false, ContinuousClock.now < deadline { usleep(10_000) }
-            #expect(program.isRunning() == false, "the foreground job was not ended")
+            #expect(exit.wait(within: .seconds(5)), "the foreground job was not ended")
         }
 
         /// A program that closes its terminal and goes on running: the terminal still echoes a
@@ -534,22 +640,20 @@ enum MacProgramHostTests {
             defer { Task { await host.stop() } }
             let program = LastingProgram()
             defer { program.end() }
-            let marker = FileManager.default.temporaryDirectory
-                .appending(path: "maw-closed-\(UUID().uuidString)").path(percentEncoded: false)
-            defer { unlink(marker) }
+            let pipe = try ProgramPipe()
             let script =
-                "exec </dev/null >/dev/null 2>&1; : > \"$0\"; exec "
+                "exec </dev/null >/dev/null 2>&1 3>\"$0\"; echo closed >&3; exec "
                 + program.arguments.joined(separator: " ")
-            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, marker])))
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, pipe.path])))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
             }
             let streams = try agent.dial(nonces)
             #expect(try agent.next() == .macStarted(id: 1))
-            let deadline = ContinuousClock.now + Self.patience
-            while access(marker, F_OK) != 0, ContinuousClock.now < deadline { usleep(5_000) }
-            try #require(access(marker, F_OK) == 0, "the program did not close its terminal")
+            try #require(
+                pipe.wait(for: "closed", within: Self.patience),
+                "the program did not close its terminal")
             try writeAll(Frame(type: .streamData, payload: [0x78]).encoded, to: streams[0].rawValue)
             let echo = try Self.readOutput(streams[0], until: { $0.contains(0x78) })
             #expect(!echo.ended && echo.bytes.contains(0x78), "\(echo)")
