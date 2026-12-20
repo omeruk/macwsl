@@ -25,11 +25,13 @@ from `main`.
 - **The daemon's exit can interrupt a package upgrade.**
   - **Seen:** `maw --terminate`, `maw --shutdown`, `mawd install`, and `mawd uninstall` refuse to
     stop a busy distribution unless `--force` is given
-    ([0031](decisions/0031-stopping-a-busy-guest.md), decision 10), but any SIGTERM to the
-    daemon, such as at a logout or a shutdown of the Mac, stops every distribution, busy or
-    not, and forces each off after 100 seconds. So does `mawd install --force` or `mawd
-    uninstall --force` when the running daemon cannot be asked, for example after an interface
-    change. How long macOS waits for the daemon at a logout or a shutdown is not measured.
+    ([0031](decisions/0031-stopping-a-busy-guest.md), decision 10), but any SIGTERM to the daemon,
+    such as at a logout or a shutdown of the Mac, stops every distribution, busy or not, and forces
+    each off after 100 seconds. So does `mawd install --force` or `mawd uninstall --force` when the
+    running daemon cannot be asked, for example after an interface change, and `mawd install` or
+    `mawd uninstall` for a distribution that a session starts after the daemon's shutdown and before
+    `launchctl bootout`. How long macOS waits for the daemon at a logout or a shutdown is not
+    measured.
   - **Evidence:** On SIGTERM, `Sources/mawd/Serve.swift` stops the machines with
     `MachineRegistry.shutdown(reason:forGood:)`, which does not ask the guests; finding M-01 of
     `prompts/quality-program.md`.

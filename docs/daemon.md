@@ -606,20 +606,24 @@ how phase 13 moves to it.
 | `ProcessType` | `Interactive` |
 | `ExitTimeOut` | 110 seconds, from SIGTERM until launchd kills the daemon |
 
-- **A running daemon is asked first.** When the daemon runs, `mawd install` and `mawd uninstall`
-  first send it `shutdown(force:)`, before they write a file or call `launchctl`, and say on
-  standard error after 5 seconds that they wait. Without `--force`, its refusal
-  (`stopRefused`), or any failure to ask it, such as a daemon of another interface version, ends
-  the command with nothing changed; the failure is reported as `daemonNotAsked`, whose suggestion
-  is `maw --shutdown` with the build that installed the running daemon, then `--force`. With
-  `--force`, they send the forced shutdown, and leave a daemon that cannot be asked to the
-  SIGTERM of `launchctl bootout`. The request ends after **210 seconds** (`StopLimits.daemonAnswer`)
-  with `daemonUnreachable`, "it did not answer within 210 seconds and may still be stopping its
-  distributions". The 210 seconds lie above the sum of the code's limits for one machine: a start
-  in progress (up to 10 seconds for its disk, the agent's 30, and a failed start's own stop of
-  10), a start that begins meanwhile (40), the questions (0.5), and the stop (100), 190.5 seconds
-  in all. `VirtualMachine.start()` has no limit of its own, so a start that hangs inside it is
-  not covered ([0031](decisions/0031-stopping-a-busy-guest.md), decision 10).
+- **A running daemon is asked first.** When launchd has loaded the agent and its daemon runs,
+  `mawd install` and `mawd uninstall` first send it `shutdown(force:)`, before they write a file or
+  change what launchd has loaded, and say on standard error after 5 seconds that they wait. Without
+  `--force`, its refusal (`stopRefused`), or any failure to ask it, such as a daemon of another
+  interface version, ends the command with nothing changed; the failure is reported as
+  `daemonNotAsked`, whose suggestion is `maw --shutdown` with the build that installed the running
+  daemon, then `--force`. With `--force`, they send the forced shutdown, and leave a daemon that
+  cannot be asked to the SIGTERM of `launchctl bootout`. The request ends after **210 seconds**
+  (`StopLimits.daemonAnswer`) with `daemonUnreachable`, "it did not answer within 210 seconds and
+  may still be stopping its distributions", not with `daemonNotAsked`, since the daemon had the
+  request. A daemon that runs without launchd, such as one started by hand with `mawd serve`, is not
+  asked, as before. The sessions that the shutdown ends report `maw --shutdown was run`. A
+  distribution that a session starts after the shutdown and before `bootout` is stopped by the
+  SIGTERM without being asked. The 210 seconds lie above the sum of the code's limits for one
+  machine: a start in progress (up to 10 seconds for its disk, the agent's 30, and a failed start's
+  own stop of 10), a start that begins meanwhile (40), the questions (0.5), and the stop (100),
+  190.5 seconds in all. `VirtualMachine.start()` has no limit of its own, so a start that hangs
+  inside it is not covered ([0031](decisions/0031-stopping-a-busy-guest.md), decision 10).
 - `mawd install` is idempotent. When the agent is already loaded, it replaces the plist and
   restarts the daemon (`launchctl bootout`, then `bootstrap`), so that a rebuilt `mawd` takes
   effect. Between the two, it waits until launchd has removed the previous job, which launchd

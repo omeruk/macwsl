@@ -125,13 +125,21 @@ change:
       stop ends the sessions of its machine. This pull request does not change the registry's
       order for it.
 
-    `mawd install`, when a daemon runs, and `mawd uninstall` first send the daemon the shutdown
-    request, before they write a file or call `launchctl`. A refusal, or a daemon that cannot be
-    asked, such as one of another interface version, ends the command with nothing changed: the
-    message `daemonNotAsked` names the cause and the procedure, `maw --shutdown` with the build
-    that installed the running daemon and then `--force`. With `--force` they send the forced
-    shutdown, and leave a daemon that cannot be asked to launchd's SIGTERM, which stops its
-    machines without asking (decision 7).
+    `mawd install` and `mawd uninstall`, when the agent is loaded and its daemon runs, first send
+    the daemon the shutdown request, before they write a file or change what launchd has loaded.
+    A refusal, or a daemon that cannot be asked, such as one of another interface version, ends
+    the command with nothing changed: the message `daemonNotAsked` names the cause and the
+    procedure, `maw --shutdown` with the build that installed the running daemon and then
+    `--force`. A daemon that had the request but did not answer within the limit below may
+    still be stopping its distributions, and the command says so instead. With `--force` they
+    send the forced shutdown, and leave a daemon that cannot be asked, or does not answer in
+    time, to launchd's SIGTERM, which stops its machines without asking (decision 7).
+
+    After the shutdown the daemon still serves requests until `launchctl bootout` ends it. A
+    distribution that a session starts in that window, which lasts while the plist is written
+    and `launchctl` runs, is stopped by the SIGTERM without being asked, as the daemon's exit
+    stops every machine ([known limitations](../known-limitations.md)). The sessions that the
+    shutdown ends report `maw --shutdown was run`, because the request does not say who sent it.
 
     That request has **210 seconds**, above the sum of the code's limits for one machine: a start
     in progress takes at most 10 seconds for its disk (a distribution has one writable disk),
@@ -161,7 +169,9 @@ change:
   exit, such as at a logout, still stops a busy distribution
   ([known limitations](../known-limitations.md)).
 - `busctl --json` came with systemd 240, in 2018. An imported distribution with an older systemd
-  cannot answer for its inhibitors, so it counts as busy and stops only when asked to.
+  cannot answer for its inhibitors, so it counts as busy: it is not stopped when it is idle, and
+  `maw --terminate`, `maw --shutdown`, the app's Stop, `mawd install`, and `mawd uninstall` stop it
+  only with `--force` or the app's "Stop Anyway". So does a guest whose agent does not answer.
 - The guest protocol is version 14 and the daemon interface version 16, and the kernel changes,
   so `maw`, `mawd`, the app, and the guest files are installed together.
 - Decision 10 changes the daemon interface to version 17; the guest protocol stays at 15, and no
