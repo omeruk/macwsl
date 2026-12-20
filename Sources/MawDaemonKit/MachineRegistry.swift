@@ -499,8 +499,8 @@
         /// Asks whether the machines in `machines`, or every machine with `nil`, may be stopped,
         /// for a stop without `--force` (docs/decisions/0031-stopping-a-busy-guest.md, decision
         /// 10). It waits for the starts in progress when it is called, without asking, and then
-        /// asks every machine that runs at once. A start that begins meanwhile is not waited for.
-        /// Returns the answer of each machine that it asked.
+        /// asks every machine that runs then at once. A start that begins meanwhile is not waited
+        /// for. Returns the answer of each machine that it asked.
         public func stopAnswers(for machines: [MachineID]? = nil) async -> [MachineID: StopAnswer] {
             let listed = machines ?? Array(slots.keys)
             let starts = listed.compactMap {
@@ -510,7 +510,9 @@
                 return task
             }
             for start in starts { _ = await start.value }
-            let running = listed.compactMap { machine -> (MachineID, any MachineHandle)? in
+            // Listed again: a machine whose first start began meanwhile has a slot only now.
+            let running = (machines ?? Array(slots.keys)).compactMap {
+                machine -> (MachineID, any MachineHandle)? in
                 guard case .running(let handle, _) = slots[machine]?.state else { return nil }
                 return (machine, handle)
             }

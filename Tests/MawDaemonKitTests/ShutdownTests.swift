@@ -145,4 +145,45 @@ import Testing
         #expect(throws: Never.self) { try result.get() }
         #expect(events.all.filter { $0.hasSuffix(": asked") }.count == 2)
     }
+
+    /// A machine whose first start begins while the shutdown waits for another's start, and
+    /// that runs when the shutdown asks, is asked like the others: busy, it stops the shutdown.
+    @Test func aMachineThatStartsDuringTheWaitIsAsked() async throws {
+        let distros = try TemporaryStore()
+        for name in ["Alpha", "Gamma"] { try distros.install(name) }
+        let events = StopEvents()
+        let daemon = DaemonServiceTests.Daemon(
+            factory: FakeFactory(events: events) { index in (nil, index == 0) },
+            store: distros.store, log: events.log)
+        let client = try await daemon.connect()
+        defer { client.close() }
+        let starting = Task {
+            try? await daemon.registry.start(.distribution(try DistroName("Alpha")))
+        }
+        _ = await events.first { $0 == "Alpha: starting" }
+        let alpha = daemon.factory.machines[0]
+        defer { alpha.finishStart() }
+
+        let shutdown = Task { () async -> Result<ShutdownSummary, MawError> in
+            do throws(MawError) {
+                return .success(try await client.shutdown(force: false))
+            } catch {
+                return .failure(error)
+            }
+        }
+        _ = await events.first { $0.contains("start is awaited before") }
+        try await daemon.registry.start(.distribution(try DistroName("Gamma")))
+        daemon.factory.machines[1].stopAnswer = .busy(TerminateTests.lock)
+        alpha.finishStart()
+        let result = await shutdown.value
+        _ = await starting.value
+
+        #expect(
+            throws: MawError.stopRefused(
+                busy: [BusyDistribution(name: "Gamma", reason: TerminateTests.lockReason)],
+                everyDistribution: true)
+        ) { try result.get() }
+        #expect(events.index(of: "Gamma: asked") != nil)
+        #expect(!events.all.contains { $0.hasSuffix(": stopping") })
+    }
 }

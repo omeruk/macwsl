@@ -616,7 +616,10 @@ how phase 13 moves to it.
   cannot be asked to the SIGTERM of `launchctl bootout`. The request ends after **210 seconds**
   (`StopLimits.daemonAnswer`) with `daemonStopUnanswered`, "The maw daemon did not answer within 210
   seconds. It may still be stopping its distributions.", not with `daemonNotAsked`, since the daemon
-  had the request. A daemon that runs without launchd, such as one started by hand with `mawd
+  had the request; so is a connection lost during the request (`daemonConnectionLost`). A daemon
+  that does not answer `hello` within the 210 seconds did not have it, and counts as not asked. A
+  `mawd` whose own signature the daemon refuses reports `clientSignatureRejected`, whose fix is
+  `scripts/sign-dev.sh`. A daemon that runs without launchd, such as one started by hand with `mawd
   serve`, is not asked, as before. The sessions that the shutdown ends report `maw --shutdown was
   run`. A distribution that a session starts after the shutdown and before `bootout` is stopped by
   the SIGTERM without being asked. The 210 seconds lie above the sum of the code's limits for one

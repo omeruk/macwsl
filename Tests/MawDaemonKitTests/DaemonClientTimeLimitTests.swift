@@ -9,13 +9,14 @@ import Testing
 /// plays a daemon that greets and then never answers; no Mach service is registered, and the
 /// limit passes on a test clock.
 @Suite(.timeLimit(.minutes(1))) struct DaemonClientTimeLimitTests {
-    /// Answers `hello` and keeps every other request unanswered. `requests` gets each one.
+    /// Answers `hello`, unless `greets` is false, and keeps every other request unanswered.
+    /// `requests` gets each request that it does not answer.
     final class SilentDaemon: Sendable {
         let listener = XPCServiceListener.anonymous()
         let requests: AsyncStream<DaemonRequest>
         private let task: Task<Void, Never>
 
-        init() {
+        init(greets: Bool = true) {
             let (requests, continuation) = AsyncStream.makeStream(of: DaemonRequest.self)
             self.requests = requests
             let info = DaemonInfo(
@@ -32,7 +33,7 @@ import Testing
                                     let request = try? InterfaceCoding.decode(
                                         DaemonRequest.self, from: message, as: .daemon)
                                 else { continue }
-                                if case .hello = request,
+                                if greets, case .hello = request,
                                     let reply = try? InterfaceCoding.encodeReply(
                                         to: message, DaemonReply.welcome(info))
                                 {
@@ -83,5 +84,38 @@ import Testing
             connection.cancel()
         }
         #expect(throws: expected) { try result.get() }
+    }
+
+    /// A daemon that never greets did not have the shutdown: the expiry says that it did not
+    /// answer, not that it may still be stopping its distributions.
+    @Test func aGreetingThatIsNotAnsweredIsNotAnUnansweredShutdown() async throws {
+        let daemon = SilentDaemon(greets: false)
+        let clock = TestClock()
+        let connection = XPCConnection(endpoint: daemon.listener.endpoint)
+        let shutdown = Task { () async -> Result<ShutdownSummary, MawError> in
+            do throws(MawError) {
+                return .success(
+                    try await DaemonClient.shutDown(
+                        over: connection, label: "test", paths: MawPaths(), force: false,
+                        within: StopLimits.daemonAnswer, clock: clock))
+            } catch {
+                return .failure(error)
+            }
+        }
+        var requests = daemon.requests.makeAsyncIterator()
+        let first = await requests.next()
+        #expect(first.map { if case .hello = $0 { true } else { false } } == true)
+        clock.advance(by: StopLimits.daemonAnswer)
+
+        let result = await withTaskCancellationHandler {
+            await shutdown.value
+        } onCancel: {
+            connection.cancel()
+        }
+        #expect(
+            throws: MawError.daemonUnreachable(reason: "it did not answer hello within 210 seconds")
+        ) {
+            try result.get()
+        }
     }
 }

@@ -154,14 +154,18 @@ import os
         #expect(!home.hasLogDirectory)
     }
 
-    /// A daemon that cannot answer, because it does not within the limit or speaks another
-    /// interface version, counts as busy; with `--force`, launchd stops it. One that had the
-    /// request but did not answer in time is not reported as not asked: it may still be
-    /// stopping its distributions.
+    /// A daemon that cannot be asked, because it speaks another interface version or cannot be
+    /// reached, counts as busy; with `--force`, launchd stops it. A daemon that had the request
+    /// and did not answer it, or lost the connection during it, and a `mawd` whose own
+    /// signature is refused are reported as they are: the first may still be stopping its
+    /// distributions, and the second needs scripts/sign-dev.sh, not `--force`.
     @Test(
         arguments: Command.allCases,
         [
-            silence, MawError.daemonVersionMismatch(client: 17, daemon: 16),
+            MawError.daemonVersionMismatch(client: 17, daemon: 16),
+            .daemonUnreachable(reason: "it did not answer hello within 210 seconds"),
+            silence, .daemonConnectionLost(during: "the shutdown request"),
+            .clientSignatureRejected(identifier: "dev.maw.mawd"),
         ])
     func aDaemonThatCannotAnswerCountsAsBusy(_ command: Command, _ failure: MawError)
         async throws
@@ -169,9 +173,12 @@ import os
         let home = try Home()
         let launchd = FakeLaunchd(loaded: true)
         let daemon = FakeDaemon(running: true, answer: .failure(failure))
-        let expected =
-            failure == Self.silence
-            ? failure : MawError.daemonNotAsked(command: command.name, reason: failure.description)
+        let expected: MawError =
+            switch failure {
+            case .daemonVersionMismatch, .daemonUnreachable:
+                .daemonNotAsked(command: command.name, reason: failure.description)
+            default: failure
+            }
         await #expect(throws: expected) {
             try await command.run(home.registration(launchd, daemon), home, force: false)
         }

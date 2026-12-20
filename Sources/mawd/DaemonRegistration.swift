@@ -153,18 +153,24 @@ struct DaemonRegistration: Sendable {
         do throws(MawError) {
             return try await daemon.shutDown(label: label, paths: paths, force: force)
         } catch {
-            if case .stopRefused = error { throw error }
-            // A daemon that had the request but did not answer in time may still be stopping
-            // its distributions, so the command does not claim that nothing changed.
-            let expired = if case .daemonStopUnanswered = error { true } else { false }
-            guard force else {
-                if expired { throw error }
-                throw .daemonNotAsked(command: command, reason: error.description)
+            switch error {
+            case .stopRefused:
+                throw error
+            case .clientSignatureRejected:
+                // This mawd cannot ask: its own signature is the fix, not a forced stop.
+                guard force else { throw error }
+            case .daemonStopUnanswered, .daemonConnectionLost:
+                // The daemon had the request and may have stopped distributions, or still be
+                // stopping them, so the command does not claim that it could not ask.
+                guard force else { throw error }
+                print("The daemon did not answer its shutdown; launchd stops it.")
+                return nil
+            default:
+                guard force else {
+                    throw .daemonNotAsked(command: command, reason: error.description)
+                }
             }
-            print(
-                expired
-                    ? "The daemon did not answer in time; launchd stops it."
-                    : "The daemon could not be asked to stop its machines; launchd stops it.")
+            print("The daemon could not be asked to stop its machines; launchd stops it.")
             return nil
         }
     }

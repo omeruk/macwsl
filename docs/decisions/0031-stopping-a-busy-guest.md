@@ -130,8 +130,9 @@ change:
     A refusal, or a daemon that cannot be asked, such as one of another interface version, ends
     the command with nothing changed: the message `daemonNotAsked` names the cause and the
     procedure, `maw --shutdown` with the build that installed the running daemon and then
-    `--force`. A daemon that had the request but did not answer within the limit below may
-    still be stopping its distributions, and the command says so instead. With `--force` they
+    `--force`. A daemon that had the request but did not answer within the limit below, or lost
+    the connection during it, may still be stopping its distributions, and the command says so
+    instead. With `--force` they
     send the forced shutdown, and leave a daemon that cannot be asked, or does not answer in
     time, to launchd's SIGTERM, which stops its machines without asking (decision 7).
 

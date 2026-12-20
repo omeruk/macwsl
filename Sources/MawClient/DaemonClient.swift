@@ -406,7 +406,7 @@
         /// Connects to the daemon under `label` and asks it to stop its distributions, as
         /// `mawd install` and `mawd uninstall` do before they replace or remove it. Without an
         /// answer within `limit` of `clock`, it cancels the connection and throws
-        /// `daemonUnreachable`: the daemon may still be stopping its distributions.
+        /// `daemonStopUnanswered` if the daemon had the request, and `daemonUnreachable` if not.
         public static func shutDown<C: Clock<Duration>>(
             label: String, paths: MawPaths, force: Bool, within limit: Duration, clock: C
         ) async throws(MawError) -> ShutdownSummary {
@@ -423,7 +423,8 @@
             within limit: Duration, clock: C
         ) async throws(MawError) -> ShutdownSummary {
             let deadline = clock.now.advanced(by: limit)
-            let expired = OSAllocatedUnfairLock(initialState: false)
+            // Whether the limit has passed, and whether the shutdown request was sent by then.
+            let state = OSAllocatedUnfairLock(initialState: (expired: false, sent: false))
             // A cancelled connection ends the outstanding request, whose reply libxpc then
             // gives as an error.
             let timer = Task {
@@ -432,16 +433,23 @@
                 } catch {
                     return
                 }
-                expired.withLock { $0 = true }
+                state.withLock { $0.expired = true }
                 connection.cancel()
             }
             defer { timer.cancel() }
             do throws(MawError) {
                 let client = try await connect(over: connection, label: label, paths: paths)
                 defer { client.close() }
+                state.withLock { $0.sent = true }
                 return try await client.shutdown(force: force)
             } catch {
-                guard expired.withLock({ $0 }) else { throw error }
+                let (expired, sent) = state.withLock { ($0.expired, $0.sent) }
+                guard expired else { throw error }
+                guard sent else {
+                    throw .daemonUnreachable(
+                        reason: "it did not answer hello within \(limit.components.seconds) "
+                            + "seconds")
+                }
                 throw shutdownExpired(within: limit)
             }
         }
