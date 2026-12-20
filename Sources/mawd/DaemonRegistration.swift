@@ -72,12 +72,13 @@ struct DaemonRegistration: Sendable {
                 at: agent.logDirectory, withIntermediateDirectories: true)
             try agent.propertyListData().write(to: plist, options: .atomic)
         } catch let error as MawError {
-            throw error
-        } catch {
             // The running daemon has stopped its distributions by now; the error says so.
+            guard stopped, case .launchAgentFailed(let reason) = error else { throw error }
+            throw .launchAgentFailed(reason: reason + Self.stoppedNote)
+        } catch {
             throw .launchAgentFailed(
                 reason: "\(plist.path(percentEncoded: false)) could not be written: \(error)"
-                    + (stopped ? "; the running daemon had stopped its distributions" : ""))
+                    + (stopped ? Self.stoppedNote : ""))
         }
 
         if replaced {
@@ -89,6 +90,9 @@ struct DaemonRegistration: Sendable {
         try launchd.bootstrap(plist)
         return replaced
     }
+
+    /// Ends the error of a failed write after the running daemon's shutdown.
+    static let stoppedNote = "; the running daemon had stopped its distributions"
 
     /// Stops the daemon's machines, unloads its agent, and removes its plist and lock file. A
     /// loaded daemon that runs is asked first, before anything changes.
