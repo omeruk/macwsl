@@ -48,12 +48,13 @@ extension InteropServerTests.Load {
     /// each output stream (`cutsOutput`: no end; `abortsAfterTheOutput`: the daemon's abort after
     /// it), `errorText` and the end on standard error, the end on the input (`resetsInput`: a
     /// reset after `answer`), then `answer`. Without `input`, standard input is /dev/null;
-    /// without `error`, standard error is a pipe that the test reads.
+    /// without `error`, standard error is a pipe that the test reads. The relay of
+    /// `failsToStart` does not start, and the daemon sends nothing on it.
     static func runAgainstTheHost(
         _ start: MacStart, input given: Int32? = nil, output: Int32, error: Int32? = nil,
         answer: Answer, resetsInput: Bool = false, cutsOutput: Bool = false,
         abortsAfterTheOutput: Bool = false, text: String = "from the Mac",
-        errorText: String? = nil
+        errorText: String? = nil, failsToStart: MacStream? = nil
     ) throws -> ClientRun {
         let fixture = try Self.fixture()
         let channel = try #require(fixture.channel)
@@ -71,11 +72,30 @@ extension InteropServerTests.Load {
         }
         let outcome = Outcome()
         let streams = MacClient.Streams(input: input, output: output, error: error ?? errorPipe[1])
+        let failing = failsToStart.flatMap { start.streams.firstIndex(of: $0) }
+        // Sendable: `count` is read and written only under `lock`.
+        final class Starts: @unchecked Sendable {
+            let lock = ConditionLock()
+            var count = 0
+        }
+        let starts = Starts()
+        let startRelay: MacClient.StartRelay = { plain, stream, finished in
+            let index = starts.lock.withLock {
+                defer { starts.count += 1 }
+                return starts.count
+            }
+            guard index == failing else { return MacClient.startRelay(plain, stream, finished) }
+            // As `ByteRelay.start` when it cannot start a thread.
+            plain.reader?.close()
+            plain.writer?.close()
+            stream.close()
+            return nil
+        }
         #expect(
             startDetachedThread {
                 let ending = MacClient.run(
                     start, notices: [], socketPath: fixture.path, streams: streams,
-                    handlesSignals: false)
+                    handlesSignals: false, startRelay: startRelay)
                 outcome.lock.withLock { outcome.ending = ending }
                 outcome.ended.signal()
             })
@@ -104,7 +124,8 @@ extension InteropServerTests.Load {
                 try channel.flush(until: .now + Self.patience)
             }
             // The agent dials in the order of the nonces.
-            for (stream, connection) in zip(request.streams, connections) {
+            for (stream, connection) in zip(request.streams, connections)
+            where stream != failsToStart {
                 switch stream {
                 case .input:
                     if resetsInput { continue }
@@ -266,6 +287,18 @@ extension InteropServerTests.Load {
         #expect(run.ending == .status(255))
         #expect(
             run.error == "mac: standard output was cut short: not all of it arrived from the Mac\n")
+        if run.ending != nil { close(output) }
+    }
+
+    /// A stream whose relay could not start counts as cut, never as complete: the client
+    /// reports it and ends with 255, although the program succeeded (review of #61, C-5).
+    @Test func countsAStreamWhoseRelayCouldNotStartAsCut() throws {
+        let output = open("/dev/null", O_WRONLY | O_CLOEXEC)
+        try #require(output >= 0)
+        let run = try Self.runAgainstTheHost(
+            Self.cat, output: output, answer: .exited(.code(0)), failsToStart: .output)
+        #expect(run.ending == .status(255))
+        #expect(run.error == "mac: standard output was cut short: it could not be relayed\n")
         if run.ending != nil { close(output) }
     }
 

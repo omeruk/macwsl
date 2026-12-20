@@ -713,4 +713,14 @@ func awaitExit(
         func append(_ descriptor: Int32) { lock.withLock { descriptors.append(descriptor) } }
         var all: [Int32] { lock.withLock { descriptors } }
     }
+
+    /// The foreground group recorded at a terminal's hang-up is signaled only while one of its
+    /// members is in the program's session, so that a group ID reused since reaches nothing.
+    @Test func signalsARecordedForegroundGroupOnlyInTheProgramsSession() {
+        let own = getpgrp()
+        #expect(MacProgramProcess.foregroundGroup(own, inSession: getsid(0)) == own)
+        // No process has this ID, so no member of the test's group is in a session it leads.
+        #expect(MacProgramProcess.foregroundGroup(own, inSession: .max) == 0)
+        #expect(MacProgramProcess.foregroundGroup(0, inSession: getsid(0)) == 0)
+    }
 }

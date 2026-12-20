@@ -606,9 +606,32 @@ that failure: a key that reached it between the program's end and the client's o
 the stream, and output that the relay had read but not yet sent was lost. The daemon's relay
 now drops such keys, which no program can read, and the output goes on to its end. The code
 review of `fix/mac-output-cut-short` found this; a unit test with a pseudo-terminal covers it,
-because an end-to-end test would depend on when the keys arrive. macOS also discards output
-that a terminal still holds 0.6 s after the program's end if the daemon has not read it
-([known limitations](../known-limitations.md)).
+because an end-to-end test would depend on when the keys arrive.
+
+**A terminal's last output.** On macOS 27.0.1, the last close of a pseudo-terminal's secondary
+side waits for the primary side to read what the terminal still holds, and discards it after
+about 0.6 s. The program's exit was that close, so its last output was lost when the guest
+took no output for that long as the program ended; the client could not see the loss. The
+daemon now keeps its own copy of the secondary side until the program's exit, so the exit no
+longer closes the terminal and the output waits for the relay. The monitor's exit then waits
+for that read, so no exit may depend on a read that will not come:
+
+- When the terminal's relay ends, as when the connection to the guest is lost, the daemon
+  discards what the terminal holds, closes its copy, and closes the program's own copy of the
+  primary side, the last one. The terminal hangs up: what the program writes afterwards fails,
+  and its reads end. Its foreground group, read just before, still receives the end's signals.
+- An end that resets the streams, and the failure paths, discard and close the copy; the
+  copy's close would otherwise wait 0.6 s.
+- An end that does not reset them, when interop is switched off, keeps the copy, so that what
+  the program writes on SIGHUP reaches the guest. If the program has not ended after the end
+  grace and the output grace, as when the guest keeps its output stopped with Ctrl-S, the
+  daemon resets the terminal's relay, which hangs it up.
+
+The monitor's exit revokes the terminal, so the copy's close at the exit only frees its
+number. Before this change, a program that exited while the guest kept its output stopped,
+or that wrote after the guest's connection was lost, left the monitor waiting in its exit
+without a limit, and the program was never reaped. An integration test stops the test daemon
+while `cat` writes its last line and ends, and unit tests cover each of these ends.
 
 `pbpaste` comes to the same decision when the daemon reports the paste done, because it had
 sent the whole text before the write failed, and when it reports `unreachable`, because the
