@@ -40,162 +40,45 @@ jobs:
       # test that asserts latency (docs/decisions/0018-test-groups.md). Each group runs once the
       # tests are built, even if an earlier group failed, and the last step fails unless every
       # test ran in exactly one group.
-      # Diagnostic for the crash of pull request #63, on this branch only: once the test helper
-      # has exited while swift test runs on, print the crash reports, then stop the leftovers
-      # that hold swift test's pipes, so that it reports the helper's end by itself. After 10
-      # minutes without that, print a sample of each test helper instead.
-      - name: Test the general group, in parallel
+      # Diagnostic for the crash of pull request #63, on this branch only: StopProgressTests
+      # alone, repeated, in place of the general group.
+      - name: Repeat StopProgressTests
         run: |
-          step_started=$(date +%s)
-          start_marker="$RUNNER_TEMP/general-step-started"
-          touch "$start_marker"
-          scripts/test-groups.sh run general "$RUNNER_TEMP/test-results" &
-          group=$!
-          swift_test=""
-
-          # Seconds since a process started.
-          age_of() {
-            ps -o etime= -p "$1" 2> /dev/null | awk '{
-              d = 0; t = $1
-              if (index(t, "-")) { split(t, a, "-"); d = a[1]; t = a[2] }
-              n = split(t, p, ":"); s = 0
-              for (i = 1; i <= n; i++) s = s * 60 + p[i]
-              print d * 86400 + s
-            }' || true
-          }
-
-          # Whether a process started after this step did; etime and date round differently.
-          started_during_step() {
-            age=$(age_of "$1")
-            [ -n "$age" ] && [ "$age" -le $(( $(date +%s) - step_started + 2 )) ]
-          }
-
-          # Ends the processes that launchd has adopted, that started during this step, and that hold
-          # a pipe of swift test, which then waits for its end.
-          stop_leftovers() {
-            echo "diagnostic: processes adopted by launchd since the step started"
-            ps -axo pid=,ppid=,etime=,stat=,command= | while read -r pid ppid rest; do
-              [ "$ppid" = 1 ] || continue
-              if started_during_step "$pid"; then echo "$pid $ppid $rest"; fi
-            done || true
-            [ -n "$swift_test" ] || { echo "diagnostic: swift test was not found"; return 0; }
-            open_files=$(lsof -nP 2> /dev/null || true)
-            readers="$swift_test $(pgrep -P "$swift_test" || true)"
-            ends=""
-            for reader in $readers; do
-              ends="$ends $(echo "$open_files" | awk -v pid="$reader" '$2 == pid && $5 == "PIPE" { print $6 }' || true)"
-            done
-            holders=""
-            for end in $ends; do
-              for pid in $(echo "$open_files" | awk -v peer="->$end" '$5 == "PIPE" && $NF == peer { print $2 }' | sort -u || true); do
-                case " $readers " in *" $pid "*) continue ;; esac
-                ppid=$(ps -o ppid= -p "$pid" 2> /dev/null | tr -d ' ' || true)
-                if [ "$ppid" = 1 ] && started_during_step "$pid"; then
-                  holders="$holders $pid"
-                fi
-              done
-            done
-            echo "diagnostic: leftovers that hold a pipe of swift test $swift_test:${holders:- none}"
-            for pid in $holders; do
-              ps -o pid=,ppid=,etime=,stat=,command= -p "$pid" || true
-            done
-            for pid in $holders; do kill -TERM "$pid" 2> /dev/null || true; done
+          # Runs StopProgressTests alone, each run its own swift test process, up to 100 runs or 20
+          # minutes, each run at most 120 seconds, and counts the runs and the aborts.
+          runs=0
+          aborts=0
+          failures=0
+          end=$(( $(date +%s) + 1200 ))
+          while [ "$runs" -lt 100 ] && [ "$(date +%s)" -lt "$end" ]; do
+            runs=$((runs + 1))
+            log="$RUNNER_TEMP/stop-progress-$runs.log"
+            swift test --skip-build --filter StopProgressTests > "$log" 2>&1 &
+            test_process=$!
             waited=0
-            while [ "$waited" -lt 10 ]; do
-              alive=""
-              for pid in $holders; do kill -0 "$pid" 2> /dev/null && alive="$alive $pid"; done
-              [ -z "$alive" ] && break
+            while kill -0 "$test_process" 2> /dev/null && [ "$waited" -lt 120 ]; do
               sleep 1
               waited=$((waited + 1))
             done
-            for pid in $holders; do kill -KILL "$pid" 2> /dev/null || true; done
-          }
-
-          # Ends swift test, if the group has not ended within 60 seconds of the leftovers' end.
-          end_group() {
-            waited=0
-            while kill -0 "$group" 2> /dev/null && [ "$waited" -lt 60 ]; do
-              sleep 1
-              waited=$((waited + 1))
-            done
-            if kill -0 "$group" 2> /dev/null; then
-              echo "diagnostic: swift test did not end by itself; stopping it"
-              for pid in $(pgrep -P "$group" || true); do kill -TERM "$pid" 2> /dev/null || true; done
-              waited=0
-              while kill -0 "$group" 2> /dev/null && [ "$waited" -lt 30 ]; do
-                sleep 1
-                waited=$((waited + 1))
-              done
-              for pid in $(pgrep -P "$group" || true); do kill -KILL "$pid" 2> /dev/null || true; done
-              kill -KILL "$group" 2> /dev/null || true
+            if kill -0 "$test_process" 2> /dev/null; then
+              echo "diagnostic: run $runs did not end within 120 seconds; stopping it"
+              pkill -KILL -P "$test_process" || true
+              kill -KILL "$test_process" 2> /dev/null || true
             fi
-          }
-
-          helper=""
-          crashed=false
-          waited=0
-          while kill -0 "$group" 2> /dev/null && [ "$waited" -lt 600 ]; do
-            sleep 2
-            waited=$((waited + 2))
-            swift_test=$(pgrep -P "$group" -f swift-test | head -n 1 || true)
-            [ -n "$swift_test" ] || continue
-            if [ -z "$helper" ]; then
-              helper=$(pgrep -P "$swift_test" -f swiftpm-testing-helper | head -n 1 || true)
-              [ -n "$helper" ] && echo "diagnostic: swift test $swift_test runs the test helper $helper"
-              continue
+            status=0
+            wait "$test_process" || status=$?
+            if grep -q -e "freed pointer was not the last allocation" -e "unexpected signal" "$log"; then
+              aborts=$((aborts + 1))
+              echo "diagnostic: run $runs aborted (exit $status)"
+              [ "$aborts" -eq 1 ] && tail -n 30 "$log"
+            elif [ "$status" -ne 0 ]; then
+              failures=$((failures + 1))
+              echo "diagnostic: run $runs failed (exit $status)"
+              tail -n 30 "$log"
             fi
-            state=$(ps -o stat= -p "$helper" || true)
-            case "$state" in
-              "" | Z*)
-                if kill -0 "$swift_test" 2> /dev/null; then
-                  echo "diagnostic: the test helper $helper has exited (state '${state:-gone}'), but swift test $swift_test runs on"
-                  crashed=true
-                  break
-                fi
-                ;;
-            esac
           done
-
-          if [ "$crashed" = true ]; then
-            # The system can take a while to write the helper's report.
-            waited=0
-            while [ "$waited" -lt 120 ]; do
-              find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports -type f \
-                -newer "$start_marker" 2> /dev/null | grep -q -e swiftpm-testing-helper -e mawPackageTests && break
-              sleep 5
-              waited=$((waited + 5))
-            done
-            sleep 5
-            reports=$(find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports -type f \
-              -newer "$start_marker" 2> /dev/null || true)
-            if [ -n "$reports" ]; then
-              echo "$reports" | while IFS= read -r report; do
-                echo "diagnostic: crash report $report"
-                cat "$report" || echo "diagnostic: $report could not be read"
-                echo
-              done
-            else
-              echo "diagnostic: no crash report was written since the step started"
-            fi
-            echo "diagnostic: processes"
-            ps -axo pid,ppid,etime,stat,command
-            stop_leftovers
-            end_group
-          elif kill -0 "$group" 2> /dev/null; then
-            echo "diagnostic: the general group has run for 10 minutes"
-            ps -axo pid,ppid,etime,stat,command
-            for pid in $(pgrep -f swiftpm-testing-helper || true); do
-              echo "diagnostic: sample of process $pid"
-              if sample "$pid" 10 -file "$RUNNER_TEMP/sample-$pid.txt" 2>&1; then
-                cat "$RUNNER_TEMP/sample-$pid.txt"
-              else
-                echo "diagnostic: sample of process $pid failed with status $?"
-              fi
-            done
-            stop_leftovers
-            end_group
-          fi
-          wait "$group"
+          echo "diagnostic: runs=$runs aborts=$aborts other_failures=$failures"
+          [ "$aborts" -eq 0 ]
 
       - name: Test the latency group, one test at a time
         if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
