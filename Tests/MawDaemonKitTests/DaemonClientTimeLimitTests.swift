@@ -57,6 +57,12 @@ import Testing
         }
     }
 
+    /// A home without a LaunchAgents folder, so that a connection that ends never makes the
+    /// client ask launchd about the label.
+    static let emptyHome = MawPaths(
+        homeDirectory: FileManager.default.temporaryDirectory.appending(
+            path: "maw-no-home-\(UUID().uuidString)"))
+
     @Test func aShutdownThatIsNotAnsweredEndsAtItsLimit() async throws {
         let daemon = SilentDaemon()
         let clock = TestClock()
@@ -65,7 +71,7 @@ import Testing
             do throws(MawError) {
                 return .success(
                     try await DaemonClient.shutDown(
-                        over: connection, label: "test", paths: MawPaths(), force: false,
+                        over: connection, label: "test", paths: Self.emptyHome, force: false,
                         within: StopLimits.daemonAnswer, clock: clock))
             } catch {
                 return .failure(error)
@@ -96,7 +102,7 @@ import Testing
             do throws(MawError) {
                 return .success(
                     try await DaemonClient.shutDown(
-                        over: connection, label: "test", paths: MawPaths(), force: false,
+                        over: connection, label: "test", paths: Self.emptyHome, force: false,
                         within: StopLimits.daemonAnswer, clock: clock))
             } catch {
                 return .failure(error)
