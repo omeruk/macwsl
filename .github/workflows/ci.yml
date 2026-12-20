@@ -40,45 +40,81 @@ jobs:
       # test that asserts latency (docs/decisions/0018-test-groups.md). Each group runs once the
       # tests are built, even if an earlier group failed, and the last step fails unless every
       # test ran in exactly one group.
-      # Diagnostic for the crash of pull request #63, on this branch only: StopProgressTests
-      # alone, repeated, in place of the general group.
-      - name: Repeat StopProgressTests
+      # Diagnostic for the crash of pull request #63, on this branch only: each of three
+      # StopProgressTests tests alone, repeated, with the crash report of its first abort.
+      - name: Repeat each StopProgressTests test alone
         run: |
-          # Runs StopProgressTests alone, each run its own swift test process, up to 100 runs or 20
-          # minutes, each run at most 120 seconds, and counts the runs and the aborts.
-          runs=0
-          aborts=0
-          failures=0
-          end=$(( $(date +%s) + 1200 ))
-          while [ "$runs" -lt 100 ] && [ "$(date +%s)" -lt "$end" ]; do
-            runs=$((runs + 1))
-            log="$RUNNER_TEMP/stop-progress-$runs.log"
-            swift test --skip-build --filter StopProgressTests > "$log" 2>&1 &
-            test_process=$!
-            waited=0
-            while kill -0 "$test_process" 2> /dev/null && [ "$waited" -lt 120 ]; do
-              sleep 1
-              waited=$((waited + 1))
+          # Runs each of three StopProgressTests tests alone, 20 times each, every run its own swift test
+          # process of at most 120 seconds, within 25 minutes in all. For the first abort of each test, it
+          # prints the test's output and the faulting thread of the crash report written since that run.
+          step_end=$(( $(date +%s) + 1500 ))
+          faulting_thread() {
+            /usr/bin/python3 -I -c '
+          import json, sys
+          text = open(sys.argv[1]).read()
+          header, body = text.split("\n", 1)
+          report = json.loads(body)
+          images = report["usedImages"]
+          index = report.get("faultingThread")
+          print("faulting thread", index, report.get("exception"))
+          for frame in report["threads"][index]["frames"]:
+              image = images[frame["imageIndex"]].get("name", "?")
+              print("  ", image, frame.get("symbol", "?"), frame.get("sourceFile", ""), frame.get("sourceLine", ""))
+          ' "$1" || { echo "diagnostic: the report could not be parsed; it follows"; cat "$1"; }
+          }
+          for test in passesAnErrorOn saysAfterFiveSecondsAndThenEveryTen saysThatABusyGuestIsNotStopped; do
+            runs=0
+            aborts=0
+            failures=0
+            while [ "$runs" -lt 20 ] && [ "$(date +%s)" -lt "$step_end" ]; do
+              runs=$((runs + 1))
+              log="$RUNNER_TEMP/$test-$runs.log"
+              marker="$RUNNER_TEMP/$test-$runs.started"
+              touch "$marker"
+              swift test --skip-build --filter "StopProgressTests/$test" > "$log" 2>&1 &
+              test_process=$!
+              waited=0
+              while kill -0 "$test_process" 2> /dev/null && [ "$waited" -lt 120 ]; do
+                sleep 1
+                waited=$((waited + 1))
+              done
+              if kill -0 "$test_process" 2> /dev/null; then
+                echo "diagnostic: $test run $runs did not end within 120 seconds; stopping it"
+                pkill -KILL -P "$test_process" || true
+                kill -KILL "$test_process" 2> /dev/null || true
+              fi
+              status=0
+              wait "$test_process" || status=$?
+              if grep -q -e "freed pointer was not the last allocation" -e "unexpected signal" "$log"; then
+                aborts=$((aborts + 1))
+                if [ "$aborts" -eq 1 ]; then
+                  echo "diagnostic: $test run $runs aborted (exit $status); its output follows"
+                  cat "$log"
+                  report=""
+                  waited=0
+                  while [ -z "$report" ] && [ "$waited" -lt 60 ]; do
+                    report=$(find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports \
+                      -type f -name 'swiftpm-testing-helper*' -newer "$marker" 2> /dev/null | head -n 1 || true)
+                    [ -n "$report" ] && break
+                    sleep 2
+                    waited=$((waited + 2))
+                  done
+                  if [ -n "$report" ]; then
+                    sleep 2
+                    echo "diagnostic: crash report $report"
+                    faulting_thread "$report"
+                  else
+                    echo "diagnostic: no crash report for $test run $runs appeared within 60 seconds"
+                  fi
+                fi
+              elif [ "$status" -ne 0 ]; then
+                failures=$((failures + 1))
+                echo "diagnostic: $test run $runs failed (exit $status)"
+                tail -n 30 "$log"
+              fi
             done
-            if kill -0 "$test_process" 2> /dev/null; then
-              echo "diagnostic: run $runs did not end within 120 seconds; stopping it"
-              pkill -KILL -P "$test_process" || true
-              kill -KILL "$test_process" 2> /dev/null || true
-            fi
-            status=0
-            wait "$test_process" || status=$?
-            if grep -q -e "freed pointer was not the last allocation" -e "unexpected signal" "$log"; then
-              aborts=$((aborts + 1))
-              echo "diagnostic: run $runs aborted (exit $status)"
-              [ "$aborts" -eq 1 ] && tail -n 30 "$log"
-            elif [ "$status" -ne 0 ]; then
-              failures=$((failures + 1))
-              echo "diagnostic: run $runs failed (exit $status)"
-              tail -n 30 "$log"
-            fi
+            echo "diagnostic: $test runs=$runs aborts=$aborts other_failures=$failures"
           done
-          echo "diagnostic: runs=$runs aborts=$aborts other_failures=$failures"
-          [ "$aborts" -eq 0 ]
 
       - name: Test the latency group, one test at a time
         if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
