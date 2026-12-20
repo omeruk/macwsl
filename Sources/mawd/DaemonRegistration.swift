@@ -16,7 +16,7 @@ protocol Launchd: Sendable {
 protocol RunningDaemon: Sendable {
     /// Whether it runs, judged by its lock, without starting it.
     func isRunning(label: String, paths: MawPaths) -> Bool
-    /// Connects and asks it to stop its distributions.
+    /// Connects and asks it to stop its distributions, within `StopLimits.daemonAnswer`.
     func shutDown(label: String, paths: MawPaths, force: Bool) async throws(MawError)
         -> ShutdownSummary
 }
@@ -38,9 +38,9 @@ struct ConnectedDaemon: RunningDaemon {
     func shutDown(label: String, paths: MawPaths, force: Bool) async throws(MawError)
         -> ShutdownSummary
     {
-        let client = try await DaemonClient.connect(label: label, paths: paths)
-        defer { client.close() }
-        return try await client.shutdown(force: force)
+        try await DaemonClient.shutDown(
+            label: label, paths: paths, force: force, within: StopLimits.daemonAnswer,
+            clock: SuspendingClock())
     }
 }
 

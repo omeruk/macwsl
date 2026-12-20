@@ -401,6 +401,31 @@
             return (reply, object)
         }
 
+        // MARK: Stopping a daemon that runs
+
+        /// Connects to the daemon under `label` and asks it to stop its distributions, as
+        /// `mawd install` and `mawd uninstall` do before they replace or remove it. `limit` and
+        /// `clock` are not used yet: the request waits for the daemon's answer.
+        public static func shutDown<C: Clock<Duration>>(
+            label: String, paths: MawPaths, force: Bool, within limit: Duration, clock: C
+        ) async throws(MawError) -> ShutdownSummary {
+            try PeerRequirement.checkCurrentProcess()
+            return try await shutDown(
+                over: XPCConnection(machService: label), label: label, paths: paths,
+                force: force, within: limit, clock: clock)
+        }
+
+        /// The same over `connection`, which is not active yet. The unit tests pass a
+        /// connection to an anonymous listener.
+        public static func shutDown<C: Clock<Duration>>(
+            over connection: XPCConnection, label: String, paths: MawPaths, force: Bool,
+            within limit: Duration, clock: C
+        ) async throws(MawError) -> ShutdownSummary {
+            let client = try await connect(over: connection, label: label, paths: paths)
+            defer { client.close() }
+            return try await client.shutdown(force: force)
+        }
+
         // MARK: Without connecting
 
         /// Whether the daemon runs, judged by its lock, without starting it.
