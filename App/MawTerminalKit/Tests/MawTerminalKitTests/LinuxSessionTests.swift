@@ -326,8 +326,6 @@ import os
                     message: error.description, suggestion: LinuxSession.suggestion(for: error)))
     }
 
-    /// The suggestions that name a step of `maw` that does not apply in a pane, which the app
-    /// words for itself (the plan's "Suggestions that do not hold in the app").
     /// An app older than the daemon is not told to replace the daemon by force.
     @Test func anOlderAppIsNotToldToForceTheDaemon() throws {
         let suggestion = try #require(
@@ -336,6 +334,8 @@ import os
         #expect(suggestion.contains("older than the running daemon"), "\(suggestion)")
     }
 
+    /// The suggestions that name a step of `maw` that does not apply in a pane, which the app
+    /// words for itself (the plan's "Suggestions that do not hold in the app").
     @Test(arguments: [
         MawError.clientSignatureRejected(identifier: "dev.maw.app"),
         .daemonVersionMismatch(client: 3, daemon: 2),
