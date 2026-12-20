@@ -91,6 +91,58 @@ change:
    warning in `maw --status`, with `sudo dpkg --configure -a`. The result is judged by the text,
    because dpkg exits with status 0 also when it finds something.
 
+10. **A requested stop refuses a busy guest unless `--force` is given** (2026-12-20, pull request
+    (b) of WP-00). `maw --terminate <name>` and `maw --shutdown` send `force` with the request
+    (daemon interface version 17). Without it, the daemon, in one request:
+    1. waits for the starts that are in progress when the request arrives, and asks nothing
+       meanwhile;
+    2. asks every running machine that the request names at once, each with the 500 ms of
+       decision 3: `--terminate` only the named distribution, `--shutdown` every one;
+    3. begins the stops as soon as the last answer has arrived, if every answer is "not busy".
+
+    Otherwise it stops nothing and fails with `stopRefused`, which names each distribution that is
+    busy or did not say, in the order of their names, with the reason: what makes it busy, or
+    "maw could not tell whether it is busy" and the error. One busy distribution keeps
+    `--shutdown` from stopping any, so that the command means one thing. With `--force`, nothing
+    is asked, and the stop is as before. The app asks "Stop <name> anyway?" with the reason before
+    it sends the forced stop.
+
+    What the order guarantees, and what it does not:
+    - **Between the answer and the stop.** A guest that becomes busy after its answer is still
+      stopped, as decision 5 describes: it is asked to power off and has 100 seconds. The window
+      is small because no round trip to the client and no decision of the user lies between the
+      answer and the stop: they are steps of the same request in the daemon. For `--terminate`
+      it is the daemon's own calls; for `--shutdown`, a machine that answered first also waits
+      for the slowest answer, at most 500 ms.
+    - **A start that begins during step 1** is not waited for in step 1. If its machine runs when
+      step 2 asks, it is asked. If it is still starting, it is not asked: the stop waits for its
+      start, as every stop does, and then stops it without asking. The same holds for a machine
+      whose start is requested after the questions, before its stop begins.
+    - **A session that waited for the same start.** `MachineRegistry.start` and the stop both
+      wait for a start's task and then look at the machine again, and nothing fixes which of
+      them resumes first. A session request that waited for the same start as step 1 can
+      therefore take its lease before the stop begins; the stop then ends that session, as any
+      stop ends the sessions of its machine. This pull request does not change the registry's
+      order for it.
+
+    `mawd install`, when a daemon runs, and `mawd uninstall` first send the daemon the shutdown
+    request, before they write a file or call `launchctl`. A refusal, or a daemon that cannot be
+    asked, such as one of another interface version, ends the command with nothing changed: the
+    message `daemonNotAsked` names the cause and the procedure, `maw --shutdown` with the build
+    that installed the running daemon and then `--force`. With `--force` they send the forced
+    shutdown, and leave a daemon that cannot be asked to launchd's SIGTERM, which stops its
+    machines without asking (decision 7).
+
+    That request has **210 seconds**, above the sum of the code's limits for one machine: a start
+    in progress takes at most 10 seconds for its disk (a distribution has one writable disk),
+    the agent's 30 seconds, and, if it fails, its own stop of 10 seconds, so 50 seconds in step
+    1; a start that begins during step 1 adds 40 more before its stop can begin; the questions
+    take 0.5 seconds; and the stop 100 seconds. The sum is 190.5 seconds, and the margin covers
+    the connection and the daemon's own calls. `VirtualMachine.start()` has no limit of its own,
+    so a start that hangs inside Virtualization.framework is not covered; at the limit the
+    command fails with "it did not answer within 210 seconds and may still be stopping its
+    distributions".
+
 ## Alternatives
 
 - **`systemctl is-system-running` or the list of running jobs** does not show an upgrade, whose
@@ -103,10 +155,14 @@ change:
 ## Consequences
 
 - A distribution can run for longer than `vmIdleTimeout` without a session; `mawd.log` says why.
-- `maw --terminate`, `maw --shutdown`, and `mawd install` still stop a busy distribution, with
-  100 seconds to finish. The second pull request of this work makes them refuse
+- `maw --terminate`, `maw --shutdown`, `mawd install`, and `mawd uninstall` refuse a busy
+  distribution unless `--force` is given (decision 10). Any user of a guest can make them refuse,
+  by holding dpkg's lock or an inhibitor; `--force` stops the guest anyway. The daemon's own
+  exit, such as at a logout, still stops a busy distribution
   ([known limitations](../known-limitations.md)).
 - `busctl --json` came with systemd 240, in 2018. An imported distribution with an older systemd
   cannot answer for its inhibitors, so it counts as busy and stops only when asked to.
 - The guest protocol is version 14 and the daemon interface version 16, and the kernel changes,
   so `maw`, `mawd`, the app, and the guest files are installed together.
+- Decision 10 changes the daemon interface to version 17; the guest protocol stays at 15, and no
+  guest file changes, so `maw`, `mawd`, and the app are installed together.

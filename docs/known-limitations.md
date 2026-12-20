@@ -20,22 +20,25 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
-## WP-00, pull request (b)
+## WP-10: Machines survive the daemon
 
-- **A requested stop, or the daemon's exit, can interrupt a package upgrade.**
-  - **Seen:** An idle stop waits for an upgrade ([0031](decisions/0031-stopping-a-busy-guest.md)),
-    but `maw --terminate`, `maw --shutdown`, `mawd install`, `mawd uninstall`, and any other
-    SIGTERM to the daemon stop a busy distribution, and force it off after 100 seconds. At a
-    logout or shutdown of the Mac, macOS may wait for less than that; this is not measured.
-    `mawd install` and `mawd uninstall` print nothing while they wait, up to 130 seconds.
-  - **Evidence:** `MachineRegistry.terminate` and `shutdown` do not ask for the guest's readiness
-    (`Sources/MawDaemonKit/MachineRegistry.swift`).
+- **The daemon's exit can interrupt a package upgrade.**
+  - **Seen:** `maw --terminate`, `maw --shutdown`, `mawd install`, and `mawd uninstall` refuse to
+    stop a busy distribution unless `--force` is given
+    ([0031](decisions/0031-stopping-a-busy-guest.md), decision 10), but any SIGTERM to the
+    daemon, such as at a logout or a shutdown of the Mac, stops every distribution, busy or
+    not, and forces each off after 100 seconds. So does `mawd install --force` or `mawd
+    uninstall --force` when the running daemon cannot be asked, for example after an interface
+    change. How long macOS waits for the daemon at a logout or a shutdown is not measured.
+  - **Evidence:** On SIGTERM, `Sources/mawd/Serve.swift` stops the machines with
+    `MachineRegistry.shutdown(reason:forGood:)`, which does not ask the guests; finding M-01 of
+    `prompts/quality-program.md`.
   - **Until it is fixed:** `maw -d <name> -u root -- lslocks -n -o COMMAND,PATH` shows a package
     operation as a line that names `/var/lib/dpkg/lock-frontend` or `/var/lib/dpkg/lock`. `maw
-    --status` warns after a start in which dpkg reported unfinished packages.
-  - **Phase:** WP-00 of `prompts/quality-program.md`, pull request (b), which makes the commands
-    refuse unless `--force` is given. The daemon's own exit, such as at the end of the Mac's
-    session, stays open under finding M-01 until WP-10.
+    --status` warns after a start in which dpkg reported unfinished packages, and `sudo dpkg
+    --configure -a` finishes them.
+  - **Phase:** WP-10 of `prompts/quality-program.md` (M-01), in which the machines outlive the
+    daemon.
 
 ## Phase 12b: Hardening
 
