@@ -46,7 +46,7 @@ struct RosettaIntegrationTests {
     /// Stops the machine, so that the next session boots it with the test daemon's current
     /// options.
     func restart() async throws {
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         try await Task.sleep(for: .seconds(1))
     }
 
@@ -341,7 +341,7 @@ struct RosettaIntegrationTests {
     @Test func shutsDownCleanlyWithTheShare() async throws {
         try await restart()
         _ = try await registeredEntries()
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         let console = maw.consoleLogLines(of: maw.distribution)
         let failures = console.filter {
             $0.contains("/run/maw/rosetta") && ($0.contains("Failed") || $0.contains("busy"))
@@ -372,7 +372,7 @@ struct RosettaOlderGuestTests {
     }
 
     @Test func bootsUnchanged() async throws {
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         try await Task.sleep(for: .seconds(1))
         let result = try await maw.guestShell(
             """

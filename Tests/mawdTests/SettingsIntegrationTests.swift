@@ -20,7 +20,7 @@ struct SettingsIntegrationTests {
     /// Stops the test distribution, so that its next start reads the settings again, and waits
     /// until `--status` no longer lists it.
     func stopDistribution() async throws {
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         let stopped = await maw.eventually(within: .seconds(30)) {
             (try? await maw.machineRow()) == ""
         }

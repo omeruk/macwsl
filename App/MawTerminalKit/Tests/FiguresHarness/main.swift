@@ -149,7 +149,7 @@ struct Harness {
         }
         let terminate = Process()
         terminate.executableURL = URL(filePath: maw)
-        terminate.arguments = ["--terminate", name]
+        terminate.arguments = ["--terminate", name, "--force"]
         terminate.standardOutput = FileHandle.nullDevice
         let start = ContinuousClock.now
         try terminate.run()

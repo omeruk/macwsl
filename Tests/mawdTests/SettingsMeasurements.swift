@@ -85,7 +85,7 @@ struct SettingsMeasurements {
         for _ in 1...Self.runs {
             for withFile in [true, false] {
                 try writeSettings(withFile ? Self.everySetting : nil)
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let started = ContinuousClock.now
                 let session = try maw.interactive(["-d", maw.distribution])
@@ -129,7 +129,7 @@ struct SettingsMeasurements {
         for _ in 1...Self.runs {
             for (name, settings) in shares {
                 try writeSettings(settings)
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let started = ContinuousClock.now
                 let session = try maw.interactive(["-d", maw.distribution])
@@ -161,7 +161,7 @@ struct SettingsMeasurements {
         var prompts: [Bool: [Double]] = [true: [], false: []]
         /// The machine stopped and the daemon running, as for the project's cold start.
         func stop() async throws {
-            _ = try await maw.run(["--terminate", maw.distribution])
+            _ = try await maw.run(["--terminate", maw.distribution, "--force"])
             try await Task.sleep(for: .seconds(2))
         }
         // Twenty of each: the wait is near the target, and single cold starts differ by as much.
@@ -228,7 +228,7 @@ struct SettingsMeasurements {
         for _ in 1...Self.runs {
             for mode in ["full", "fsync"] {
                 try writeSettings("[maw]\ndiskSync = \(mode)\n")
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let result = try await maw.guestShell(script, timeout: .seconds(600))
                 #expect(result.status == 0, "\(result.standardError)")
@@ -239,7 +239,7 @@ struct SettingsMeasurements {
                 }
             }
         }
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         Self.report("1,000 flushed files, diskSync = full", times["full"] ?? [])
         Self.report("1,000 flushed files, diskSync = fsync", times["fsync"] ?? [])
     }

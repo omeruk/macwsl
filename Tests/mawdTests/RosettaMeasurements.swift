@@ -43,7 +43,7 @@ struct RosettaMeasurements {
                     try await maw.registerDaemon(["--without-rosetta"])
                 }
                 _ = try await maw.run(["--status"])
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let started = ContinuousClock.now
                 let session = try maw.interactive(["-d", maw.distribution])
@@ -84,7 +84,7 @@ struct RosettaMeasurements {
             var first: [String: [Double]] = [:]
             var warm: [String: [Double]] = [:]
             for _ in 1...Self.runs {
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let result = try await maw.guestShell(
                     """
@@ -158,9 +158,9 @@ struct RosettaMeasurements {
                 } else {
                     try await maw.registerDaemon(["--without-rosetta"])
                 }
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 _ = try await maw.guestShell("true")
-                let terminate = try await maw.run(["--terminate", maw.distribution])
+                let terminate = try await maw.run(["--terminate", maw.distribution, "--force"])
                 #expect(terminate.status == 0)
                 let line = try maw.daemonLogLines(since: "\(maw.distribution): stopped")
                     .first { $0.contains("shutdown: clean after") }

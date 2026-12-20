@@ -329,18 +329,18 @@ cleanup() {
         keep_logs=true
         save_agent_journal
     fi
-    MAW_DAEMON_LABEL="$label" "$bin_path/maw" --shutdown > /dev/null 2>&1 || true
+    MAW_DAEMON_LABEL="$label" "$bin_path/maw" --shutdown --force > /dev/null 2>&1 || true
     # With every machine stopped, the console logs are complete.
     if ! check_agent_starts; then
         echo "integration-test.sh: the guest agent restarted during the run." >&2
         if [ "$keep_logs" = false ]; then
             keep_logs=true
             save_agent_journal
-            MAW_DAEMON_LABEL="$label" "$bin_path/maw" --shutdown > /dev/null 2>&1 || true
+            MAW_DAEMON_LABEL="$label" "$bin_path/maw" --shutdown --force > /dev/null 2>&1 || true
         fi
         exit_status=1
     fi
-    "$bin_path/mawd" uninstall --label "$label" > /dev/null 2>&1 || true
+    "$bin_path/mawd" uninstall --label "$label" --force > /dev/null 2>&1 || true
     # With the test daemon gone, nothing of this run writes state.json any more.
     if ! restore_state_file; then
         keep_logs=true
@@ -412,7 +412,9 @@ for image in "$owner_cache"/*.tar.gz; do
     fi
 done
 
-"$bin_path/mawd" install --label "$label" --log-directory "$log_directory" \
+# --force: a test daemon left running by an earlier run is replaced even if its guests are
+# busy; the forced stops of the run's end serve the same purpose.
+"$bin_path/mawd" install --force --label "$label" --log-directory "$log_directory" \
     --machine-idle-timeout "$machine_idle_timeout" --image-cache-directory "$image_cache" \
     --settings-file "$settings_file" --allow-simulated-sleep \
     ${kernel_directory:+--kernel-directory "$kernel_directory"} > /dev/null

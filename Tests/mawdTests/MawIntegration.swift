@@ -285,7 +285,7 @@ struct MawIntegration: Sendable {
             "maw --unregister \(name) failed with status \(result.status): "
             + "\(result.standardError)Removing its directory instead."
         Issue.record(Comment(rawValue: failure))
-        let terminate = try await run(["--terminate", name])
+        let terminate = try await run(["--terminate", name, "--force"])
         try #require(terminate.status == 0, "\(terminate.standardError)")
         // Checked again right before the deletion, which is the step that cannot be undone.
         try requireMayUnregister(name)

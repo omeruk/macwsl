@@ -110,7 +110,7 @@ struct ImportIntegrationTests {
     /// `maw --export <name> - | maw --import <copy> -` copies a distribution through a pipe.
     @Test func copiesADistributionThroughAPipe() async throws {
         let source = maw.distribution
-        try await requireSuccess(maw.run(["--terminate", source]))
+        try await requireSuccess(maw.run(["--terminate", source, "--force"]))
         let copy = "\(maw.prefix)-import-pipe"
         try maw.willCreate(copy)
         let shell = try DebugBootProcess(
@@ -396,7 +396,7 @@ struct ImportIntegrationTests {
 
     /// Exports the stopped `name` to `file` and returns the file's path.
     func export(_ name: String, to file: URL) async throws -> String {
-        try await requireSuccess(maw.run(["--terminate", name]))
+        try await requireSuccess(maw.run(["--terminate", name, "--force"]))
         let path = file.path(percentEncoded: false)
         let result = try await maw.run(["--export", name, path], timeout: .seconds(600))
         try #require(result.status == 0, "\(result.standardError)")

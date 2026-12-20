@@ -84,7 +84,7 @@ struct ClockAuthorityIntegrationTests {
     /// so it does not run; nothing of it is written into the distribution. The test prints what
     /// timedatectl says of the clock's synchronization.
     @Test func timesyncdDoesNotStartAfterABoot() async throws {
-        let terminate = try await maw.run(["--terminate", maw.distribution])
+        let terminate = try await maw.run(["--terminate", maw.distribution, "--force"])
         try #require(terminate.status == 0, "\(terminate.standardError)")
         // systemd evaluates the condition early in the boot; the loop tries 200 times, 50 ms
         // apart, and says if it never does.

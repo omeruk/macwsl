@@ -103,7 +103,7 @@ struct DNSIntegrationTests {
                 printf '\(network)' > /etc/systemd/network/25-own.network
                 """, in: name)
             #expect(prepared.status == 0, "\(prepared.output)\(prepared.standardError)")
-            _ = try await maw.run(["--terminate", name])
+            _ = try await maw.run(["--terminate", name, "--force"])
 
             let booted = try await maw.asRoot(
                 """
@@ -242,7 +242,7 @@ struct DNSIntegrationTests {
 
     /// The first lookup of a cold start is answered within a second.
     @Test func answersTheFirstLookupAfterAColdStart() async throws {
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         let result = try await maw.session([
             "-e", "sh", "-c",
             "a=$(date +%s%N); getent hosts github.com > /dev/null; s=$?; b=$(date +%s%N);"
@@ -270,7 +270,7 @@ struct DNSIntegrationTests {
             getent hosts github.com > /dev/null && echo found
             """)
         // The next session boots again, with the device's address from DHCP.
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         #expect(!result.lines.contains("still addressed"), "\(result.output)")
         #expect(result.lines.contains("link: unknown 169.254.77.53/32"), "\(result.output)")
         #expect(!result.output.contains("Network is down"), "\(result.output)")
@@ -284,7 +284,7 @@ struct DNSIntegrationTests {
         try await maw.withDistribution("noresolved") { name in
             let masked = try await maw.asRoot("systemctl mask systemd-resolved", in: name)
             #expect(masked.status == 0, "\(masked.output)\(masked.standardError)")
-            _ = try await maw.run(["--terminate", name])
+            _ = try await maw.run(["--terminate", name, "--force"])
             let result = try await maw.asRoot(
                 """
                 echo "resolved: $(systemctl is-active systemd-resolved)"

@@ -72,7 +72,7 @@ extension MawIntegration {
     }
 
     /// The arguments of `mawd install` with which scripts/integration-test.sh registers the
-    /// test daemon, under its label, given explicitly.
+    /// test daemon, under its label, given explicitly, without the script's `--force`.
     var installArguments: [String] {
         [
             "install", "--label", label, "--log-directory",
@@ -87,7 +87,7 @@ extension MawIntegration {
     func reinstallDaemon() throws {
         let install = Process()
         install.executableURL = URL(filePath: try #require(Self.environment["MAWD_PATH"]))
-        install.arguments = installArguments
+        install.arguments = installArguments + ["--force"]
         try install.run()
         install.waitUntilExit()
         try #require(install.terminationStatus == 0, "mawd install failed")

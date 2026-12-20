@@ -46,7 +46,9 @@ struct MacShareIntegrationTests {
 
     /// Stops the distribution's machine, so that the next session boots it again.
     func restart(_ distribution: String? = nil) async throws {
-        let stopped = try await maw.run(["--terminate", distribution ?? maw.distribution])
+        let stopped = try await maw.run([
+            "--terminate", distribution ?? maw.distribution, "--force",
+        ])
         try #require(stopped.status == 0, "\(stopped.standardError)")
     }
 

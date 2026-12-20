@@ -40,7 +40,7 @@ struct RemovalAndExportIntegrationTests {
             // One boot, so that its own console log exists beside the installation's.
             let booted = try await maw.session(["-e", "true"], in: name)
             try #require(booted.status == 0, "\(booted.standardError)")
-            try expectQuietSuccess(try await maw.run(["--terminate", name]))
+            try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
             let logs = try logFiles(of: name)
             for log in logs.prefix(2) {
                 try #require(exists(log), "\(log.path(percentEncoded: false)) does not exist.")
@@ -164,7 +164,7 @@ struct RemovalAndExportIntegrationTests {
             try #require(
                 fixtures.status == 0 && fixtures.lines.contains("fixtures ready"),
                 "\(fixtures.output)\(fixtures.standardError)")
-            try expectQuietSuccess(try await maw.run(["--terminate", name]))
+            try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
 
             try await maw.withExportDirectory { directory in
                 let file = directory.appending(path: "readback.tar")
@@ -208,7 +208,7 @@ struct RemovalAndExportIntegrationTests {
             try #require(
                 set.status == 0 && set.lines.contains("acls accepted"),
                 "\(set.output)\(set.standardError)")
-            try expectQuietSuccess(try await maw.run(["--terminate", name]))
+            try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
 
             try await maw.withExportDirectory { directory in
                 let file = directory.appending(path: "acl.tar")
@@ -262,7 +262,7 @@ struct RemovalAndExportIntegrationTests {
     /// that starts.
     @Test func exportsEachFormat() async throws {
         let name = maw.distribution
-        try expectQuietSuccess(try await maw.run(["--terminate", name]))
+        try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
         try await maw.withExportDirectory { directory in
             let plain = directory.appending(path: "plain.tar")
             let plainResult = try await maw.run(
@@ -307,7 +307,7 @@ struct RemovalAndExportIntegrationTests {
     /// serving the same process, no machine is left, and the distribution can be exported again.
     @Test func failsAnExportWhoseReaderClosesThePipe() async throws {
         let name = maw.distribution
-        try expectQuietSuccess(try await maw.run(["--terminate", name]))
+        try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
         let daemon = try await maw.daemonProcessID()
         try await maw.withExportDirectory { directory in
             let errors = directory.appending(path: "stderr.txt")
@@ -348,7 +348,7 @@ struct RemovalAndExportIntegrationTests {
     /// exits as the signal does; nothing is left, and the distribution still starts.
     @Test func cancelsAnExportOnCtrlCAndLeavesNothing() async throws {
         let name = maw.distribution
-        try expectQuietSuccess(try await maw.run(["--terminate", name]))
+        try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
         try await maw.withExportDirectory { directory in
             let file = directory.appending(path: "cancelled.tar")
             let export = try maw.start(["--export", name, file.path(percentEncoded: false)])
@@ -405,7 +405,7 @@ struct RemovalAndExportIntegrationTests {
                         + "sessions and\nwaits for its stop, then run maw --export again.\n",
                     "\(refused.standardError)")
                 #expect(!exists(file))
-                try expectQuietSuccess(try await maw.run(["--terminate", name]))
+                try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
                 _ = await running.waitForExit(timeout: .seconds(30))
 
                 let export = try maw.start(["--export", name, path])
