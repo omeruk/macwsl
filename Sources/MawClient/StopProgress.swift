@@ -18,7 +18,8 @@ public enum StopProgress {
 
     private static let limit = StopLimits.distribution.components.seconds
 
-    /// Runs `work`, and gives `write` the note and then the time once it takes long.
+    /// Runs `work`, and gives `write` the note and then the time once it takes long. The notes
+    /// are a child task, which the end of `work` cancels and awaits.
     public static func reporting<Result: Sendable>(
         _ note: String,
         sleep: @escaping @Sendable (Duration) async throws -> Void = {
@@ -27,19 +28,21 @@ public enum StopProgress {
         write: @escaping @Sendable (String) -> Void,
         while work: () async throws -> Result
     ) async throws -> Result {
-        let notes = Task {
-            do {
-                try await sleep(.seconds(5))
-                write("\(note)\n")
-                for seconds in stride(from: 15, to: 600, by: 10) {
-                    try await sleep(.seconds(10))
-                    write("Still waiting after \(seconds) seconds.\n")
+        try await withThrowingTaskGroup(of: Void.self, returning: Result.self) { group in
+            group.addTask {
+                do {
+                    try await sleep(.seconds(5))
+                    write("\(note)\n")
+                    for seconds in stride(from: 15, to: 600, by: 10) {
+                        try await sleep(.seconds(10))
+                        write("Still waiting after \(seconds) seconds.\n")
+                    }
+                } catch {
+                    // The work has ended.
                 }
-            } catch {
-                // The work has ended.
             }
+            defer { group.cancelAll() }
+            return try await work()
         }
-        defer { notes.cancel() }
-        return try await work()
     }
 }
