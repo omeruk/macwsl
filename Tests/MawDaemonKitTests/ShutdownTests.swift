@@ -112,7 +112,7 @@ import Testing
         let starting = Task {
             try? await daemon.registry.start(.distribution(try DistroName("Beta")))
         }
-        _ = await events.first { $0 == "Beta: starting" }
+        _ = try await events.first { $0 == "Beta: starting" }
         let beta = daemon.factory.machines[1]
         defer { beta.finishStart() }
 
@@ -125,13 +125,13 @@ import Testing
         }
         // The daemon waits for Beta's start: it says so in its log. Had it asked or stopped
         // Alpha, that would come first.
-        let first = await events.first {
+        let first = try await events.first {
             $0.contains("start is awaited before") || $0 == "Alpha: asked"
                 || $0.hasSuffix(": stopping")
         }
         beta.finishStart()
-        let result = await shutdown.value
-        _ = await starting.value
+        let result = try await value(of: shutdown)
+        _ = try await value(of: starting)
 
         #expect(first.hasPrefix("log: "), "the first event was \(first)")
         let started = try #require(events.index(of: "Beta: started"))
@@ -160,7 +160,7 @@ import Testing
         let starting = Task {
             try? await daemon.registry.start(.distribution(try DistroName("Alpha")))
         }
-        _ = await events.first { $0 == "Alpha: starting" }
+        _ = try await events.first { $0 == "Alpha: starting" }
         let alpha = daemon.factory.machines[0]
         defer { alpha.finishStart() }
 
@@ -171,12 +171,12 @@ import Testing
                 return .failure(error)
             }
         }
-        _ = await events.first { $0.contains("start is awaited before") }
+        _ = try await events.first { $0.contains("start is awaited before") }
         try await daemon.registry.start(.distribution(try DistroName("Gamma")))
         daemon.factory.machines[1].stopAnswer = .busy(TerminateTests.lock)
         alpha.finishStart()
-        let result = await shutdown.value
-        _ = await starting.value
+        let result = try await value(of: shutdown)
+        _ = try await value(of: starting)
 
         #expect(
             throws: MawError.stopRefused(

@@ -136,7 +136,7 @@ import Testing
         defer { removing.close() }
         let name = try DistroName("Alpha")
         let starting = Task { try? await daemon.registry.start(.distribution(name)) }
-        _ = await events.first { $0 == "Alpha: starting" }
+        _ = try await events.first { $0 == "Alpha: starting" }
         let alpha = daemon.factory.machines[0]
         defer { alpha.finishStart() }
 
@@ -147,13 +147,13 @@ import Testing
                 return .failure(error)
             }
         }
-        _ = await events.first { $0.contains("start is awaited before") }
+        _ = try await events.first { $0.contains("start is awaited before") }
         let removal = Task { try? await removing.unregister(name) }
-        _ = await events.first { $0.contains("removal requested") }
+        _ = try await events.first { $0.contains("removal requested") }
         alpha.finishStart()
-        let result = await terminate.value
-        _ = await removal.value
-        _ = await starting.value
+        let result = try await value(of: terminate)
+        _ = try await value(of: removal)
+        _ = try await value(of: starting)
 
         switch result {
         case .failure(.distributionBusy(name, operation: .removal)),

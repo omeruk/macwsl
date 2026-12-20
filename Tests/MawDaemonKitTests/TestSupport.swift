@@ -458,11 +458,12 @@ final class LogLines: Sendable {
 }
 
 /// What happened, in order: the fake machines' events and the daemon's log lines. A test waits
-/// for an event without polling; its suite's time limit bounds the wait.
+/// for an event without polling; its suite's time limit bounds the wait, which a cancellation
+/// ends.
 final class StopEvents: Sendable {
     private struct Waiter {
         let matches: @Sendable (String) -> Bool
-        let continuation: CheckedContinuation<String, Never>
+        let continuation: CheckedContinuation<String, any Error>
     }
 
     private let state = OSAllocatedUnfairLock(
@@ -476,7 +477,7 @@ final class StopEvents: Sendable {
     }
 
     func record(_ event: String) {
-        let woken = state.withLock { state -> [CheckedContinuation<String, Never>] in
+        let woken = state.withLock { state -> [CheckedContinuation<String, any Error>] in
             state.all.append(event)
             let due = state.waiters.filter { $0.value.matches(event) }
             for id in due.keys { state.waiters.removeValue(forKey: id) }
@@ -485,21 +486,62 @@ final class StopEvents: Sendable {
         for continuation in woken { continuation.resume(returning: event) }
     }
 
-    /// The first event, recorded already or later, that `matches`.
-    func first(where matches: @escaping @Sendable (String) -> Bool) async -> String {
-        await withCheckedContinuation { continuation in
-            let found = state.withLock { state -> String? in
-                if let found = state.all.first(where: matches) { return found }
-                state.waiters[UUID()] = Waiter(matches: matches, continuation: continuation)
-                return nil
+    /// The first event, recorded already or later, that `matches`. Throws `CancellationError`
+    /// once the waiting task is cancelled.
+    func first(where matches: @escaping @Sendable (String) -> Bool) async throws -> String {
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let found = state.withLock { state -> String? in
+                    if let found = state.all.first(where: matches) { return found }
+                    state.waiters[id] = Waiter(matches: matches, continuation: continuation)
+                    return nil
+                }
+                if let found {
+                    continuation.resume(returning: found)
+                } else if Task.isCancelled {
+                    cancel(id)
+                }
             }
-            if let found { continuation.resume(returning: found) }
+        } onCancel: {
+            cancel(id)
         }
+    }
+
+    private func cancel(_ id: UUID) {
+        let waiter = state.withLock { $0.waiters.removeValue(forKey: id) }
+        waiter?.continuation.resume(throwing: CancellationError())
     }
 
     /// The position of the first event equal to `event`, or `nil`.
     func index(of event: String) -> Int? {
         all.firstIndex(of: event)
+    }
+}
+
+/// The value of `task`, or `CancellationError` once the waiting task is cancelled, whether or not
+/// `task` has ended then. `onCancel` runs at that cancellation, and `task` is cancelled.
+func value<Success: Sendable>(
+    of task: Task<Success, Never>, onCancel: @escaping @Sendable () -> Void = {}
+) async throws -> Success {
+    let waiting = OSAllocatedUnfairLock<CheckedContinuation<Success, any Error>?>(
+        initialState: nil)
+    let end = { @Sendable (result: Result<Success, any Error>) in
+        waiting.withLock { continuation -> CheckedContinuation<Success, any Error>? in
+            defer { continuation = nil }
+            return continuation
+        }?.resume(with: result)
+    }
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            waiting.withLock { $0 = continuation }
+            Task { end(.success(await task.value)) }
+            if Task.isCancelled { end(.failure(CancellationError())) }
+        }
+    } onCancel: {
+        end(.failure(CancellationError()))
+        onCancel()
+        task.cancel()
     }
 }
 

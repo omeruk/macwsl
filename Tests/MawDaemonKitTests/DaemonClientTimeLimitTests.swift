@@ -82,13 +82,9 @@ import Testing
         clock.advance(by: StopLimits.daemonAnswer)
 
         let expected = MawError.daemonStopUnanswered(seconds: 210)
-        // Should the request not end, the suite's time limit cancels this test, and the
-        // connection's cancellation ends the request, so that the run goes on.
-        let result = await withTaskCancellationHandler {
-            await shutdown.value
-        } onCancel: {
-            connection.cancel()
-        }
+        // Should the request not end, the suite's time limit cancels this test, which ends the
+        // wait and cancels the connection.
+        let result = try await value(of: shutdown) { connection.cancel() }
         #expect(throws: expected) { try result.get() }
     }
 
@@ -113,11 +109,7 @@ import Testing
         #expect(first.map { if case .hello = $0 { true } else { false } } == true)
         clock.advance(by: StopLimits.daemonAnswer)
 
-        let result = await withTaskCancellationHandler {
-            await shutdown.value
-        } onCancel: {
-            connection.cancel()
-        }
+        let result = try await value(of: shutdown) { connection.cancel() }
         #expect(
             throws: MawError.daemonUnreachable(reason: "it did not answer hello within 210 seconds")
         ) {
