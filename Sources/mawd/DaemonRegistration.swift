@@ -38,9 +38,16 @@ struct ConnectedDaemon: RunningDaemon {
     func shutDown(label: String, paths: MawPaths, force: Bool) async throws(MawError)
         -> ShutdownSummary
     {
-        try await DaemonClient.shutDown(
-            label: label, paths: paths, force: force, within: StopLimits.daemonAnswer,
-            clock: SuspendingClock())
+        do {
+            return try await StopProgress.reporting(StopProgress.stopping("each distribution")) {
+                try await DaemonClient.shutDown(
+                    label: label, paths: paths, force: force, within: StopLimits.daemonAnswer,
+                    clock: SuspendingClock())
+            }
+        } catch {
+            // The request throws only MawError; the notes throw nothing.
+            throw error as? MawError ?? .daemonUnreachable(reason: "\(error)")
+        }
     }
 }
 
@@ -54,8 +61,11 @@ struct DaemonRegistration: Sendable {
     var print: @Sendable (String) -> Void = { Swift.print($0) }
 
     /// Writes the agent's plist and loads it, replacing a loaded one. Returns whether it
-    /// replaced one.
+    /// replaced one. A daemon that runs is asked first, before anything is written.
     func install(_ agent: LaunchAgent, force: Bool) async throws(MawError) -> Bool {
+        if let summary = try await stopDistributions(command: "mawd install", force: force) {
+            print(Self.describe(summary))
+        }
         let plist = paths.launchAgentFile(label: label)
         do {
             try FileManager.default.createDirectory(
@@ -81,8 +91,12 @@ struct DaemonRegistration: Sendable {
         return replaced
     }
 
-    /// Stops the daemon's machines, unloads its agent, and removes its plist and lock file.
+    /// Stops the daemon's machines, unloads its agent, and removes its plist and lock file. A
+    /// daemon that runs is asked first, before launchd is.
     func uninstall(force: Bool) async throws(MawError) {
+        if let summary = try await stopDistributions(command: "mawd uninstall", force: force) {
+            print(Self.describe(summary))
+        }
         let plist = paths.launchAgentFile(label: label)
         let loaded = try launchd.isLoaded(label)
         let exists = FileManager.default.fileExists(atPath: plist.path(percentEncoded: false))
@@ -92,16 +106,6 @@ struct DaemonRegistration: Sendable {
         }
 
         if loaded {
-            if daemon.isRunning(label: label, paths: paths) {
-                // bootout's SIGTERM also stops the machines cleanly; asking first reports it.
-                do throws(MawError) {
-                    let summary = try await daemon.shutDown(
-                        label: label, paths: paths, force: force)
-                    print(Self.describe(summary))
-                } catch {
-                    print("The daemon could not be asked to stop its machines; launchd stops it.")
-                }
-            }
             try launchd.bootout(label)
             try await launchd.waitUntilRemoved(label)
         }
@@ -124,6 +128,25 @@ struct DaemonRegistration: Sendable {
             }
         }
         print("Removed \(label).")
+    }
+
+    /// Asks the daemon, if it runs, to stop its distributions, as `maw --shutdown` does, and
+    /// returns its answer; `nil` if it does not run. Its refusal, or without `force` any failure
+    /// to ask it, ends the command before it changes anything
+    /// (docs/decisions/0031-stopping-a-busy-guest.md, decision 10). With `force`, a daemon that
+    /// cannot be asked is left to launchd's SIGTERM.
+    private func stopDistributions(command: String, force: Bool) async throws(MawError)
+        -> ShutdownSummary?
+    {
+        guard daemon.isRunning(label: label, paths: paths) else { return nil }
+        do throws(MawError) {
+            return try await daemon.shutDown(label: label, paths: paths, force: force)
+        } catch {
+            if case .stopRefused = error { throw error }
+            guard force else { throw .daemonNotAsked(command: command, reason: error.description) }
+            print("The daemon could not be asked to stop its machines; launchd stops it.")
+            return nil
+        }
     }
 
     static func describe(_ summary: ShutdownSummary) -> String {

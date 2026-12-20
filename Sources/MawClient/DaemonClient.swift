@@ -404,8 +404,9 @@
         // MARK: Stopping a daemon that runs
 
         /// Connects to the daemon under `label` and asks it to stop its distributions, as
-        /// `mawd install` and `mawd uninstall` do before they replace or remove it. `limit` and
-        /// `clock` are not used yet: the request waits for the daemon's answer.
+        /// `mawd install` and `mawd uninstall` do before they replace or remove it. Without an
+        /// answer within `limit` of `clock`, it cancels the connection and throws
+        /// `daemonUnreachable`: the daemon may still be stopping its distributions.
         public static func shutDown<C: Clock<Duration>>(
             label: String, paths: MawPaths, force: Bool, within limit: Duration, clock: C
         ) async throws(MawError) -> ShutdownSummary {
@@ -421,9 +422,30 @@
             over connection: XPCConnection, label: String, paths: MawPaths, force: Bool,
             within limit: Duration, clock: C
         ) async throws(MawError) -> ShutdownSummary {
-            let client = try await connect(over: connection, label: label, paths: paths)
-            defer { client.close() }
-            return try await client.shutdown(force: force)
+            let deadline = clock.now.advanced(by: limit)
+            let expired = OSAllocatedUnfairLock(initialState: false)
+            // A cancelled connection ends the outstanding request, whose reply libxpc then
+            // gives as an error.
+            let timer = Task {
+                do {
+                    try await clock.sleep(until: deadline, tolerance: nil)
+                } catch {
+                    return
+                }
+                expired.withLock { $0 = true }
+                connection.cancel()
+            }
+            defer { timer.cancel() }
+            do throws(MawError) {
+                let client = try await connect(over: connection, label: label, paths: paths)
+                defer { client.close() }
+                return try await client.shutdown(force: force)
+            } catch {
+                guard expired.withLock({ $0 }) else { throw error }
+                throw .daemonUnreachable(
+                    reason: "it did not answer within \(limit.components.seconds) seconds and "
+                        + "may still be stopping its distributions")
+            }
         }
 
         // MARK: Without connecting

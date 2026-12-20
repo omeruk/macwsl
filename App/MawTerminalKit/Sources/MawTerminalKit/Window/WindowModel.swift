@@ -540,7 +540,19 @@ package final class WindowModel {
                     detail: "\(sessions) open in it and will be ended.", confirmTitle: "Stop")
                 guard await self?.host?.confirm(question) ?? false else { return }
             }
-            try await distributions.stop(name, force: false)
+            do throws(MawError) {
+                try await distributions.stop(name, force: false)
+            } catch {
+                // A busy guest is stopped only if the user says so, as maw's --force does.
+                guard case .stopRefused(let busy, _) = error, let reason = busy.first?.reason
+                else { throw error }
+                let question = Confirmation(
+                    message: "Stop \(name) anyway?",
+                    detail: "\(reason). A forced stop can leave packages half-installed.",
+                    confirmTitle: "Stop Anyway")
+                guard await self?.host?.confirm(question) ?? false else { return }
+                try await distributions.stop(name, force: true)
+            }
         }
     }
 

@@ -1,8 +1,7 @@
+import MawClient
 import MawCore
 import Testing
 import os
-
-@testable import maw
 
 /// The notes of `--terminate` and `--shutdown` about a stop that takes long.
 @Suite(.timeLimit(.minutes(2))) struct StopProgressTests {
