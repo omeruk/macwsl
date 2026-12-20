@@ -95,6 +95,9 @@ final class FakeDaemonClient: @unchecked Sendable {
     let requestFailures = OSAllocatedUnfairLock<[String: MawError]>(initialState: [:])
     /// While set, a machine that is asked to stop stays stopping.
     let holdsStops = OSAllocatedUnfairLock(initialState: false)
+    /// The distributions whose guests are busy, with the reason: a stop without `force`
+    /// is refused, as the daemon refuses it.
+    let busy = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     /// Installed distributions, stopped unless `states` says otherwise, with `defaultName` or
     /// else the first as the default.
@@ -144,7 +147,12 @@ final class FakeDaemonClient: @unchecked Sendable {
 
     /// The machine is stopping from the request on, and stopped once `holdsStops` is clear.
     func terminate(_ name: DistroName, force: Bool) async throws(MawError) -> TerminateSummary {
-        try received("terminate", name.rawValue)
+        try received(force ? "terminate --force" : "terminate", name.rawValue)
+        if !force, let reason = busy.withLock({ $0[name.rawValue] }) {
+            throw .stopRefused(
+                busy: [BusyDistribution(name: name.rawValue, reason: reason)],
+                everyDistribution: false)
+        }
         let wasRunning = setState(of: name, to: .stopping) != .stopped
         while holdsStops.withLock({ $0 }) {
             try? await Task.sleep(for: .milliseconds(10))

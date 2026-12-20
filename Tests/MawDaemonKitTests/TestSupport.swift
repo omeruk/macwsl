@@ -143,13 +143,17 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     private let holdsStart: Bool
     private let holdsStop: Bool
     private let stopContinuation: AsyncStream<String>.Continuation
+    /// Records `<name>: starting`, `started`, `asked`, and `stopping`, in order.
+    private let events: StopEvents?
 
     init(
         machine: MachineID, startError: MawError? = nil, holdsStart: Bool = false,
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
         idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
-        shareState: MacShareState? = nil, featuresOff: [GuestFeature] = []
+        shareState: MacShareState? = nil, featuresOff: [GuestFeature] = [],
+        events: StopEvents? = nil
     ) {
+        self.events = events
         self.featuresOff = featuresOff
         self.shareState = shareState
         self.machine = machine
@@ -170,6 +174,8 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
 
     func start() async throws(MawError) {
         lock.withLock { $0.startCalls += 1 }
+        events?.record("\(machine.name): starting")
+        defer { events?.record("\(machine.name): started") }
         if holdsStart {
             await withCheckedContinuation { continuation in
                 let releaseNow = lock.withLock { state -> Bool in
@@ -280,6 +286,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     }
 
     func stopReadiness() async -> StopAnswer {
+        events?.record("\(machine.name): asked")
         let answer = stopAnswer
         await withCheckedContinuation { continuation in
             let resumeNow = stopQuestions.withLock { state -> Bool in
@@ -333,6 +340,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
 
     func stop() async -> String {
         lock.withLock { $0.stopCalls += 1 }
+        events?.record("\(machine.name): stopping")
         if holdsStop {
             await withCheckedContinuation { continuation in
                 let releaseNow = lock.withLock { state -> Bool in
@@ -374,6 +382,7 @@ final class FakeFactory: Sendable {
     private let startSettings: SettingsFile?
     private let shareState: MacShareState?
     private let featuresOff: [GuestFeature]
+    private let events: StopEvents?
 
     /// - Parameter holdsStop: Whether every machine's stop waits for `finishStop()`.
     /// - Parameter macShare: What every machine reports as its share once it runs.
@@ -382,10 +391,12 @@ final class FakeFactory: Sendable {
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
         idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
         shareState: MacShareState? = nil, featuresOff: [GuestFeature] = [],
+        events: StopEvents? = nil,
         _ configure: @escaping @Sendable (Int) -> (startError: MawError?, holdsStart: Bool) = {
             _ in (nil, false)
         }
     ) {
+        self.events = events
         self.shareState = shareState
         self.featuresOff = featuresOff
         self.holdsStop = holdsStop
@@ -404,7 +415,8 @@ final class FakeFactory: Sendable {
             let fake = FakeMachine(
                 machine: machine, startError: startError, holdsStart: holdsStart,
                 holdsStop: holdsStop, macShare: macShare, idleTimeout: idleTimeout,
-                startSettings: startSettings, shareState: shareState, featuresOff: featuresOff)
+                startSettings: startSettings, shareState: shareState, featuresOff: featuresOff,
+                events: events)
             made.withLock { $0.append(fake) }
             return fake
         }
@@ -442,6 +454,52 @@ final class LogLines: Sendable {
 
     func count(containing text: String) -> Int {
         all.filter { $0.contains(text) }.count
+    }
+}
+
+/// What happened, in order: the fake machines' events and the daemon's log lines. A test waits
+/// for an event without polling; its suite's time limit bounds the wait.
+final class StopEvents: Sendable {
+    private struct Waiter {
+        let matches: @Sendable (String) -> Bool
+        let continuation: CheckedContinuation<String, Never>
+    }
+
+    private let state = OSAllocatedUnfairLock(
+        initialState: (all: [String](), waiters: [UUID: Waiter]()))
+
+    var all: [String] { state.withLock { $0.all } }
+
+    /// The daemon's log, each line recorded as `log: <line>`.
+    var log: DaemonLog {
+        DaemonLog { [self] line in record("log: \(line)") }
+    }
+
+    func record(_ event: String) {
+        let woken = state.withLock { state -> [CheckedContinuation<String, Never>] in
+            state.all.append(event)
+            let due = state.waiters.filter { $0.value.matches(event) }
+            for id in due.keys { state.waiters.removeValue(forKey: id) }
+            return due.values.map(\.continuation)
+        }
+        for continuation in woken { continuation.resume(returning: event) }
+    }
+
+    /// The first event, recorded already or later, that `matches`.
+    func first(where matches: @escaping @Sendable (String) -> Bool) async -> String {
+        await withCheckedContinuation { continuation in
+            let found = state.withLock { state -> String? in
+                if let found = state.all.first(where: matches) { return found }
+                state.waiters[UUID()] = Waiter(matches: matches, continuation: continuation)
+                return nil
+            }
+            if let found { continuation.resume(returning: found) }
+        }
+    }
+
+    /// The position of the first event equal to `event`, or `nil`.
+    func index(of event: String) -> Int? {
+        all.firstIndex(of: event)
     }
 }
 

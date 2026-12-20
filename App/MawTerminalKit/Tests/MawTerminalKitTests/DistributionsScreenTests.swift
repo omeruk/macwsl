@@ -394,6 +394,44 @@ import Testing
         #expect(row("Ubuntu-24.04", in: model)?.state == .stopped)
     }
 
+    /// A stop that the daemon refuses, because the guest is busy, asks whether to stop it
+    /// anyway, with the reason and the risk, and only then sends the forced stop.
+    @Test func aRefusedStopIsForcedOnlyAfterTheQuestion() async {
+        let daemon = FakeDaemonClient()
+        daemon.install(["Ubuntu-24.04"], states: [.running])
+        daemon.busy.withLock { $0 = ["Ubuntu-24.04": "unattended-upgrade is running"] }
+        let (model, host, provider, _) = await screen(daemon)
+        host.answer = true
+        await perform(stop, in: model, provider)
+        #expect(host.questions.map(\.message) == ["Stop Ubuntu-24.04 anyway?"])
+        #expect(
+            host.questions.map(\.detail) == [
+                "unattended-upgrade is running. A forced stop can leave packages half-installed."
+            ])
+        #expect(host.questions.map(\.confirmTitle) == ["Stop Anyway"])
+        #expect(
+            daemon.record.withLock { $0.requests } == [
+                "status", "terminate Ubuntu-24.04", "terminate --force Ubuntu-24.04",
+            ])
+        #expect(row("Ubuntu-24.04", in: model)?.state == .stopped)
+        #expect(host.failures.isEmpty)
+    }
+
+    /// Declined, the question sends nothing more and reports no failure.
+    @Test func aRefusedStopThatIsNotConfirmedSendsNothingMore() async {
+        let daemon = FakeDaemonClient()
+        daemon.install(["Ubuntu-24.04"], states: [.running])
+        daemon.busy.withLock { $0 = ["Ubuntu-24.04": "unattended-upgrade is running"] }
+        let (model, host, provider, _) = await screen(daemon)
+        host.answer = false
+        await perform(stop, in: model, provider)
+        #expect(host.questions.map(\.message) == ["Stop Ubuntu-24.04 anyway?"])
+        #expect(
+            daemon.record.withLock { $0.requests } == ["status", "terminate Ubuntu-24.04"])
+        #expect(row("Ubuntu-24.04", in: model)?.state == .running)
+        #expect(host.failures.isEmpty)
+    }
+
     @Test func aSecondStopWhileTheFirstAsksIsIgnored() async {
         let daemon = FakeDaemonClient()
         daemon.install(["Ubuntu-24.04"], states: [.running])
