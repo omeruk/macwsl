@@ -821,6 +821,19 @@ from `main`.
 
 ## No phase yet
 
+- **A start that hangs inside `VirtualMachine.start()` is not covered by the 210-second limit.**
+  - **Seen:** `mawd install` and `mawd uninstall` wait 210 seconds at most for the running
+    daemon's answer to their shutdown request, a limit above the sum of the code's limits for
+    one machine. `VirtualMachine.start()` has no time limit of its own, so a start that hangs
+    inside Virtualization.framework holds the daemon's shutdown, which waits for every start in
+    progress, beyond the limit. The command then fails with `daemonStopUnanswered` and says that
+    the daemon may still be stopping its distributions; nothing was replaced or removed. No such
+    hang has been seen.
+  - **Evidence:** [Decision record 0031](decisions/0031-stopping-a-busy-guest.md), decision 10;
+    `Sources/MawVirtualization/VirtualMachine.swift`, `start()`; `StopLimits.daemonAnswer` in
+    `Sources/MawXPC/StopLimits.swift`. The owner accepted this entry on pull request #63.
+  - **Phase:** None yet.
+
 - **A server in the guest may not notice an abort that follows the host's end.**
   - **Seen:** The agent passes the host's end on to the server as soon as it has decoded it.
     When the daemon aborts after that, the agent resets its connection to the server, but a
@@ -1516,3 +1529,13 @@ Deliberate choices that a decision record explains and that no phase plans to ch
   files built from the checked-out commit, or from an ancestor with the same content at every
   path that the Guest workflow builds from. [Decision record 0016](decisions/0016-input-window.md),
   "Consequences".
+- **A machine whose start is requested after the busy questions is stopped without being
+  asked.** `maw --terminate` and `maw --shutdown` without `--force` ask each running machine
+  whether it is busy and then stop it; a machine that a session starts after the questions,
+  before its stop begins, is stopped after its start without a question, as a forced stop would
+  stop it. The window lies inside one request of the daemon, between the last answer and the
+  stop, and holds no round trip to the client. A machine started after `mawd install`'s or
+  `mawd uninstall`'s shutdown and before `launchctl bootout` is the WP-10 entry "The daemon's
+  exit can interrupt a package upgrade". [Decision record
+  0031](decisions/0031-stopping-a-busy-guest.md), decision 10. The owner accepted this entry on
+  pull request #63.

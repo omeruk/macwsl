@@ -142,15 +142,16 @@ change:
     stops every machine ([known limitations](../known-limitations.md)). The sessions that the
     shutdown ends report `maw --shutdown was run`, because the request does not say who sent it.
 
-    That request has **210 seconds**, above the sum of the code's limits for one machine: a start
-    in progress takes at most 10 seconds for its disk (a distribution has one writable disk),
-    the agent's 30 seconds, and, if it fails, its own stop of 10 seconds, so 50 seconds in step
-    1; a start that begins during step 1 adds 40 more before its stop can begin; the questions
-    take 0.5 seconds; and the stop 100 seconds. The sum is 190.5 seconds, and the margin covers
-    the connection and the daemon's own calls. `VirtualMachine.start()` has no limit of its own,
-    so a start that hangs inside Virtualization.framework is not covered; at the limit the
-    command fails with `daemonStopUnanswered`, "The maw daemon did not answer within 210
-    seconds. It may still be stopping its distributions."
+    That request has **210 seconds**, above the sum of the code's limits for one machine: a start in
+    progress takes at most 10 seconds for its disk (a distribution has one writable disk), the
+    agent's 30 seconds, and, if it fails, its own stop of 10 seconds, so 50 seconds in step 1; a
+    start that begins during step 1 adds 40 more before its stop can begin; the questions take 0.5
+    seconds; and the stop 100 seconds. The sum is 190.5 seconds, and the margin covers the
+    connection and the daemon's own calls. `VirtualMachine.start()` has no limit of its own, so a
+    start that hangs inside Virtualization.framework is not covered ([known
+    limitations](../known-limitations.md)); at the limit the command fails with
+    `daemonStopUnanswered`, "The maw daemon did not answer within 210 seconds. It may still be
+    stopping its distributions."
 
 ## Alternatives
 
