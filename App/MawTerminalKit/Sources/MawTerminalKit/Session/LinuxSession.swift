@@ -267,6 +267,9 @@ public final class LinuxSession: TerminalSession {
         case .clientSignatureRejected:
             "Build the app and the daemon from the same commit, the app with Xcode, which signs "
                 + "it as dev.maw.app, then run mawd install from that build."
+        case .daemonVersionMismatch(let client, let daemon) where client < daemon:
+            "The app is older than the running daemon. Build the app with Xcode from the same "
+                + "commit as the daemon."
         case .daemonVersionMismatch:
             "Build the app and the daemon from the same commit, the app with Xcode, which signs "
                 + "it as dev.maw.app, then run mawd install --force from that build, which stops "

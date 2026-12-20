@@ -708,10 +708,11 @@ Version 17 adds `force` to `shutdown` and `terminate`, and the errors `stopRefus
   `failure(daemonVersionMismatch)`, and any request before `hello` with
   `failure(daemonProtocolError)`.
 - **The client** checks the version of every reply first. A mismatch fails with
-  `daemonVersionMismatch`, whose suggested fix is to run `mawd install --force` from the
-  client's build, so that launchd runs the daemon from the same build as the client. `--force`,
-  because the new `mawd` cannot ask a daemon of another version whether a distribution is busy;
-  README.md's update procedure stops the distributions first.
+  `daemonVersionMismatch`, whose suggested fix, for a client newer than the daemon, is to run `mawd
+  install --force` from the client's build, so that launchd runs the daemon from the same build as
+  the client. `--force`, because the new `mawd` cannot ask a daemon of another version whether a
+  distribution is busy; README.md's update procedure stops the distributions first. An older client
+  is told to use the `maw` of the daemon's build instead.
 
 ### Installing distributions
 
@@ -964,7 +965,7 @@ every failure to a `MawError`:
 | launchd refused the connection although the agent is loaded | `daemonUnreachable` |
 | The daemon exited before it answered `hello` | `daemonUnreachable` |
 | The daemon exited, or closed the connection, during a request or a session | `daemonConnectionLost` |
-| The interface versions differ | `daemonVersionMismatch`, fix: `mawd install --force` |
+| The interface versions differ | `daemonVersionMismatch`, fix: `mawd install --force` when the client is newer, the daemon's build's `maw` when it is older |
 | `mawd install` or `mawd uninstall` had no answer to its shutdown within 210 seconds | `daemonStopUnanswered`, which says that the daemon may still be stopping its distributions |
 | This process is not signed as the daemon requires | `clientSignatureRejected`, fix: `scripts/sign-dev.sh` |
 

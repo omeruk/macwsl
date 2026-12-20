@@ -328,9 +328,18 @@ import os
 
     /// The suggestions that name a step of `maw` that does not apply in a pane, which the app
     /// words for itself (the plan's "Suggestions that do not hold in the app").
+    /// An app older than the daemon is not told to replace the daemon by force.
+    @Test func anOlderAppIsNotToldToForceTheDaemon() throws {
+        let suggestion = try #require(
+            LinuxSession.suggestion(for: .daemonVersionMismatch(client: 2, daemon: 3)))
+        #expect(!suggestion.contains("--force"), "\(suggestion)")
+        #expect(suggestion.contains("older than the running daemon"), "\(suggestion)")
+    }
+
     @Test(arguments: [
         MawError.clientSignatureRejected(identifier: "dev.maw.app"),
         .daemonVersionMismatch(client: 3, daemon: 2),
+        .daemonVersionMismatch(client: 2, daemon: 3),
         .virtualizationEntitlementMissing,
         .machineStopped(machine: "Ubuntu-24.04", reason: "maw --terminate was run"),
         .launchctlTimedOut(command: "launchctl print", seconds: 10),

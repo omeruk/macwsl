@@ -645,6 +645,9 @@ extension MawError: LocalizedError {
             "Register the daemon with mawd install."
         case .daemonUnreachable, .daemonConnectionLost, .daemonProtocolError:
             "The daemon's log, ~/Library/Logs/maw/mawd.log, may say why."
+        case .daemonVersionMismatch(let client, let daemon) where client < daemon:
+            "This maw is older than the running daemon. Use the maw of the build that\n"
+                + "installed the daemon."
         case .daemonVersionMismatch:
             "Run mawd install --force from this build, so that launchd runs its daemon.\n"
                 + "It stops every distribution, even a busy one; README.md's update\n"

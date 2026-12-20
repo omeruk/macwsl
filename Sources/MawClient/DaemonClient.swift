@@ -408,19 +408,21 @@
         /// answer within `limit` of `clock`, it cancels the connection and throws
         /// `daemonStopUnanswered` if the daemon had the request, and `daemonUnreachable` if not.
         public static func shutDown<C: Clock<Duration>>(
-            label: String, paths: MawPaths, force: Bool, within limit: Duration, clock: C
+            label: String, paths: MawPaths, force: Bool, within limit: Duration, clock: C,
+            notes: (@Sendable (String) -> Void)? = nil
         ) async throws(MawError) -> ShutdownSummary {
             try PeerRequirement.checkCurrentProcess()
             return try await shutDown(
                 over: XPCConnection(machService: label), label: label, paths: paths,
-                force: force, within: limit, clock: clock)
+                force: force, within: limit, clock: clock, notes: notes)
         }
 
         /// The same over `connection`, which is not active yet. The unit tests pass a
-        /// connection to an anonymous listener.
+        /// connection to an anonymous listener. `notes` gets `StopProgress`'s notes once the
+        /// shutdown request is sent.
         public static func shutDown<C: Clock<Duration>>(
             over connection: XPCConnection, label: String, paths: MawPaths, force: Bool,
-            within limit: Duration, clock: C
+            within limit: Duration, clock: C, notes: (@Sendable (String) -> Void)? = nil
         ) async throws(MawError) -> ShutdownSummary {
             let deadline = clock.now.advanced(by: limit)
             // Whether the limit has passed, and whether the shutdown request was sent by then.
@@ -441,7 +443,15 @@
                 let client = try await connect(over: connection, label: label, paths: paths)
                 defer { client.close() }
                 state.withLock { $0.sent = true }
-                return try await client.shutdown(force: force)
+                guard let notes else { return try await client.shutdown(force: force) }
+                do {
+                    return try await StopProgress.reporting(
+                        StopProgress.stopping("each distribution", force ? nil : "if none is busy"),
+                        write: notes, while: { try await client.shutdown(force: force) })
+                } catch {
+                    // The request throws only MawError; the notes throw nothing.
+                    throw error as? MawError ?? .daemonProtocolError(reason: "\(error)")
+                }
             } catch {
                 let (expired, sent) = state.withLock { ($0.expired, $0.sent) }
                 guard expired else { throw error }

@@ -3,6 +3,7 @@ import MawClient
 import MawCore
 import MawDaemonKit
 import MawProtocol
+import MawXPC
 import Testing
 
 /// `maw --terminate` and `maw --shutdown` stop a busy distribution only with `--force`, and
@@ -118,5 +119,48 @@ import Testing
         #expect(running.machine.stopQuestionCount == 0)
         #expect(running.machine.stopCalls == 1)
         #expect(await running.daemon.registry.status().isEmpty)
+    }
+
+    /// A removal that begins while a terminate waits for the machine's start is not overtaken:
+    /// the terminate looks again after its question, and leaves the machine to the removal.
+    @Test func aRemovalThatBeginsDuringTheQuestionIsLeftToTheRemoval() async throws {
+        let distros = try TemporaryStore()
+        try distros.install("Alpha")
+        let events = StopEvents()
+        let daemon = DaemonServiceTests.Daemon(
+            factory: FakeFactory(events: events) { index in (nil, index == 0) },
+            store: distros.store, log: events.log)
+        let terminating = try await daemon.connect()
+        defer { terminating.close() }
+        let removing = try await daemon.connect()
+        defer { removing.close() }
+        let name = try DistroName("Alpha")
+        let starting = Task { try? await daemon.registry.start(.distribution(name)) }
+        _ = await events.first { $0 == "Alpha: starting" }
+        let alpha = daemon.factory.machines[0]
+        defer { alpha.finishStart() }
+
+        let terminate = Task { () async -> Result<TerminateSummary, MawError> in
+            do throws(MawError) {
+                return .success(try await terminating.terminate(name, force: false))
+            } catch {
+                return .failure(error)
+            }
+        }
+        _ = await events.first { $0.contains("start is awaited before") }
+        let removal = Task { try? await removing.unregister(name) }
+        _ = await events.first { $0.contains("removal requested") }
+        alpha.finishStart()
+        let result = await terminate.value
+        _ = await removal.value
+        _ = await starting.value
+
+        switch result {
+        case .failure(.distributionBusy(name, operation: .removal)),
+            .failure(.distributionNotInstalled):
+            break
+        default:
+            Issue.record("the terminate went on during the removal: \(result)")
+        }
     }
 }

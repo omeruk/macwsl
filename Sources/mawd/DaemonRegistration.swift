@@ -38,19 +38,9 @@ struct ConnectedDaemon: RunningDaemon {
     func shutDown(label: String, paths: MawPaths, force: Bool) async throws(MawError)
         -> ShutdownSummary
     {
-        do {
-            return try await StopProgress.reporting(
-                StopProgress.stopping("each distribution", force ? nil : "if none is busy"),
-                write: { FileHandle.standardError.write(Data($0.utf8)) },
-                while: {
-                    try await DaemonClient.shutDown(
-                        label: label, paths: paths, force: force, within: StopLimits.daemonAnswer,
-                        clock: SuspendingClock())
-                })
-        } catch {
-            // The request throws only MawError; the notes throw nothing.
-            throw error as? MawError ?? .daemonUnreachable(reason: "\(error)")
-        }
+        try await DaemonClient.shutDown(
+            label: label, paths: paths, force: force, within: StopLimits.daemonAnswer,
+            clock: SuspendingClock(), notes: { FileHandle.standardError.write(Data($0.utf8)) })
     }
 }
 
@@ -67,10 +57,12 @@ struct DaemonRegistration: Sendable {
     /// replaced one. A loaded daemon that runs is asked first, before anything is written.
     func install(_ agent: LaunchAgent, force: Bool) async throws(MawError) -> Bool {
         let replaced = try launchd.isLoaded(label)
+        var stopped = false
         if replaced,
             let summary = try await stopDistributions(command: "mawd install", force: force)
         {
             print(Self.describe(summary))
+            stopped = true
         }
         let plist = paths.launchAgentFile(label: label)
         do {
@@ -82,8 +74,10 @@ struct DaemonRegistration: Sendable {
         } catch let error as MawError {
             throw error
         } catch {
+            // The running daemon has stopped its distributions by now; the error says so.
             throw .launchAgentFailed(
-                reason: "\(plist.path(percentEncoded: false)) could not be written: \(error)")
+                reason: "\(plist.path(percentEncoded: false)) could not be written: \(error)"
+                    + (stopped ? "; the running daemon had stopped its distributions" : ""))
         }
 
         if replaced {

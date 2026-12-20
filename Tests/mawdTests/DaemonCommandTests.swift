@@ -204,6 +204,27 @@ import os
                 + (command == .install ? ["bootstrap"] : []))
     }
 
+    /// A plist that cannot be written after the daemon has stopped its distributions says so.
+    @Test func aFailedWriteSaysThatTheDistributionsWereStopped() async throws {
+        let home = try Home()
+        try FileManager.default.removeItem(at: home.plist)
+        try FileManager.default.createDirectory(
+            at: home.plist.appending(path: "in-the-way"), withIntermediateDirectories: true)
+        let launchd = FakeLaunchd(loaded: true)
+        let daemon = FakeDaemon(running: true, answer: .success(Self.stopped))
+        do throws(MawError) {
+            _ = try await home.registration(launchd, daemon).install(home.agent, force: false)
+            Issue.record("the install wrote over a directory")
+        } catch {
+            guard case .launchAgentFailed(let reason) = error else {
+                Issue.record("\(error)")
+                return
+            }
+            #expect(reason.hasSuffix("; the running daemon had stopped its distributions"))
+        }
+        #expect(launchd.calls == ["isLoaded"])
+    }
+
     /// A daemon that runs but that launchd has not loaded, such as one started by hand with
     /// `mawd serve`, is not this registration's: it is not asked, as before.
     @Test(arguments: Command.allCases)

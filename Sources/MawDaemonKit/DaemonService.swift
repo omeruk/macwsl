@@ -251,7 +251,11 @@
                         log.notice(
                             "\(machine): terminate\(force ? " with --force" : "") requested by "
                                 + "process \(processID)")
-                        if !force { try await refuseIfBusy([machine]) }
+                        if !force {
+                            try await refuseIfBusy([machine])
+                            // A removal may have begun while the question waited.
+                            try refuseDuringRemoval(try installedName(requested))
+                        }
                         reply = .terminated(
                             await registry.terminate(machine, reason: Self.terminateReason))
                     case .watchDistributions(let after):

@@ -346,6 +346,18 @@ import Testing
                 """)
     }
 
+    /// An older maw is not told to replace a newer daemon with its own, by force.
+    @Test func fitsAVersionMismatchWithANewerDaemon() throws {
+        try expectWithinEightyColumns(
+            .daemonVersionMismatch(client: 16, daemon: 17),
+            printing: """
+                maw: The maw daemon speaks interface version 17, but this maw speaks version 16.
+                This maw is older than the running daemon. Use the maw of the build that
+                installed the daemon.
+
+                """)
+    }
+
     /// After an interface change, plain `mawd install` cannot ask the old daemon.
     @Test func fitsAVersionMismatch() throws {
         try expectWithinEightyColumns(
