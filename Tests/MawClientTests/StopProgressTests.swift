@@ -34,6 +34,14 @@ import os
         #expect(waits.withLock { $0.prefix(3) } == [.seconds(5), .seconds(10), .seconds(10)])
     }
 
+    /// A stop without `--force` may be refused, and its note says so.
+    @Test func saysThatABusyGuestIsNotStopped() {
+        #expect(
+            StopProgress.stopping("each distribution", "if none is busy")
+                == "Waiting for each distribution to shut down, if none is busy. After 100 "
+                + "seconds it is stopped by force.")
+    }
+
     @Test func passesAnErrorOn() async {
         await #expect(throws: MawError.noDistributionInstalled) {
             try await StopProgress.reporting(

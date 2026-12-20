@@ -548,7 +548,9 @@ package final class WindowModel {
                 else { throw error }
                 let question = Confirmation(
                     message: "Stop \(name) anyway?",
-                    detail: "\(reason). A forced stop can leave packages half-installed.",
+                    detail:
+                        "\(name) was not stopped: \(reason). A forced stop can leave packages "
+                        + "half-installed.",
                     confirmTitle: "Stop Anyway")
                 guard await self?.host?.confirm(question) ?? false else { return }
                 try await distributions.stop(name, force: true)

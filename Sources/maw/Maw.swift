@@ -221,7 +221,9 @@ struct Maw: AsyncParsableCommand {
         guard DaemonClient.isRunning(label: label) else { return }
         let client = try await DaemonClient.connect(label: label)
         defer { client.close() }
-        _ = try await StopProgress.reporting(StopProgress.stopping("each distribution")) {
+        _ = try await StopProgress.reporting(
+            StopProgress.stopping("each distribution", force ? nil : "if none is busy")
+        ) {
             try await client.shutdown(force: force)
         }
     }
@@ -258,7 +260,9 @@ struct Maw: AsyncParsableCommand {
     static func terminate(_ name: DistroName, force: Bool) async throws {
         let client = try await DaemonClient.connect()
         defer { client.close() }
-        _ = try await StopProgress.reporting(StopProgress.stopping(name.rawValue)) {
+        _ = try await StopProgress.reporting(
+            StopProgress.stopping(name.rawValue, force ? nil : "if it is not busy")
+        ) {
             try await client.terminate(name, force: force)
         }
     }

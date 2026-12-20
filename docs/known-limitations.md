@@ -1103,12 +1103,12 @@ from `main`.
     `MawCore` names a step of `maw` (`LinuxSession.suggestion(for:)`), so each such error has
     two suggestions to keep in step. The same `fix/` branch can give `MawError`'s suggestions
     the context in which they are shown, `maw` or the app, so that `MawCore` holds both.
-  - **Related:** The distributions screen shows maw's own suggestion for every error, as
-    `maw` prints it (`runtimeErrorText`), in its table when the daemon cannot be asked and in
-    the alert of an action that failed. For `clientSignatureRejected` and
-    `daemonVersionMismatch` it therefore names `scripts/sign-dev.sh` and `mawd install` rather
-    than the app's build, and for `launchctlTimedOut` "Run the command again", where the
-    screen's retry is ⌘⇧L or the key of the action. The same `fix/` branch can word these.
+  - **Related:** The distributions screen shows maw's own suggestion for every error, as `maw`
+    prints it (`runtimeErrorText`), in its table when the daemon cannot be asked and in the alert of
+    an action that failed. For `clientSignatureRejected` and `daemonVersionMismatch` it therefore
+    names `scripts/sign-dev.sh` and `mawd install --force` rather than the app's build, and for
+    `launchctlTimedOut` "Run the command again", where the screen's retry is ⌘⇧L or the key of the
+    action. The same `fix/` branch can word these.
 - **Linux tabs show no working directory.**
   - **Seen:** A Linux tab's label and the key hint bar show the distribution's name without
     the working directory that a local tab shows. The app takes a Linux session's directory

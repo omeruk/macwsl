@@ -136,9 +136,7 @@ import os
     static let refusal = MawError.stopRefused(
         busy: [BusyDistribution(name: "Ubuntu-24.04", reason: "unattended-upgrade is running")],
         everyDistribution: true)
-    static let silence = MawError.daemonUnreachable(
-        reason: "it did not answer within 210 seconds and may still be stopping its "
-            + "distributions")
+    static let silence = MawError.daemonStopUnanswered(seconds: 210)
 
     /// A refused install leaves the plist as it was, creates no log directory, and asks launchd
     /// only whether the agent is loaded.

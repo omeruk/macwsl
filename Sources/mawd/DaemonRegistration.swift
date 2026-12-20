@@ -40,7 +40,7 @@ struct ConnectedDaemon: RunningDaemon {
     {
         do {
             return try await StopProgress.reporting(
-                StopProgress.stopping("each distribution"),
+                StopProgress.stopping("each distribution", force ? nil : "if none is busy"),
                 write: { FileHandle.standardError.write(Data($0.utf8)) },
                 while: {
                     try await DaemonClient.shutDown(
@@ -121,7 +121,11 @@ struct DaemonRegistration: Sendable {
         let lock = paths.daemonLockFile(label: label)
         let deadline = ContinuousClock.now + .seconds(5)
         while DaemonLock.isHeld(at: lock) && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
+            do {
+                try await Task.sleep(for: .milliseconds(50))
+            } catch {
+                break
+            }
         }
         if !DaemonLock.isHeld(at: lock) {
             try? FileManager.default.removeItem(at: lock)
@@ -152,7 +156,7 @@ struct DaemonRegistration: Sendable {
             if case .stopRefused = error { throw error }
             // A daemon that had the request but did not answer in time may still be stopping
             // its distributions, so the command does not claim that nothing changed.
-            let expired = error == DaemonClient.shutdownExpired(within: StopLimits.daemonAnswer)
+            let expired = if case .daemonStopUnanswered = error { true } else { false }
             guard force else {
                 if expired { throw error }
                 throw .daemonNotAsked(command: command, reason: error.description)

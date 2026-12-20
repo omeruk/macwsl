@@ -178,14 +178,10 @@ import XPC
         #expect(try InterfaceCoding.decode(DaemonEvent.self, from: message, as: .client) == event)
     }
 
-    /// Version 16 adds `MachineStatus.unfinishedPackages`
-    /// (docs/decisions/0031-stopping-a-busy-guest.md). Version 15 added `simulateSleep` and `simulatedSleep`
-    /// (docs/decisions/0030-guest-settings-and-lifecycle.md, decision 17). Version 12 added
-    /// `setRosetta`, `rosettaSet`, each distribution's and the import's `rosetta`,
-    /// `DaemonStatus.settings`, `SessionInfo.settingsWarnings`, and `PortForwarding.off`
-    /// (docs/decisions/0029-settings.md); version 11 added `DaemonStatus.rosetta`
-    /// (docs/decisions/0028-rosetta.md).
-    @Test func isInterfaceVersion16() {
+    /// Version 17 adds `force` to `shutdown` and `terminate`, and the errors `stopRefused`,
+    /// `daemonNotAsked`, and `daemonStopUnanswered` (decision 10 of
+    /// docs/decisions/0031-stopping-a-busy-guest.md). docs/daemon.md lists the earlier versions.
+    @Test func isInterfaceVersion17() {
         #expect(DaemonInterface.version == 17)
     }
 

@@ -148,8 +148,8 @@ change:
     take 0.5 seconds; and the stop 100 seconds. The sum is 190.5 seconds, and the margin covers
     the connection and the daemon's own calls. `VirtualMachine.start()` has no limit of its own,
     so a start that hangs inside Virtualization.framework is not covered; at the limit the
-    command fails with "it did not answer within 210 seconds and may still be stopping its
-    distributions".
+    command fails with `daemonStopUnanswered`, "The maw daemon did not answer within 210
+    seconds. It may still be stopping its distributions."
 
 ## Alternatives
 

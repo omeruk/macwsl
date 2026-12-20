@@ -373,7 +373,8 @@ struct OrderlyStopIntegrationTests {
             ["--terminate", maw.distribution], timeout: .seconds(150))
         #expect(terminate.status == 0)
         #expect(
-            terminate.standardError.hasPrefix("Waiting for \(maw.distribution) to shut down."),
+            terminate.standardError.hasPrefix(
+                "Waiting for \(maw.distribution) to shut down, if it is not busy."),
             "\(terminate.standardError)")
         let stop = try await support.requireStop(
             of: maw.distribution, after: start, within: .seconds(5))

@@ -327,7 +327,34 @@ import Testing
                 whether a distribution is busy:
                 The maw daemon speaks interface version 16, but this maw speaks version 17.
                 Stop every distribution with maw --shutdown, with the maw of the build that
-                installed the running daemon, then run mawd uninstall --force.
+                installed the running daemon, then run mawd uninstall --force. Without
+                that build, mawd uninstall --force stops every distribution, even a busy one.
+
+                """)
+    }
+
+    /// The daemon had the request, so the message does not say that it was not asked.
+    @Test func fitsAShutdownThatWasNotAnswered() throws {
+        try expectWithinEightyColumns(
+            .daemonStopUnanswered(seconds: 210),
+            printing: """
+                maw: The maw daemon did not answer within 210 seconds. It may still be
+                stopping its distributions.
+                Nothing was replaced or removed. The daemon's log, ~/Library/Logs/maw/mawd.log,
+                says what it stops; run the command again later, or add --force.
+
+                """)
+    }
+
+    /// After an interface change, plain `mawd install` cannot ask the old daemon.
+    @Test func fitsAVersionMismatch() throws {
+        try expectWithinEightyColumns(
+            .daemonVersionMismatch(client: 17, daemon: 16),
+            printing: """
+                maw: The maw daemon speaks interface version 16, but this maw speaks version 17.
+                Run mawd install --force from this build, so that launchd runs its daemon.
+                It stops every distribution, even a busy one; README.md's update
+                procedure stops them first.
 
                 """)
     }

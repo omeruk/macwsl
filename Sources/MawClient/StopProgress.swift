@@ -5,9 +5,11 @@ import MawXPC
 /// and then every 10. What is quicker says nothing, as before. `maw`, and `mawd install` and
 /// `mawd uninstall` while the running daemon stops its distributions, write it to standard error.
 public enum StopProgress {
-    /// The first note about the stop of `what`.
-    public static func stopping(_ what: String) -> String {
-        "Waiting for \(what) to shut down. After \(limit) seconds it is stopped by force."
+    /// The first note about the stop of `what`. `unlessBusy`, for a stop without `--force`
+    /// that is refused if a guest is busy, says so, such as "if it is not busy".
+    public static func stopping(_ what: String, _ unlessBusy: String? = nil) -> String {
+        "Waiting for \(what) to shut down\(unlessBusy.map { ", \($0)" } ?? ""). After \(limit) "
+            + "seconds it is stopped by force."
     }
 
     /// The first note about a session that has not opened.

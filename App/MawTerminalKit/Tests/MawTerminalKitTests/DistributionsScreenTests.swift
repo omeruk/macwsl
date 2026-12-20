@@ -406,7 +406,8 @@ import Testing
         #expect(host.questions.map(\.message) == ["Stop Ubuntu-24.04 anyway?"])
         #expect(
             host.questions.map(\.detail) == [
-                "unattended-upgrade is running. A forced stop can leave packages half-installed."
+                "Ubuntu-24.04 was not stopped: unattended-upgrade is running. A forced stop can "
+                    + "leave packages half-installed."
             ])
         #expect(host.questions.map(\.confirmTitle) == ["Stop Anyway"])
         #expect(

@@ -449,9 +449,7 @@
         /// The error of `shutDown` when the daemon has not answered within `limit`: it had the
         /// request, so it may still be stopping its distributions.
         public static func shutdownExpired(within limit: Duration) -> MawError {
-            .daemonUnreachable(
-                reason: "it did not answer within \(limit.components.seconds) seconds and may "
-                    + "still be stopping its distributions")
+            .daemonStopUnanswered(seconds: Int(limit.components.seconds))
         }
 
         // MARK: Without connecting

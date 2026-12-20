@@ -100,7 +100,7 @@ change, with the app closed and from the repository's root:
 git pull --ff-only                                # 2. the new sources
 scripts/fetch-guest.sh <branch>                   # 3. guest files that CI built for the branch
 ./scripts/sign-dev.sh                             # 4. build and sign maw and mawd
-.build/out/Products/Debug/mawd install --force    # 5. restart the daemon from the new build
+.build/out/Products/Debug/mawd install            # 5. restart the daemon from the new build
 (cd App && xcodegen && xcodebuild build -project maw.xcodeproj -scheme maw \
     -configuration Debug -skipPackagePluginValidation)   # 6. rebuild the app
 .build/out/Products/Debug/maw -- uname -r         # 7. check: prints the guest kernel's release
@@ -119,9 +119,10 @@ scripts/fetch-guest.sh <branch>                   # 3. guest files that CI built
   machine. `maw --shutdown` does nothing when the daemon does not run. From daemon interface
   version 17 on, it refuses while a distribution is busy, for example with an upgrade; run it
   again when that has finished. Start no distribution between step 1 and step 5.
-- Step 5 needs `--force` after a change of the daemon interface: the new `mawd` cannot ask the
-  old daemon whether a distribution is busy, and without `--force` it changes nothing. Run it
-  only after step 1 has succeeded, so that no distribution runs that `--force` could interrupt.
+- After a change of the daemon interface, step 5 is `mawd install --force`: the new `mawd` cannot
+  ask the old daemon whether a distribution is busy, and without `--force` it changes nothing.
+  Run it only after step 1 has succeeded, so that no distribution runs that `--force` could
+  interrupt. Otherwise `mawd install` asks the daemon, which refuses while a distribution is busy.
 - Run `scripts/sign-dev.sh` after every later `swift build` or `swift test`, which remove the
   signature that the daemon needs.
 

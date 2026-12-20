@@ -606,20 +606,20 @@ how phase 13 moves to it.
 | `ProcessType` | `Interactive` |
 | `ExitTimeOut` | 110 seconds, from SIGTERM until launchd kills the daemon |
 
-- **A running daemon is asked first.** When launchd has loaded the agent and its daemon runs,
-  `mawd install` and `mawd uninstall` first send it `shutdown(force:)`, before they write a file or
-  change what launchd has loaded, and say on standard error after 5 seconds that they wait. Without
+- **A running daemon is asked first.** When launchd has loaded the agent and its daemon runs, `mawd
+  install` and `mawd uninstall` first send it `shutdown(force:)`, before they write a file or change
+  what launchd has loaded, and say on standard error after 5 seconds that they wait. Without
   `--force`, its refusal (`stopRefused`), or any failure to ask it, such as a daemon of another
   interface version, ends the command with nothing changed; the failure is reported as
   `daemonNotAsked`, whose suggestion is `maw --shutdown` with the build that installed the running
   daemon, then `--force`. With `--force`, they send the forced shutdown, and leave a daemon that
   cannot be asked to the SIGTERM of `launchctl bootout`. The request ends after **210 seconds**
-  (`StopLimits.daemonAnswer`) with `daemonUnreachable`, "it did not answer within 210 seconds and
-  may still be stopping its distributions", not with `daemonNotAsked`, since the daemon had the
-  request. A daemon that runs without launchd, such as one started by hand with `mawd serve`, is not
-  asked, as before. The sessions that the shutdown ends report `maw --shutdown was run`. A
-  distribution that a session starts after the shutdown and before `bootout` is stopped by the
-  SIGTERM without being asked. The 210 seconds lie above the sum of the code's limits for one
+  (`StopLimits.daemonAnswer`) with `daemonStopUnanswered`, "The maw daemon did not answer within 210
+  seconds. It may still be stopping its distributions.", not with `daemonNotAsked`, since the daemon
+  had the request. A daemon that runs without launchd, such as one started by hand with `mawd
+  serve`, is not asked, as before. The sessions that the shutdown ends report `maw --shutdown was
+  run`. A distribution that a session starts after the shutdown and before `bootout` is stopped by
+  the SIGTERM without being asked. The 210 seconds lie above the sum of the code's limits for one
   machine: a start in progress (up to 10 seconds for its disk, the agent's 30, and a failed start's
   own stop of 10), a start that begins meanwhile (40), the questions (0.5), and the stop (100),
   190.5 seconds in all. `VirtualMachine.start()` has no limit of its own, so a start that hangs
@@ -689,8 +689,8 @@ needs the space. Version 8 adds `macShare` to each distribution's figures
 ([decision record 0021](decisions/0021-mac-share.md)). Version 9 adds `forwarding` to each
 distribution's figures ([decision record 0023](decisions/0023-localhost-forwarding.md)).
 Versions 10 to 14 are noted in the rows above. Version 15 adds `simulateSleep` and its reply.
-Version 17 adds `force` to `shutdown` and `terminate`, and the errors `stopRefused` and
-`daemonNotAsked`.
+Version 17 adds `force` to `shutdown` and `terminate`, and the errors `stopRefused`,
+`daemonNotAsked`, and `daemonStopUnanswered`.
 
 **Events** (daemon to client, without a request):
 
@@ -705,8 +705,10 @@ Version 17 adds `force` to `shutdown` and `terminate`, and the errors `stopRefus
   `failure(daemonVersionMismatch)`, and any request before `hello` with
   `failure(daemonProtocolError)`.
 - **The client** checks the version of every reply first. A mismatch fails with
-  `daemonVersionMismatch`, whose suggested fix is to run `mawd install` again, so that launchd
-  runs the daemon from the same build as the client.
+  `daemonVersionMismatch`, whose suggested fix is to run `mawd install --force` from the
+  client's build, so that launchd runs the daemon from the same build as the client. `--force`,
+  because the new `mawd` cannot ask a daemon of another version whether a distribution is busy;
+  README.md's update procedure stops the distributions first.
 
 ### Installing distributions
 
@@ -959,8 +961,8 @@ every failure to a `MawError`:
 | launchd refused the connection although the agent is loaded | `daemonUnreachable` |
 | The daemon exited before it answered `hello` | `daemonUnreachable` |
 | The daemon exited, or closed the connection, during a request or a session | `daemonConnectionLost` |
-| The interface versions differ | `daemonVersionMismatch`, fix: `mawd install` |
-| `mawd install` or `mawd uninstall` had no answer to its shutdown within 210 seconds | `daemonUnreachable`, which says that the daemon may still be stopping its distributions |
+| The interface versions differ | `daemonVersionMismatch`, fix: `mawd install --force` |
+| `mawd install` or `mawd uninstall` had no answer to its shutdown within 210 seconds | `daemonStopUnanswered`, which says that the daemon may still be stopping its distributions |
 | This process is not signed as the daemon requires | `clientSignatureRejected`, fix: `scripts/sign-dev.sh` |
 
 The daemon-related errors point to `~/Library/Logs/maw/mawd.log`. An interrupted connection is

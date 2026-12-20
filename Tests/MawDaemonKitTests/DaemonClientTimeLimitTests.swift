@@ -74,9 +74,7 @@ import Testing
         #expect(await requests.next() == .shutdown(force: false))
         clock.advance(by: StopLimits.daemonAnswer)
 
-        let expected = MawError.daemonUnreachable(
-            reason: "it did not answer within 210 seconds and may still be stopping its "
-                + "distributions")
+        let expected = MawError.daemonStopUnanswered(seconds: 210)
         // Should the request not end, the suite's time limit cancels this test, and the
         // connection's cancellation ends the request, so that the run goes on.
         let result = await withTaskCancellationHandler {

@@ -266,7 +266,8 @@ public final class LinuxSession: TerminalSession {
         switch error {
         case .clientSignatureRejected, .daemonVersionMismatch:
             "Build the app and the daemon from the same commit, the app with Xcode, which signs "
-                + "it as dev.maw.app, then run mawd install from that build."
+                + "it as dev.maw.app, then run mawd install --force from that build, which stops "
+                + "every distribution, even a busy one."
         case .virtualizationEntitlementMissing:
             "Sign the daemon with scripts/sign-dev.sh and run mawd install, so that launchd "
                 + "starts the signed build. Then press Enter to start a new session."

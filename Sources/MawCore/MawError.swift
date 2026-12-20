@@ -183,6 +183,9 @@ public enum MawError: Error, Equatable, Sendable, Codable {
     /// `mawd install` or `mawd uninstall` (`command`) changed nothing, because the running
     /// daemon could not be asked to stop its distributions. `reason` is a sentence.
     case daemonNotAsked(command: String, reason: String)
+    /// The daemon had the shutdown of `mawd install` or `mawd uninstall` but did not answer it
+    /// within `seconds`, so it may still be stopping its distributions.
+    case daemonStopUnanswered(seconds: Int)
 
     // MARK: Guest files
 
@@ -417,6 +420,9 @@ extension MawError: LocalizedError {
         case .daemonNotAsked(let command, let reason):
             "\(command) changed nothing: the running daemon could not be asked\n"
                 + "whether a distribution is busy:\n\(reason)"
+        case .daemonStopUnanswered(let seconds):
+            "The maw daemon did not answer within \(seconds) seconds. It may still be\n"
+                + "stopping its distributions."
         case .kernelNotFound(let path):
             "The guest kernel files are missing: \(path) does not exist."
         case .virtualizationEntitlementMissing:
@@ -640,7 +646,9 @@ extension MawError: LocalizedError {
         case .daemonUnreachable, .daemonConnectionLost, .daemonProtocolError:
             "The daemon's log, ~/Library/Logs/maw/mawd.log, may say why."
         case .daemonVersionMismatch:
-            "Run mawd install again, so that launchd runs the daemon from this build."
+            "Run mawd install --force from this build, so that launchd runs its daemon.\n"
+                + "It stops every distribution, even a busy one; README.md's update\n"
+                + "procedure stops them first."
         case .clientSignatureRejected:
             "Build and sign with scripts/sign-dev.sh; a plain swift build replaces the signature."
         case .machineStopped(let machine, let reason) where reason == Self.unregisterReason:
@@ -659,7 +667,11 @@ extension MawError: LocalizedError {
                 + "finishes them."
         case .daemonNotAsked(let command, _):
             "Stop every distribution with maw --shutdown, with the maw of the build that\n"
-                + "installed the running daemon, then run \(command) --force."
+                + "installed the running daemon, then run \(command) --force. Without\n"
+                + "that build, \(command) --force stops every distribution, even a busy one."
+        case .daemonStopUnanswered:
+            "Nothing was replaced or removed. The daemon's log, ~/Library/Logs/maw/mawd.log,\n"
+                + "says what it stops; run the command again later, or add --force."
         case .launchAgentNotRemoved(let service, _):
             "Wait until launchctl print \(service) reports that it cannot find the service, "
                 + "then run mawd install again. If the daemon does not exit, find it with "
