@@ -12,12 +12,14 @@ enum Action: Equatable, Sendable {
     case install(InstallOptions)
     case list(ListMode)
     case setDefault(DistroName)
-    case terminate(DistroName)
+    /// `--terminate <distro> [--force]`. `force` stops it even while it is busy.
+    case terminate(DistroName, force: Bool = false)
     /// `--manage <distro> --set-interop <true|false>`: the switch for running Mac programs.
     case setInterop(DistroName, enabled: Bool)
     /// `--manage <distro> --set-rosetta <true|false>`: the switch for Rosetta.
     case setRosetta(DistroName, enabled: Bool)
-    case shutdown
+    /// `--shutdown [--force]`. `force` stops every distribution even while one is busy.
+    case shutdown(force: Bool = false)
     /// `--export <distro> <file> [--format <format>]`, with the format that `--format` or
     /// the file's name chooses (`ArchiveFormat.format(given:file:)`).
     case export(DistroName, file: String, format: ArchiveFormat)

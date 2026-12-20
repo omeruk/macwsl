@@ -166,9 +166,12 @@
             return status
         }
 
-        /// Stops every machine and ends their sessions.
-        public func shutdown() async throws(MawError) -> ShutdownSummary {
-            guard case .shutdownComplete(let summary) = try await send(.shutdown).reply else {
+        /// Stops every machine and ends their sessions. Without `force`, the daemon stops none
+        /// while a distribution is busy, and the request fails with `stopRefused`.
+        public func shutdown(force: Bool = false) async throws(MawError) -> ShutdownSummary {
+            guard
+                case .shutdownComplete(let summary) = try await send(.shutdown(force: force)).reply
+            else {
                 throw .daemonProtocolError(reason: "the reply to shutdown is not shutdownComplete")
             }
             return summary
@@ -260,10 +263,15 @@
         }
 
         /// Stops the machine of the installed distribution that `name` names, without regard to
-        /// case, and ends its sessions. Returns once it has stopped.
+        /// case, and ends its sessions. Returns once it has stopped. Without `force`, a busy
+        /// distribution is not stopped, and the request fails with `stopRefused`.
         @discardableResult
-        public func terminate(_ name: DistroName) async throws(MawError) -> TerminateSummary {
-            guard case .terminated(let summary) = try await send(.terminate(name)).reply else {
+        public func terminate(_ name: DistroName, force: Bool = false) async throws(MawError)
+            -> TerminateSummary
+        {
+            guard
+                case .terminated(let summary) = try await send(.terminate(name, force: force)).reply
+            else {
                 throw .daemonProtocolError(reason: "the reply to terminate is not terminated")
             }
             return summary

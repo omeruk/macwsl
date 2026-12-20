@@ -231,6 +231,15 @@ import Testing
         #expect(failure(arguments) == "--yes can only be used with --unregister.")
     }
 
+    @Test(arguments: [
+        ["--force"], ["--force", "-l"], ["--force", "--unregister", "U"],
+        ["--force", "--export", "U", "u.tar"], ["--force", "--", "ls"],
+    ])
+    func rejectsForceWithoutTerminateOrShutdown(_ arguments: [String]) {
+        #expect(
+            failure(arguments) == "--force can only be used with --terminate (-t) or --shutdown.")
+    }
+
     @Test func acceptsOnlyTheThreeFormats() {
         let message = failure("--export", "U", "u.tar", "--format", "zip")
         #expect(message?.contains("'zip'") == true, "\(message ?? "")")
@@ -300,7 +309,7 @@ import Testing
         for form in [
             "-- <command>", "-e <command>", "--install [<distro>]",
             "--list [--running] [--verbose | --quiet]", "--list --online",
-            "--set-default <distro>", "--terminate <distro>", "--shutdown",
+            "--set-default <distro>", "--terminate <distro> [--force]", "--shutdown [--force]",
             "--export <distro> <file> [--format tar | tar.gz | tar.xz]",
             "--import <distro> <file> [-u <user>]",
             "--unregister <distro> [--yes]",

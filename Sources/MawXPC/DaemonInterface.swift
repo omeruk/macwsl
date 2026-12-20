@@ -9,7 +9,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 16
+        public static let version: UInt32 = 17
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -38,8 +38,10 @@
         /// The session lasts until this XPC connection closes.
         case openSession(MachineID?)
         case status
-        /// Stops every machine and ends their sessions.
-        case shutdown
+        /// Stops every machine and ends their sessions. Without `force`, it stops none while a
+        /// distribution is busy, and fails with `stopRefused`
+        /// (docs/decisions/0031-stopping-a-busy-guest.md, decision 10). Interface version 17.
+        case shutdown(force: Bool)
         /// Installs a distribution. The daemon sends `installProgress` events while it works and
         /// replies when the installation has finished, failed, or been cancelled. It cancels
         /// the installation if this XPC connection closes.
@@ -71,8 +73,10 @@
         case setRosetta(DistroName, enabled: Bool)
         /// Stops the machine of the installed distribution `name` names, matched without
         /// regard to case, and ends its sessions. Replied to once the machine has stopped. A
-        /// machine that is starting finishes its start first.
-        case terminate(DistroName)
+        /// machine that is starting finishes its start first. Without `force`, a busy
+        /// distribution is not stopped, and the request fails with `stopRefused`. Interface
+        /// version 17.
+        case terminate(DistroName, force: Bool)
         /// Replied to with the first snapshot whose sequence is greater than `after`: at once if
         /// there is one, otherwise after the next sample or change. The first such request makes
         /// the connection a watcher until it closes. A connection has at most one outstanding.

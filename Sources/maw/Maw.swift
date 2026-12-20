@@ -22,10 +22,10 @@ struct Maw: AsyncParsableCommand {
             maw --list [--running] [--verbose | --quiet]
             maw --list --online
             maw --set-default <distro>
-            maw --terminate <distro>
+            maw --terminate <distro> [--force]
             maw --manage <distro> --set-interop <true|false>
             maw --manage <distro> --set-rosetta <true|false>
-            maw --shutdown
+            maw --shutdown [--force]
             maw --export <distro> <file> [--format tar | tar.gz | tar.xz]
             maw --import <distro> <file> [-u <user>] [--set-interop false] [--set-rosetta false]
             maw --unregister <distro> [--yes]
@@ -137,8 +137,8 @@ struct Maw: AsyncParsableCommand {
             return
         case .status:
             try await Self.showStatus()
-        case .shutdown:
-            try await Self.shutDown()
+        case .shutdown(let force):
+            try await Self.shutDown(force: force)
         case .version:
             await Self.showVersion()
         case .install(let options):
@@ -152,8 +152,8 @@ struct Maw: AsyncParsableCommand {
             try await Self.listDistributions(options)
         case .setDefault(let name):
             try await Self.setDefault(name)
-        case .terminate(let name):
-            try await Self.terminate(name)
+        case .terminate(let name, let force):
+            try await Self.terminate(name, force: force)
         case .setInterop(let name, let enabled):
             try await Self.setInterop(name, enabled: enabled)
         case .setRosetta(let name, let enabled):
@@ -216,13 +216,13 @@ struct Maw: AsyncParsableCommand {
 
     /// `--shutdown`. Prints nothing unless it takes long, as `wsl.exe` does. Without a running daemon, nothing runs,
     /// and the daemon is not started only to be told so.
-    static func shutDown() async throws {
+    static func shutDown(force: Bool) async throws {
         let label = DaemonInterface.label()
         guard DaemonClient.isRunning(label: label) else { return }
         let client = try await DaemonClient.connect(label: label)
         defer { client.close() }
         _ = try await StopProgress.reporting(StopProgress.stopping("each distribution")) {
-            try await client.shutdown()
+            try await client.shutdown(force: force)
         }
     }
 
@@ -255,11 +255,11 @@ struct Maw: AsyncParsableCommand {
     /// stopped. Unlike
     /// `--shutdown`, it starts the daemon if it does not run, because the daemon checks the
     /// name; a distribution that is installed but not running then succeeds at once.
-    static func terminate(_ name: DistroName) async throws {
+    static func terminate(_ name: DistroName, force: Bool) async throws {
         let client = try await DaemonClient.connect()
         defer { client.close() }
         _ = try await StopProgress.reporting(StopProgress.stopping(name.rawValue)) {
-            try await client.terminate(name)
+            try await client.terminate(name, force: force)
         }
     }
 
@@ -469,6 +469,13 @@ struct ManagingOptions: ParsableArguments {
         name: CLIOption.yes.names,
         help: "With --unregister: delete without asking.")
     var yes = false
+
+    @Flag(
+        name: CLIOption.force.names,
+        help: ArgumentHelp(
+            "With --terminate or --shutdown: stop even a busy distribution.",
+            discussion: "This can leave packages half-installed."))
+    var force = false
 }
 
 struct GeneralOptions: ParsableArguments {

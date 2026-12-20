@@ -74,6 +74,8 @@ extension CLIOption {
     static let format = CLIOption(long: "format", role: .modifier, takesValue: true)
     // `--yes` has no short form: it skips the only question before data is deleted.
     static let yes = CLIOption(long: "yes", role: .modifier)
+    // `--force` has no short form, as `--yes`: it can leave packages half-installed.
+    static let force = CLIOption(long: "force", role: .modifier)
 
     // General. `--version` is long-only in the parser because `-v` belongs to `--verbose`;
     // `ArgumentNormalizer` rewrites a `-v` that does not follow `--list` to `--version`.
@@ -89,7 +91,7 @@ extension CLIOption {
         distribution, user, cd, exec,
         install, name, list, verbose, online, running, quiet, setDefault, terminate, manage,
         setInterop, setRosetta, shutdown,
-        export, `import`, unregister, format, yes,
+        export, `import`, unregister, format, yes, force,
         status, version, help, generateCompletionScript,
     ]
 }

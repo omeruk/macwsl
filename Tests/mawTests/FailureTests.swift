@@ -258,6 +258,80 @@ import Testing
                 """)
     }
 
+    /// The reason starts a line of its own; the dpkg lock's is the longest that maw itself
+    /// gives.
+    @Test func fitsARefusedTerminate() throws {
+        try expectWithinEightyColumns(
+            .stopRefused(
+                busy: [
+                    BusyDistribution(
+                        name: "Ubuntu-24.04",
+                        reason:
+                            "a package operation is running (/var/lib/dpkg/lock-frontend is locked)"
+                    )
+                ], everyDistribution: false),
+            printing: """
+                maw: Ubuntu-24.04 was not stopped:
+                a package operation is running (/var/lib/dpkg/lock-frontend is locked).
+                Run the command again when that has finished, or add --force to stop it
+                anyway. A forced stop can interrupt a package operation and leave packages
+                half-installed; sudo dpkg --configure -a finishes them.
+
+                """)
+    }
+
+    /// `maw --shutdown` names each busy distribution on a line of its own.
+    @Test func fitsARefusedShutdown() throws {
+        try expectWithinEightyColumns(
+            .stopRefused(
+                busy: [
+                    BusyDistribution(name: "Debian-13", reason: "unattended-upgrade is running"),
+                    BusyDistribution(
+                        name: "Ubuntu-24.04",
+                        reason: "a package operation is running (/var/lib/dpkg/lock is locked)"),
+                ], everyDistribution: true),
+            printing: """
+                maw: No distribution was stopped, because 2 are busy:
+                Debian-13: unattended-upgrade is running.
+                Ubuntu-24.04: a package operation is running (/var/lib/dpkg/lock is locked).
+                Run the command again when that has finished, or add --force to stop them
+                anyway. A forced stop can interrupt a package operation and leave packages
+                half-installed; sudo dpkg --configure -a finishes them.
+
+                """)
+        try expectWithinEightyColumns(
+            .stopRefused(
+                busy: [
+                    BusyDistribution(name: "Debian-13", reason: "unattended-upgrade is running")
+                ],
+                everyDistribution: true),
+            printing: """
+                maw: No distribution was stopped, because 1 is busy:
+                Debian-13: unattended-upgrade is running.
+                Run the command again when that has finished, or add --force to stop it
+                anyway. A forced stop can interrupt a package operation and leave packages
+                half-installed; sudo dpkg --configure -a finishes them.
+
+                """)
+    }
+
+    /// `mawd install` and `mawd uninstall` print in the same format.
+    @Test func fitsADaemonThatWasNotAsked() throws {
+        try expectWithinEightyColumns(
+            .daemonNotAsked(
+                command: "mawd uninstall",
+                reason:
+                    "The maw daemon speaks interface version 16, but this maw speaks version 17."),
+            printing: """
+                maw: mawd uninstall changed nothing: the running daemon could not be asked
+                whether a distribution is busy:
+                The maw daemon speaks interface version 16, but this maw speaks version 17.
+                Stop every distribution with maw --shutdown, with the maw of the build that
+                installed the running daemon, then run mawd uninstall --force.
+
+                """)
+    }
+
     @Test func fitsTheSuggestionOfAnUnknownOutcome() throws {
         // The message itself is a single line of 184 columns, as many messages are wider than
         // 80 (docs/known-limitations.md, phase 12b); the suggestion that changed in phase 06a

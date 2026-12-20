@@ -42,8 +42,8 @@ final class TimedProvider: DistributionProvider {
         try await base.setDefault(name)
     }
 
-    func stop(_ name: String) async throws(MawError) {
-        try await base.stop(name)
+    func stop(_ name: String, force: Bool) async throws(MawError) {
+        try await base.stop(name, force: force)
     }
 }
 

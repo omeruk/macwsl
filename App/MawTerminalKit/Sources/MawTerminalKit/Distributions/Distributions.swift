@@ -101,8 +101,9 @@ public protocol DistributionProvider: AnyObject, Observable {
     /// Makes the distribution the default one.
     func setDefault(_ name: String) async throws(MawError)
     /// Stops the distribution's machine, which ends its sessions. Returns once it has stopped.
-    /// It sends no other request: the screen's watch shows the machine stopping.
-    func stop(_ name: String) async throws(MawError)
+    /// It sends no other request: the screen's watch shows the machine stopping. Without
+    /// `force`, a busy distribution is not stopped, and it throws `stopRefused`.
+    func stop(_ name: String, force: Bool) async throws(MawError)
 }
 
 /// The requests that the app sends the daemon outside a session, so that tests can answer
@@ -111,7 +112,7 @@ public protocol DaemonRequests: AnyObject, Sendable {
     func listDistributions() async throws(MawError) -> DistributionList
     func status() async throws(MawError) -> DaemonStatus
     func setDefault(_ name: DistroName) async throws(MawError) -> DistroName
-    func terminate(_ name: DistroName) async throws(MawError) -> TerminateSummary
+    func terminate(_ name: DistroName, force: Bool) async throws(MawError) -> TerminateSummary
     func watchDistributions(after: UInt64) async throws(MawError) -> DistributionSnapshot
     func close()
 }
@@ -207,10 +208,10 @@ public final class DaemonDistributions: DistributionProvider {
         }.get()
     }
 
-    public func stop(_ name: String) async throws(MawError) {
+    public func stop(_ name: String, force: Bool) async throws(MawError) {
         let distribution = try DistroName(name)
         _ = try await Self.ask(connect) { client async throws(MawError) in
-            try await client.terminate(distribution)
+            try await client.terminate(distribution, force: force)
         }.get()
     }
 

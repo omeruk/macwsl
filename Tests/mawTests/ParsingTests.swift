@@ -168,7 +168,18 @@ func distro(_ name: String) throws -> DistroName {
     }
 
     @Test func shutsDown() throws {
-        #expect(try action("--shutdown") == .shutdown)
+        #expect(try action("--shutdown") == .shutdown(force: false))
+    }
+
+    /// `--force` stops a busy distribution, before or after the action.
+    @Test func stopsByForce() throws {
+        #expect(try action("--shutdown", "--force") == .shutdown(force: true))
+        #expect(try action("--force", "--shutdown") == .shutdown(force: true))
+        #expect(try action("-t", "Ubuntu", "--force") == .terminate(distro("Ubuntu"), force: true))
+        #expect(
+            try action("--force", "--terminate", "Ubuntu")
+                == .terminate(distro("Ubuntu"), force: true))
+        #expect(try action("-t", "Ubuntu") == .terminate(distro("Ubuntu"), force: false))
     }
 
     @Test func exports() throws {

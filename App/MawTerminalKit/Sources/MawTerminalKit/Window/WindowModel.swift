@@ -540,7 +540,7 @@ package final class WindowModel {
                     detail: "\(sessions) open in it and will be ended.", confirmTitle: "Stop")
                 guard await self?.host?.confirm(question) ?? false else { return }
             }
-            try await distributions.stop(name)
+            try await distributions.stop(name, force: false)
         }
     }
 

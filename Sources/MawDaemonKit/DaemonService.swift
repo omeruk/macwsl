@@ -241,7 +241,7 @@
                             "process \(processID) switched Rosetta \(enabled ? "on" : "off") for "
                                 + "\(name), from its machine's next start")
                         reply = .rosettaSet(name, enabled: enabled)
-                    case .terminate(let requested):
+                    case .terminate(let requested, _):
                         let name = try installedName(requested)
                         try refuseDuringRemoval(name)
                         let machine = MachineID.distribution(name)

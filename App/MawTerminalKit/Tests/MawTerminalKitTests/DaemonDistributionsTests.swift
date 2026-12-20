@@ -143,7 +143,7 @@ final class FakeDaemonClient: @unchecked Sendable {
     }
 
     /// The machine is stopping from the request on, and stopped once `holdsStops` is clear.
-    func terminate(_ name: DistroName) async throws(MawError) -> TerminateSummary {
+    func terminate(_ name: DistroName, force: Bool) async throws(MawError) -> TerminateSummary {
         try received("terminate", name.rawValue)
         let wasRunning = setState(of: name, to: .stopping) != .stopped
         while holdsStops.withLock({ $0 }) {
@@ -223,8 +223,8 @@ final class FakeConnection: DaemonRequests, @unchecked Sendable {
         try await daemon.setDefault(name)
     }
 
-    func terminate(_ name: DistroName) async throws(MawError) -> TerminateSummary {
-        try await daemon.terminate(name)
+    func terminate(_ name: DistroName, force: Bool) async throws(MawError) -> TerminateSummary {
+        try await daemon.terminate(name, force: force)
     }
 
     func watchDistributions(after: UInt64) async throws(MawError) -> DistributionSnapshot {
