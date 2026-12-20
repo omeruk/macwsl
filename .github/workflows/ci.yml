@@ -40,8 +40,49 @@ jobs:
       # test that asserts latency (docs/decisions/0018-test-groups.md). Each group runs once the
       # tests are built, even if an earlier group failed, and the last step fails unless every
       # test ran in exactly one group.
+      # Diagnostic for the hang of pull request #63, on this branch only: if the group has not
+      # ended after 10 minutes, print the processes and a sample of the test helper and of each
+      # of its children, then stop the helper.
       - name: Test the general group, in parallel
-        run: scripts/test-groups.sh run general "$RUNNER_TEMP/test-results"
+        run: |
+          scripts/test-groups.sh run general "$RUNNER_TEMP/test-results" &
+          group=$!
+          waited=0
+          while kill -0 "$group" 2> /dev/null && [ "$waited" -lt 600 ]; do
+            sleep 5
+            waited=$((waited + 5))
+          done
+          if kill -0 "$group" 2> /dev/null; then
+            echo "diagnostic: the general group has run for 10 minutes"
+            ps -axo pid,ppid,etime,stat,command
+            for helper in $(pgrep -f swiftpm-testing-helper); do
+              for pid in "$helper" $(pgrep -P "$helper"); do
+                echo "diagnostic: sample of process $pid"
+                if sample "$pid" 10 -file "$RUNNER_TEMP/sample-$pid.txt" 2>&1; then
+                  cat "$RUNNER_TEMP/sample-$pid.txt"
+                else
+                  echo "diagnostic: sample of process $pid failed with status $?"
+                fi
+              done
+            done
+            echo "diagnostic: stopping the test helper"
+            pkill -TERM -f swiftpm-testing-helper || true
+            waited=0
+            while pgrep -f swiftpm-testing-helper > /dev/null && [ "$waited" -lt 30 ]; do
+              sleep 1
+              waited=$((waited + 1))
+            done
+            pkill -KILL -f swiftpm-testing-helper || true
+            waited=0
+            while kill -0 "$group" 2> /dev/null && [ "$waited" -lt 60 ]; do
+              sleep 1
+              waited=$((waited + 1))
+            done
+            kill -KILL "$group" 2> /dev/null || true
+            echo "diagnostic: the general group hung"
+            exit 1
+          fi
+          wait "$group"
 
       - name: Test the latency group, one test at a time
         if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
