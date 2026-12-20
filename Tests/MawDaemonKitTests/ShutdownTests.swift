@@ -75,8 +75,10 @@ import Testing
         }
         let machines = Dictionary(
             uniqueKeysWithValues: daemon.factory.machines.map { ($0.machine.name, $0) })
-        try #require(machines["Gamma"])?.stopAnswer = .busy(TerminateTests.lock)
-        try #require(machines["Alpha"])?.stopAnswer = .busy(.unattendedUpgrade)
+        let gamma = try #require(machines["Gamma"])
+        let alpha = try #require(machines["Alpha"])
+        gamma.stopAnswer = .busy(TerminateTests.lock)
+        alpha.stopAnswer = .busy(.unattendedUpgrade)
 
         await #expect(
             throws: MawError.stopRefused(

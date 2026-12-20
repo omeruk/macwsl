@@ -39,11 +39,14 @@ struct ConnectedDaemon: RunningDaemon {
         -> ShutdownSummary
     {
         do {
-            return try await StopProgress.reporting(StopProgress.stopping("each distribution")) {
-                try await DaemonClient.shutDown(
-                    label: label, paths: paths, force: force, within: StopLimits.daemonAnswer,
-                    clock: SuspendingClock())
-            }
+            return try await StopProgress.reporting(
+                StopProgress.stopping("each distribution"),
+                write: { FileHandle.standardError.write(Data($0.utf8)) },
+                while: {
+                    try await DaemonClient.shutDown(
+                        label: label, paths: paths, force: force, within: StopLimits.daemonAnswer,
+                        clock: SuspendingClock())
+                })
         } catch {
             // The request throws only MawError; the notes throw nothing.
             throw error as? MawError ?? .daemonUnreachable(reason: "\(error)")
@@ -61,9 +64,12 @@ struct DaemonRegistration: Sendable {
     var print: @Sendable (String) -> Void = { Swift.print($0) }
 
     /// Writes the agent's plist and loads it, replacing a loaded one. Returns whether it
-    /// replaced one. A daemon that runs is asked first, before anything is written.
+    /// replaced one. A loaded daemon that runs is asked first, before anything is written.
     func install(_ agent: LaunchAgent, force: Bool) async throws(MawError) -> Bool {
-        if let summary = try await stopDistributions(command: "mawd install", force: force) {
+        let replaced = try launchd.isLoaded(label)
+        if replaced,
+            let summary = try await stopDistributions(command: "mawd install", force: force)
+        {
             print(Self.describe(summary))
         }
         let plist = paths.launchAgentFile(label: label)
@@ -80,7 +86,6 @@ struct DaemonRegistration: Sendable {
                 reason: "\(plist.path(percentEncoded: false)) could not be written: \(error)")
         }
 
-        let replaced = try launchd.isLoaded(label)
         if replaced {
             // The daemon receives SIGTERM and stops its machines cleanly first. launchd keeps
             // the job until the daemon has exited, and refuses to load it again before that.
@@ -92,13 +97,15 @@ struct DaemonRegistration: Sendable {
     }
 
     /// Stops the daemon's machines, unloads its agent, and removes its plist and lock file. A
-    /// daemon that runs is asked first, before launchd is.
+    /// loaded daemon that runs is asked first, before anything changes.
     func uninstall(force: Bool) async throws(MawError) {
-        if let summary = try await stopDistributions(command: "mawd uninstall", force: force) {
+        let loaded = try launchd.isLoaded(label)
+        if loaded,
+            let summary = try await stopDistributions(command: "mawd uninstall", force: force)
+        {
             print(Self.describe(summary))
         }
         let plist = paths.launchAgentFile(label: label)
-        let loaded = try launchd.isLoaded(label)
         let exists = FileManager.default.fileExists(atPath: plist.path(percentEncoded: false))
         guard loaded || exists else {
             print("\(label) is not installed.")
@@ -132,9 +139,9 @@ struct DaemonRegistration: Sendable {
 
     /// Asks the daemon, if it runs, to stop its distributions, as `maw --shutdown` does, and
     /// returns its answer; `nil` if it does not run. Its refusal, or without `force` any failure
-    /// to ask it, ends the command before it changes anything
+    /// to ask it, ends the command before it writes a file or unloads the agent
     /// (docs/decisions/0031-stopping-a-busy-guest.md, decision 10). With `force`, a daemon that
-    /// cannot be asked is left to launchd's SIGTERM.
+    /// cannot be asked, or does not answer in time, is left to launchd's SIGTERM.
     private func stopDistributions(command: String, force: Bool) async throws(MawError)
         -> ShutdownSummary?
     {
@@ -143,8 +150,17 @@ struct DaemonRegistration: Sendable {
             return try await daemon.shutDown(label: label, paths: paths, force: force)
         } catch {
             if case .stopRefused = error { throw error }
-            guard force else { throw .daemonNotAsked(command: command, reason: error.description) }
-            print("The daemon could not be asked to stop its machines; launchd stops it.")
+            // A daemon that had the request but did not answer in time may still be stopping
+            // its distributions, so the command does not claim that nothing changed.
+            let expired = error == DaemonClient.shutdownExpired(within: StopLimits.daemonAnswer)
+            guard force else {
+                if expired { throw error }
+                throw .daemonNotAsked(command: command, reason: error.description)
+            }
+            print(
+                expired
+                    ? "The daemon did not answer in time; launchd stops it."
+                    : "The daemon could not be asked to stop its machines; launchd stops it.")
             return nil
         }
     }

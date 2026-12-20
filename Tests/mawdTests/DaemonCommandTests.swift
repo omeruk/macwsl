@@ -140,8 +140,8 @@ import os
         reason: "it did not answer within 210 seconds and may still be stopping its "
             + "distributions")
 
-    /// A refused install leaves the plist as it was, creates no log directory, and runs no
-    /// launchctl.
+    /// A refused install leaves the plist as it was, creates no log directory, and asks launchd
+    /// only whether the agent is loaded.
     @Test(arguments: Command.allCases)
     func aBusyDistributionIsRefused(_ command: Command) async throws {
         let home = try Home()
@@ -151,13 +151,15 @@ import os
             try await command.run(home.registration(launchd, daemon), home, force: false)
         }
         #expect(daemon.requests == [false])
-        #expect(launchd.calls == [])
+        #expect(launchd.calls == ["isLoaded"])
         #expect(home.plistData == home.oldPlist)
         #expect(!home.hasLogDirectory)
     }
 
     /// A daemon that cannot answer, because it does not within the limit or speaks another
-    /// interface version, counts as busy; with `--force`, launchd stops it.
+    /// interface version, counts as busy; with `--force`, launchd stops it. One that had the
+    /// request but did not answer in time is not reported as not asked: it may still be
+    /// stopping its distributions.
     @Test(
         arguments: Command.allCases,
         [
@@ -169,12 +171,13 @@ import os
         let home = try Home()
         let launchd = FakeLaunchd(loaded: true)
         let daemon = FakeDaemon(running: true, answer: .failure(failure))
-        await #expect(
-            throws: MawError.daemonNotAsked(command: command.name, reason: failure.description)
-        ) {
+        let expected =
+            failure == Self.silence
+            ? failure : MawError.daemonNotAsked(command: command.name, reason: failure.description)
+        await #expect(throws: expected) {
             try await command.run(home.registration(launchd, daemon), home, force: false)
         }
-        #expect(launchd.calls == [])
+        #expect(launchd.calls == ["isLoaded"])
         #expect(home.plistData == home.oldPlist)
 
         let forcedLaunchd = FakeLaunchd(loaded: true)
@@ -194,6 +197,18 @@ import os
             launchd.calls
                 == ["isLoaded", "bootout", "waitUntilRemoved"]
                 + (command == .install ? ["bootstrap"] : []))
+    }
+
+    /// A daemon that runs but that launchd has not loaded, such as one started by hand with
+    /// `mawd serve`, is not this registration's: it is not asked, as before.
+    @Test(arguments: Command.allCases)
+    func aDaemonThatLaunchdHasNotLoadedIsNotAsked(_ command: Command) async throws {
+        let home = try Home()
+        let launchd = FakeLaunchd(loaded: false)
+        let daemon = FakeDaemon(running: true, answer: .failure(Self.refusal))
+        try await command.run(home.registration(launchd, daemon), home, force: false)
+        #expect(daemon.requests == [])
+        #expect(launchd.calls == ["isLoaded"] + (command == .install ? ["bootstrap"] : []))
     }
 
     /// A daemon that does not run has no machine: nothing is asked, and nothing starts it.

@@ -794,8 +794,9 @@
             case .unclear(let error), .unanswered(let error):
                 var text = error.description
                 if text.hasSuffix(".") { text.removeLast() }
-                return "maw could not tell whether it is busy: "
-                    + text.prefix(1).lowercased() + text.dropFirst()
+                // The agent's errors begin with "The"; other text keeps its case.
+                if text.hasPrefix("The ") { text = "the " + text.dropFirst(4) }
+                return "maw could not tell whether it is busy: " + text
             }
         }
 

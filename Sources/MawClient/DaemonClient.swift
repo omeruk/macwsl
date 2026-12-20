@@ -442,10 +442,16 @@
                 return try await client.shutdown(force: force)
             } catch {
                 guard expired.withLock({ $0 }) else { throw error }
-                throw .daemonUnreachable(
-                    reason: "it did not answer within \(limit.components.seconds) seconds and "
-                        + "may still be stopping its distributions")
+                throw shutdownExpired(within: limit)
             }
+        }
+
+        /// The error of `shutDown` when the daemon has not answered within `limit`: it had the
+        /// request, so it may still be stopping its distributions.
+        public static func shutdownExpired(within limit: Duration) -> MawError {
+            .daemonUnreachable(
+                reason: "it did not answer within \(limit.components.seconds) seconds and may "
+                    + "still be stopping its distributions")
         }
 
         // MARK: Without connecting

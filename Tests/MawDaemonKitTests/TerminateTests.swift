@@ -84,6 +84,21 @@ import Testing
         #expect(await running.isRunning)
     }
 
+    /// Only the article that begins the agent's errors is lowercased; a name keeps its case.
+    @Test func anErrorKeepsTheCaseOfItsName() async throws {
+        let running = try await Running(
+            answering: .unclear(.distributionRunning(try DistroName("Ubuntu-24.04"))))
+        defer { running.client.close() }
+        await #expect(
+            throws: Self.refusal(
+                .terminate,
+                reason: "maw could not tell whether it is busy: Ubuntu-24.04 is not stopped; "
+                    + "only a stopped distribution can be exported")
+        ) {
+            try await running.stop(.terminate, force: false)
+        }
+    }
+
     @Test(arguments: Stop.allCases)
     func aGuestThatIsNotBusyStopsWithoutForce(_ stop: Stop) async throws {
         let running = try await Running(answering: .notBusy)
