@@ -731,10 +731,14 @@ measured drift is about 0.7 ms per minute, so the clock is stepped about every 3
 1. Protocol: replace `setClock(time)` with a two-step exchange:
    - `readClock` returns the guest's `CLOCK_REALTIME` in nanoseconds.
    - The daemon records its own realtime `t0` before sending and `t1` after the reply, and
-     computes `offset = guest − (t0 + t1) / 2` and `delay = t1 − t0`.
+     computes `offset = (t0 + t1) / 2 − guest`, the Mac's time less the guest's, as
+     `offsetNanoseconds` in `docs/protocol.md` defines it and as a step or `ADJ_OFFSET` adds it
+     to the guest's clock, and `delay = t1 − t0`.
    - Take up to four samples per check. Discard samples whose delay exceeds 20 ms, and use the
      one with the smallest delay. If none is left, skip the check and count it, as the current
-     failure log does.
+     failure log does; but the first check after a wake or a boot steps with the sample of the
+     smallest delay, whose error is at most half that delay, and the next check follows after
+     the shorter interval that the plan states.
 2. `adjustClock(offset, mode)` applies the correction, with the step threshold of R7.2:
    - If |offset| is at or above the threshold, or this is the first check after a wake or a
      boot: step (`clock_settime`). Keep the learned frequency: the kernel keeps it across a
@@ -754,10 +758,13 @@ measured drift is about 0.7 ms per minute, so the clock is stepped about every 3
      (`Sources/CMawSystem/system.c`) sets it to 0.
 
    Record the decision in decision record 0030 or a new one.
-3. Reserve one agent connection for the daemon's short requests (clock, figures, readiness from
-   WP-00). The agent accepts at most 64 session connections plus one control connection, which
-   is identified by its request type within the first frame. MUST NOT let sessions use the
-   reserved slot.
+3. Reserve agent connections for the daemon's requests that are not sessions: `readClock` and
+   `adjustClock`, `sample`, `stopReadiness`, `packageAudit`, `shutdown`, and `info`. One shared
+   slot is not enough, since several of them can be in flight at once. Either reserve one slot
+   per kind, or have the daemon send them one at a time per machine; the plan states which,
+   and how long a request may wait for another (the readiness question has 500 ms). The agent
+   accepts at most 64 session connections besides them, and identifies a reserved connection
+   by its request type within the first frame. MUST NOT let sessions use the reserved slots.
 4. Bump `ProtocolVersion.current`. No bump can separate PR #57's guest files from a daemon
    built before PR #57, since both report protocol 13; the bump keeps this WP's guest files and
    older daemons apart.
@@ -786,7 +793,8 @@ measured drift is about 0.7 ms per minute, so the clock is stepped about every 3
 - Integration `ClockUnderLoadIntegrationTests`: rerun PR #57's two load trials for 10 minutes
   each, sample the offset every second with the method and uncertainty that R7.3 requires, and
   assert no backward step and a 99th-percentile offset under 10 ms. Also
-  `aCheckSucceedsWith64SessionsOpen`.
+  `aCheckSucceedsWith64SessionsOpen` and
+  `aReadinessQuestionIsAnsweredDuringAClockCheckWith64SessionsOpen`.
 
 **Acceptance.** R7.1 to R7.5 hold, with the integration results recorded in the pull request.
 
