@@ -1078,6 +1078,16 @@ folder can still change them, so maw reports the switches as not guaranteed unde
      `DaemonServiceTests`, `RemovalTests`, `SleepCoordinatorTests`, `InterfaceCodingTests`,
      the integration tests, and `Tests/maw-integration-probe`; the plan lists them from a
      search.
+   - The same condition covers the other options of `mawd serve` that exist only for tests:
+     `--rosetta-not-installed`, `--rosetta-share-fails`, `--pasteboard-name`,
+     `--opener-record`, and `--session-state-file`, for the integration tests; and
+     `--sample-interval-ms`, `--sample-with-info`, `--without-mac-share`,
+     `--without-forwarding`, `--without-dns`, `--without-interop`, `--without-rosetta`, and
+     `--without-session-hold`, for the measurements, whose scripts then build with the
+     condition. The options that keep a test daemon apart from the owner's (`--label`,
+     `--log-directory`, `--settings-file`, `--mac-share-home`, `--kernel-directory`,
+     `--image-cache-directory`, and the two idle timeouts) stay, refused for `dev.maw.mawd`
+     where they are refused today. The plan lists them from a search.
    - CI builds and runs the unit tests with the condition defined, in the test build folder,
      and every `scripts/test-groups.sh` step, `check` included, uses that folder. A second
      step builds `mawd` in `.build` without the condition and checks that
