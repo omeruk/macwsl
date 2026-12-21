@@ -975,7 +975,8 @@ folder can still change them, so maw reports the switches as not guaranteed unde
 ### WP-08: Test infrastructure
 
 - **Wave:** 1. Start the owner action of item 1 at once.
-- **Closes:** T-01 to T-05, K-01, U-04. Rubric: R1.1, R1.2, R3.2, R4.1 to R4.6.
+- **Closes:** T-01 to T-05, T-07, K-01, K-08 (with WP-13), U-04. Rubric: R1.1, R1.2, R3.2,
+  R4.1 to R4.6.
 
 1. **T-01 (owner action first).** A physical Apple Silicon Mac as a self-hosted runner. A Mac
    mini is enough; a rented bare-metal Mac (EC2 mac2.metal, MacStadium) also works.
@@ -997,11 +998,17 @@ folder can still change them, so maw reports the switches as not guaranteed unde
      macOS versions is owner question 1.
 2. **T-02.** Replace waits in tests, file by file, worst first, with event-based waits. Track
    the count in the pull request; the target is at most 50 (R4.3). Add a weekly job that runs
-   each test three times and posts the differences.
+   each test three times and posts the differences. Start with the two tests that failed
+   intermittently in PR #63's runs: `IdleStopTests.useDuringTheQuestionKeepsTheMachineRunning`
+   (`macProgram`), a polling wait, and `ByteRelayPlainTests.dropsInputForATerminalThatItsProgramHasClosed`.
 3. **T-03.** Unit tests on `macos-14`, `macos-15`, and `macos-26` runners. First check that each
    runner image has a toolchain that builds the package with the Swift version that `ci.yml`
    uses today. If one has none, report it and ask the owner whether to raise the supported
-   minimum instead (R4.5).
+   minimum instead (R4.5). Keep a macOS 26 runner while macOS 26 is supported: it found the
+   abort of PR #63, which macOS 27 did not show. Add a test that cancels each public default
+   argument that is an async closure that waits (K-08: `openDeadline` of `MacServices`,
+   `answerDeadline` of `DNSRelay.Environment`, and `waitWhilePaused` of `SleepCoordinator`),
+   and run it there; if one aborts, that pull request fixes it as WP-13, item 5, describes.
 4. **T-04.** libFuzzer targets on a Linux runner with the swift.org toolchain. `MawCore` and
    `MawProtocol` compile on Linux, and Apple's toolchain does not ship libFuzzer.
    - Targets: `FrameDecoder`, `DNSQuery.parse`, `ControlMessage`, `MawConf`, `Settings`, and
@@ -1028,6 +1035,12 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    each with the reason it is not reachable from outside input, or replace it. Add
    `scripts/check-crash-sites.sh`, which fails on any site that is not in the list, and run it
    in CI.
+9. **T-07.** Processes that a test starts end when the test process ends, also when it
+   crashes, for example by watching a pipe from it: the `/bin/sleep` children of
+   `MacProgramProcessTests` (`spawnIntoGroup`), the lock holder of `DiskImageTests`, and the
+   monitors of Mac programs (`maw_spawn`). Every CI test step has `timeout-minutes`. In PR #63,
+   such processes kept `swift test`'s output open after a crash, and the step waited 60
+   minutes.
 
 **Owner questions.**
 
@@ -1183,13 +1196,15 @@ killed).
 
 - **Wave:** 2. Pure refactors; no behavior change. Each pull request states "no behavior
   change" and passes the full suite unchanged.
-- **Closes:** K-02, K-03, K-04, K-07. Rubric: R3.3 to R3.6.
+- **Closes:** K-02, K-03, K-04, K-07, K-08 (with WP-08). Rubric: R3.3 to R3.6.
 
 1. One `SpawnConfiguration` used by `StreamingProcess` and `Launchctl` (K-02); one
    queued-input writer; one step-timing helper.
 2. Move blocking calls (`Install.swift`, `DaemonClient.swift` `launchctl print`,
    `VirtualProvisioningMachine` input, `Launchctl.waitUntilRemoved`) off the cooperative pool;
-   use `SuspendingClock` for `Launchctl`'s time limit (K-03).
+   use `SuspendingClock` for `Launchctl`'s time limit (K-03). Also in tests: the `readToEnd` of
+   `PortForwarderTests.resetsAConnectionBeyondItsLimit`, which hangs a run with one cooperative
+   thread (PR #63).
 3. Split files over 700 lines:
    - `MacProgramHost` into policy, process lifetime, and I/O relay;
    - `Messages` by channel;
@@ -1198,6 +1213,11 @@ killed).
      suggests.
 4. Shorten doc comments over five lines; move their history and measurements into the decision
    records they belong to, and link them (K-07). Add `scripts/check-doc-comment-length.sh` to CI.
+5. Replace each public default argument that is an async closure that waits and may be
+   cancelled (K-08: `openDeadline` of `MacServices`, `answerDeadline` of
+   `DNSRelay.Environment`, and `waitWhilePaused` of `SleepCoordinator`) with an overload that
+   passes a named function, as `StopProgress.reporting` (`Sources/MawClient/StopProgress.swift`)
+   does since PR #63.
 
 ---
 
@@ -1396,6 +1416,8 @@ merged pull request).
 | P57-6 | `setClocks` does not skip paused machines | Low | WP-09 |
 | P57-7 | `pauseEnded` waits 2^30 s | Low | WP-09 |
 | P57-8 | Negative tests can pass when a timer fires early | Low | WP-09 |
+| K-08 | Public default arguments that are cancellable async closures; one aborted on macOS 26 (PR #63) | Low | WP-08, WP-13 |
+| T-07 | Processes of a crashed test hold `swift test`'s output | Low | WP-08 |
 | M-06 | One catalog entry; no signed remote catalog | Info | WP-16 |
 | M-08 | Full disk synchronization by default | Info | WP-12 |
 | K-07 | Doc comments are 15 % of the source | Info | WP-13 |
