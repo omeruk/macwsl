@@ -288,6 +288,9 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
   the window's title, the title bar, the pane grid, the key-hint bar, or the question
   (`TerminalEscapePolicyTests.titleWithRightToLeftOverrideIsFiltered`,
   `workingDirectoryWithControlCharactersIsFiltered`, `programNameWithFormatCharactersIsFiltered`).
+  The rule costs ordinary text two things: the joiners U+200C and U+200D are format characters
+  too, so an emoji sequence or a Persian or Indic name shows a `?` where they were, and a longer
+  text is cut at 256 bytes, between two scalars, without a mark.
 
 ### The guest agent over vsock
 
