@@ -355,9 +355,10 @@ sessions, forwarded connections, and Mac programs, not work the guest does by it
      postponements more frequent: the plan keeps a process in this list only where the
      measurement of "Verify first" shows work that no lock covers.
 2. An idle stop asks first. If the guest is busy, the daemon postpones the stop by one idle
-   interval, logs the reason once, and asks again. After 60 minutes of continuous busy answers
-   it logs a warning and keeps waiting; it never forces an idle stop on a busy guest. If the
-   agent has not answered for 60 minutes, the daemon asks the machine to stop through
+   interval, logs each postponement with its number, and the reason only when it differs from
+   the last one, and asks again. After 60 minutes of continuous busy answers it logs a warning
+   and keeps waiting; it never forces an idle stop on a busy guest. If the agent has not
+   answered for 60 minutes, the daemon asks the machine to stop through
    Virtualization.framework (`requestStop`), which lets systemd stop the guest in order, and
    does not force it off.
 3. Every stop (idle, `--terminate`, `--shutdown`) of a guest that is not busy asks the agent for
