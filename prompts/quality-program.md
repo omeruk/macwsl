@@ -561,7 +561,11 @@ tests below first.
    refuse it otherwise. Move `MacShareScope` with the policy of item 1, since the app cannot
    import `MawDaemonKit`. Since the callback does not carry the visible text, ask before
    opening every OSC 8 link, and show its full URL; an implicit link is its own visible text
-   and opens without the question. In a Linux pane, both kinds obey the interop switch and the
+   and opens without the question. Nor does the callback say which kind a link is: an OSC 8
+   link without parameters reaches it as an implicit link does (`linkForClick` in SwiftTerm's
+   `AppleTerminalView.swift`), and SwiftTerm's `LinkMatch.isExplicit` is internal. The plan
+   states how the app tells the kinds apart, and a link whose kind it cannot establish is
+   treated as an OSC 8 link. In a Linux pane, both kinds obey the interop switch and the
    screen lock.
 4. Pass titles, working directories, and program names through `DisplayableText.make` with a
    256-byte limit at every place they are shown.
@@ -575,6 +579,7 @@ tests below first.
 - `osc8CustomSchemeIsRefused`
 - `osc8GuestPathOutsideTheShareIsRefused`
 - `osc8LinkAsksFirst`
+- `osc8LinkWithoutParametersAsksFirst`
 - `implicitPathOutsideTheShareIsRefused`
 - `titleWithRightToLeftOverrideIsFiltered`
 
