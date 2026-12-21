@@ -1000,7 +1000,8 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    the count in the pull request; the target is at most 50 (R4.3). Add a weekly job that runs
    each test three times and posts the differences. Start with the two tests that failed
    intermittently in PR #63's runs: `IdleStopTests.useDuringTheQuestionKeepsTheMachineRunning`
-   (`macProgram`), a polling wait, and `ByteRelayPlainTests.dropsInputForATerminalThatItsProgramHasClosed`.
+   (`macProgram`), a polling wait, and
+   `ByteRelayPlainTests.dropsInputForATerminalThatItsProgramHasClosed`.
 3. **T-03.** Unit tests on `macos-14`, `macos-15`, and `macos-26` runners. First check that each
    runner image has a toolchain that builds the package with the Swift version that `ci.yml`
    uses today. If one has none, report it and ask the owner whether to raise the supported
@@ -1179,15 +1180,15 @@ both paths are blocked; outbound HTTPS still works.
 - **Wave:** 2.
 - **Closes:** M-02, M-08.
 
-1. Drive the balloon from `MemAvailable`. `FigureSampler` reads it only while a client watches
-   the distributions, so the balloon takes a reading of its own while a machine runs, through a
-   reserved connection of WP-04, item 3, which counts as no activity; the plan states its
-   interval and cost. When the guest has more than 25 % of its memory free for 2 minutes,
-   inflate the balloon by half of the free memory above that 25 %; deflate when free memory
-   falls under 15 %. Before choosing the policy, measure what happens when the guest suddenly needs memory while the balloon is
-   inflated: whether Virtualization.framework deflates it on its own, and whether the guest's
-   OOM killer acts first. Keep a reserve that covers that case. Record the policy in a decision
-   record with measurements.
+1. Drive the balloon from `MemAvailable`. `FigureSampler` reads it only while a client watches the
+   distributions, so the balloon takes a reading of its own while a machine runs, through a
+   reserved connection of WP-04, item 3, which counts as no activity; the plan states its interval
+   and cost. When the guest has more than 25 % of its memory free for 2 minutes, inflate the
+   balloon by half of the free memory above that 25 %; deflate when free memory falls under 15 %.
+   Before choosing the policy, measure what happens when the guest suddenly needs memory while the
+   balloon is inflated: whether Virtualization.framework deflates it on its own, and whether the
+   guest's OOM killer acts first. Keep a reserve that covers that case. Record the policy in a
+   decision record with measurements.
 2. Consider capping the default memory at `min(half of the Mac's memory, 8 GiB)` (owner
    question 1).
 3. `maw --install` explains `diskSync` and offers `fsync` with the measured speed difference.
