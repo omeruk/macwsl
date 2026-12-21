@@ -216,7 +216,8 @@ request or in CI.
   times and reports differences).
 - **R4.3** At most 50 `sleep` or `Task.sleep` calls in `Tests/`, each a timeout bound, not a
   wait.
-- **R4.4** Branch coverage of at least 90 % for `MawProtocol`, `DialBackGate`, `InteropCaller`,
+- **R4.4** Region coverage, as `llvm-cov export` reports it for Swift, whose coverage data has
+  no branch counts, of at least 90 % for `MawProtocol`, `DialBackGate`, `InteropCaller`,
   `MacOpener`, `MacClipboard`, `SessionGate`, and the `macShareFolders` checks of WP-05a,
   reported on every pull request.
 - **R4.5** Unit tests run in CI on every macOS version the project supports (14, 15, and 26,
@@ -355,9 +356,10 @@ sessions, forwarded connections, and Mac programs, not work the guest does by it
      postponements more frequent: the plan keeps a process in this list only where the
      measurement of "Verify first" shows work that no lock covers.
 2. An idle stop asks first. If the guest is busy, the daemon postpones the stop by one idle
-   interval, logs the reason once, and asks again. After 60 minutes of continuous busy answers
-   it logs a warning and keeps waiting; it never forces an idle stop on a busy guest. If the
-   agent has not answered for 60 minutes, the daemon asks the machine to stop through
+   interval, logs each postponement with its number, and the reason only when it differs from
+   the last one, and asks again. After 60 minutes of continuous busy answers it logs a warning
+   and keeps waiting; it never forces an idle stop on a busy guest. If the agent has not
+   answered for 60 minutes, the daemon asks the machine to stop through
    Virtualization.framework (`requestStop`), which lets systemd stop the guest in order, and
    does not force it off.
 3. Every stop (idle, `--terminate`, `--shutdown`) of a guest that is not busy asks the agent for
@@ -517,8 +519,9 @@ what `docs/daemon.md` says about `mawd install` and `mawd uninstall` belong to (
 ### WP-01: Terminal escape sequences follow the same policy as the daemon
 
 - **Wave:** 0.
-- **Closes:** G-03 (OSC 52), G-04 (OSC 8), G-13 (unfiltered titles). Rubric: R2.3.
-- **Size:** 300–450 lines.
+- **Closes:** G-03 (OSC 52), G-04 (OSC 8), G-13 (unfiltered titles), N-02 (unfiltered texts
+  of the agent's errors). Rubric: R2.3.
+- **Size:** 350–500 lines.
 
 **Why.** `PaneController.clipboardCopy` writes OSC 52 data to `NSPasteboard.general` with no
 check, and `PaneController.requestOpenLink` calls `TerminalView.openDefaultLink`, which opens
@@ -529,10 +532,12 @@ and refused types: `OpenFileCheck` in `Sources/MawDaemonKit/MacOpener.swift`) do
 distribution with `interop = false` can still write the clipboard, and a link whose text reads
 `https://…` can open `file:///…/x.command`. Titles, working directories, and program names reach
 the window title unfiltered (`WindowModel.updateWindowTitle()` and the views named in
-`known-limitations.md`).
+`known-limitations.md`). Some of the agent's error texts also reach the terminal, the app, and
+`mawd.log` unfiltered (N-02, found in PR #63).
 
 **Verify first.** Confirm that SwiftTerm's `openDefaultLink` passes any scheme to
-`NSWorkspace.open` in the pinned SwiftTerm version. Write the failing tests below first.
+`NSWorkspace.open` in the pinned SwiftTerm version (1.20.0 at `238849a`). Write the failing
+tests below first.
 
 **Required changes.**
 
@@ -548,15 +553,36 @@ the window title unfiltered (`WindowModel.updateWindowTitle()` and the views nam
      lock, as reported by the daemon through `MawClient`.
    - In a local pane, only the setting applies.
    - Every accepted write shows a transient notice in the pane with the byte count.
-3. OSC 8: open only `http`, `https`, `mailto`, and `file` URLs. A `file` URL goes through the
-   shared refused-type check. In a Linux pane its path is a guest path: translate it with the
-   rule that the daemon applies to `open` (`MacShareScope`; decision record 0029, decision 13),
-   from the share that the machine started with, and refuse it otherwise. Move `MacShareScope`
-   with the policy of item 1, since the app cannot import `MawDaemonKit`. When the visible
-   text differs from the URL's host, show the full URL and ask before opening. In a Linux pane,
-   obey the interop switch and the screen lock.
+3. Links: SwiftTerm 1.20.0 reports both OSC 8 links and the implicit links that it finds in the
+   text (URLs and file paths; `linkReporting` is `.implicit` by default) through
+   `requestOpenLink(source:link:params:)`, which carries the link and the OSC 8 parameters but
+   not the visible text. Apply the policy to both kinds: open only `http`, `https`, `mailto`,
+   and `file` URLs, and treat a link without a scheme as a path, that is as a `file` URL. A
+   `file` URL goes through the shared refused-type check. In a Linux pane its path is a guest
+   path: translate it with the rule that the daemon applies to `open` (`MacShareScope`;
+   decision record 0029, decision 13), from the share that the machine started with, and
+   refuse it otherwise. Move `MacShareScope` with the policy of item 1, since the app cannot
+   import `MawDaemonKit`. Since the callback does not carry the visible text, ask before
+   opening every OSC 8 link, and show its full URL; an implicit link is its own visible text
+   and opens without the question. Nor does the callback say which kind a link is: an OSC 8
+   link without parameters reaches it as an implicit link does (`linkForClick` in SwiftTerm's
+   `AppleTerminalView.swift`), and SwiftTerm's `LinkMatch.isExplicit` is internal. The plan
+   states how the app tells the kinds apart, and a link whose kind it cannot establish is
+   treated as an OSC 8 link. In a Linux pane, both kinds obey the interop switch and the
+   screen lock.
 4. Pass titles, working directories, and program names through `DisplayableText.make` with a
    256-byte limit at every place they are shown.
+5. Pass every text of the agent that `GuestAgentClient.map`
+   (`Sources/MawProtocol/GuestAgentClient.swift`) puts into a `MawError` through
+   `DisplayableText`, as it already passes the other codes' messages: the message of
+   `commandNotFound`, `permissionDenied`, `spawnFailed`, and `dialBackFailed`, and the user of
+   `userNotFound` (N-02). Today they reach `maw`'s standard error when a session's command
+   cannot start, the app's error text, a failed dial-back, and the line of an idle stop's
+   postponement in `mawd.log` unchanged. `docs/security.md`, "What the guest says about a
+   stop", states that the message of an agent's error is cut to 500 bytes without control
+   characters before it reaches `mawd.log`, which does not hold for these codes: after the
+   change it holds for every code, and the pull request corrects any part of that section that
+   still differs.
 
 **Tests.** `TerminalEscapePolicyTests`:
 
@@ -566,12 +592,18 @@ the window title unfiltered (`WindowModel.updateWindowTitle()` and the views nam
 - `osc8FileURLToACommandFileIsRefused`
 - `osc8CustomSchemeIsRefused`
 - `osc8GuestPathOutsideTheShareIsRefused`
-- `osc8MismatchedTextAsksFirst`
+- `osc8LinkAsksFirst`
+- `osc8LinkWithoutParametersAsksFirst`
+- `implicitPathOutsideTheShareIsRefused`
 - `titleWithRightToLeftOverrideIsFiltered`
 
-**Acceptance.** All tests pass in CI's "Terminal app" job. `docs/security.md` gains an entry
-"Escape sequences in the terminal app" naming these tests. The known-limitations entry on
-titles is removed.
+For item 5, `GuestAgentErrorTextTests.everyAgentTextIsShownSafely`.
+
+**Acceptance.** All tests pass in CI: `TerminalEscapePolicyTests` in the "Terminal app" job,
+`GuestAgentErrorTextTests` with the package's unit tests. `docs/security.md` gains an entry
+"Escape sequences in the terminal app" naming these tests, and its section "What the guest says
+about a stop" holds for every code of the agent's errors. The known-limitations entry on titles
+is removed.
 
 **Owner questions.**
 
@@ -615,7 +647,12 @@ CSRF). The threat model names only other local users.
    whose default list is owner question 2. Agents MUST NOT put a port in the default list that
    the owner has not chosen.
 5. `docs/security.md`, "`localhost` forwarding": add the browser threat (DNS rebinding,
-   cross-site requests to `localhost`) and the new defaults.
+   cross-site requests to `localhost`) and the new defaults. `README.md`'s VS Code section,
+   way (a), has the ssh server listen on port 2222 of the guest's `127.0.0.1`, which the new
+   default no longer forwards. WP-02b changes way (a) to listen on `0.0.0.0:2222` for that port
+   alone, and says that the port is then also reachable on the guest's NAT address by every
+   user of the Mac; or it tells the user to set `forwardGuestLoopback = true`. The plan
+   verifies the `sshd` configuration and states the choice (owner question 3).
 6. Add the missing entry points: the LaunchAgent plist and `launchctl` registration (SR-M-3),
    and WP-01's escape sequences once merged.
 7. Add `scripts/check-security-entries.sh` for the entry format that R2.4 defines: every `###`
@@ -633,6 +670,8 @@ CSRF). The threat model names only other local users.
 2. The default `blockedPorts`: the review suggests 2375 and 2376 (Docker), 6379 (Redis), 9200
    (Elasticsearch), and 11211 (memcached). Blocking database ports by default breaks setups
    that WSL users expect to work. Which list?
+3. `README.md`'s VS Code way (a) with `forwardGuestLoopback = false` (item 5): the ssh server
+   listens on `0.0.0.0:2222`, or the user sets `forwardGuestLoopback = true`?
 
 ---
 
@@ -693,10 +732,14 @@ measured drift is about 0.7 ms per minute, so the clock is stepped about every 3
 1. Protocol: replace `setClock(time)` with a two-step exchange:
    - `readClock` returns the guest's `CLOCK_REALTIME` in nanoseconds.
    - The daemon records its own realtime `t0` before sending and `t1` after the reply, and
-     computes `offset = guest − (t0 + t1) / 2` and `delay = t1 − t0`.
+     computes `offset = (t0 + t1) / 2 − guest`, the Mac's time less the guest's, as
+     `offsetNanoseconds` in `docs/protocol.md` defines it and as a step or `ADJ_OFFSET` adds it
+     to the guest's clock, and `delay = t1 − t0`.
    - Take up to four samples per check. Discard samples whose delay exceeds 20 ms, and use the
      one with the smallest delay. If none is left, skip the check and count it, as the current
-     failure log does.
+     failure log does; but the first check after a wake or a boot steps with the sample of the
+     smallest delay, whose error is at most half that delay, and the next check follows after
+     the shorter interval that the plan states.
 2. `adjustClock(offset, mode)` applies the correction, with the step threshold of R7.2:
    - If |offset| is at or above the threshold, or this is the first check after a wake or a
      boot: step (`clock_settime`). Keep the learned frequency: the kernel keeps it across a
@@ -716,10 +759,13 @@ measured drift is about 0.7 ms per minute, so the clock is stepped about every 3
      (`Sources/CMawSystem/system.c`) sets it to 0.
 
    Record the decision in decision record 0030 or a new one.
-3. Reserve one agent connection for the daemon's short requests (clock, figures, readiness from
-   WP-00). The agent accepts at most 64 session connections plus one control connection, which
-   is identified by its request type within the first frame. MUST NOT let sessions use the
-   reserved slot.
+3. Reserve agent connections for the daemon's requests that are not sessions: `readClock` and
+   `adjustClock`, `sample`, `stopReadiness`, `packageAudit`, `shutdown`, and `info`. One shared
+   slot is not enough, since several of them can be in flight at once. Either reserve one slot
+   per kind, or have the daemon send them one at a time per machine; the plan states which,
+   and how long a request may wait for another (the readiness question has 500 ms). The agent
+   accepts at most 64 session connections besides them, and identifies a reserved connection
+   by its request type within the first frame. MUST NOT let sessions use the reserved slots.
 4. Bump `ProtocolVersion.current`. No bump can separate PR #57's guest files from a daemon
    built before PR #57, since both report protocol 13; the bump keeps this WP's guest files and
    older daemons apart.
@@ -748,7 +794,8 @@ measured drift is about 0.7 ms per minute, so the clock is stepped about every 3
 - Integration `ClockUnderLoadIntegrationTests`: rerun PR #57's two load trials for 10 minutes
   each, sample the offset every second with the method and uncertainty that R7.3 requires, and
   assert no backward step and a 99th-percentile offset under 10 ms. Also
-  `aCheckSucceedsWith64SessionsOpen`.
+  `aCheckSucceedsWith64SessionsOpen` and
+  `aReadinessQuestionIsAnsweredDuringAClockCheckWith64SessionsOpen`.
 
 **Acceptance.** R7.1 to R7.5 hold, with the integration results recorded in the pull request.
 
@@ -864,7 +911,7 @@ folder can still change them, so maw reports the switches as not guaranteed unde
 
 ### WP-06: Trust profiles at installation
 
-- **Wave:** 1, after WP-05a.
+- **Wave:** 1, after WP-05b, which adds `macShare` to `distro.json`.
 - **Closes:** G-01 part 2. Rubric: R2.1.
 - **Size:** 300–450 lines.
 
@@ -880,7 +927,12 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    option, use the owner's default (owner question 1). The description of `folders` says that
    the guest can still run code on the Mac through a shared folder: git hooks and settings in a
    repository, build scripts, and editor settings that a Mac program later runs.
-2. The profile is written to the ordinary settings files.
+2. The profile is written to the new distribution's `distro.json` (`interop`, and `macShare`
+   from WP-05b). maw never writes `~/.mawconfig`. The folders that `folders` names need a place
+   per distribution too: add them to `distro.json` with `macShare`, in WP-05b or here, and the
+   plan states which. `forwardGuestLoopback` applies to every distribution: for `isolated`,
+   add a per-distribution `localhostForwarding` to `distro.json` as WP-05b adds `macShare`, or
+   leave forwarding out of the profile and say so in its description (owner question 2).
 3. Do not build an exclusion list for `full`. A share holds folders only, so files directly in
    the home folder (`~/.zshrc`) cannot be left out, and every list of risky folders misses some
    (`~/.config`, `~/.vscode`). G-11 replaces a deny list for the same reason.
@@ -891,6 +943,8 @@ folder can still change them, so maw reports the switches as not guaranteed unde
 **Owner questions.**
 
 1. Default profile without a terminal: `full` (compatible) or `folders` (safer)?
+2. `isolated` and `localhost` forwarding (item 2): add a per-distribution `localhostForwarding`
+   to `distro.json`, or leave forwarding out of the profile?
 
 ---
 
@@ -903,7 +957,7 @@ folder can still change them, so maw reports the switches as not guaranteed unde
 | Item | Change | Test |
 | --- | --- | --- |
 | G-12 | Hold vsock port 19799 with a `maw-agent.socket` unit (`ListenStream=vsock::19799`) that init writes; the agent takes the descriptor with `sd_listen_fds`. Bump the protocol, as "Compatibility" requires. A guest without systemd keeps today's listener (WP-16). | Integration: kill the agent; a non-root process fails to bind 19799; sessions resume after the restart. |
-| G-11 | Replace the refused-type list with an allow list (`public.plain-text` and its non-script descendants, `public.image`, `public.audiovisual-content`, `com.adobe.pdf`, `public.html`, office documents), and also refuse when the default handler (`LSCopyDefaultApplicationURLForURL`) has a bundle ID in a deny list: Terminal, iTerm2, Python Launcher, Jar Launcher, Installer, Script Editor, Automator. First verify on a Mac whether `.py` opens in Python Launcher. | `OpenerTests.aPythonScriptIsRefused`, `...aShellScriptIsRefused`, `...aHandlerThatRunsFilesIsRefused`. |
+| G-11 | Replace the refused-type list with an allow list (`public.plain-text` and its non-script descendants, `public.image`, `public.audiovisual-content`, `com.adobe.pdf`, `public.html`, office documents, and plain folders (`public.folder`), which `xdg-open .` opens in the Finder as `README.md` documents, but no package or bundle (`com.apple.package`, which includes applications)), and also refuse when the default handler (`LSCopyDefaultApplicationURLForURL`) has a bundle ID in a deny list: Terminal, iTerm2, Python Launcher, Jar Launcher, Installer, Script Editor, Automator. First verify on a Mac whether `.py` opens in Python Launcher. | `OpenerTests.aPythonScriptIsRefused`, `...aShellScriptIsRefused`, `...aHandlerThatRunsFilesIsRefused`, `...aFolderOpensInTheFinder`, `...anApplicationIsRefused`. |
 | G-15 | Start each distribution's Mac programs under a per-distribution launchd job, or track every descendant, and kill them at stop or when interop is turned off. `proc_listchildpids` lists direct children only, and a program that forks twice moves under launchd, so tracking by parent misses it; choose a mechanism that a double fork cannot escape and record the choice. | Integration: a Mac program that forks twice, calls `setsid`, and sleeps is gone 2 s after `--terminate`. |
 | G-16 | When the two screen-lock signals disagree for more than 5 s, refuse clipboard and open requests until they agree. | `SessionGateTests.disagreementRefuses`. |
 | G-17 | Rate-limit clipboard reads per distribution (owner question 1) and add `clipboardRead = ask`. | `ClipboardReadLimitTests`. |
@@ -921,7 +975,8 @@ folder can still change them, so maw reports the switches as not guaranteed unde
 ### WP-08: Test infrastructure
 
 - **Wave:** 1. Start the owner action of item 1 at once.
-- **Closes:** T-01 to T-05, K-01, U-04. Rubric: R1.1, R1.2, R3.2, R4.1 to R4.6.
+- **Closes:** T-01 to T-05, T-07, K-01, K-08 (with WP-13), U-04. Rubric: R1.1, R1.2, R3.2,
+  R4.1 to R4.6.
 
 1. **T-01 (owner action first).** A physical Apple Silicon Mac as a self-hosted runner. A Mac
    mini is enough; a rented bare-metal Mac (EC2 mac2.metal, MacStadium) also works.
@@ -929,19 +984,32 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    - Jobs on the runner run only on `push` to branches of this repository, on `schedule`, and
      on `workflow_dispatch`; never on `pull_request` or `pull_request_target`. A pull request
      from a fork runs the workflow file from the fork, so an `if:` condition in it protects
-     nothing, while only collaborators can push to this repository's branches.
+     nothing, while only collaborators can push to this repository's branches. Nor on the
+     branches that Dependabot creates (WP-03, item 2): the runner's jobs set
+     `branches-ignore: ['dependabot/**']` on `push`.
    - **Owner action:** in the repository settings, require approval for workflow runs from
      outside contributors.
-   - Define the smoke set as a tag (`.tags(.securitySmoke)`) that includes every integration
-     test named in `docs/security.md` and one boot test; it must run in under 10 minutes on
-     every push to a branch of this repository. Run the full integration suite nightly.
+   - Define the smoke set as a group of `scripts/test-groups.sh`, listed by suite and test as
+     the groups of decision record 0018 are, since the pinned toolchain's `swift test` cannot
+     select tests by tag; move to a tag once it can. The group includes every integration test
+     named in `docs/security.md` and one boot test; it must run in under 10 minutes on every
+     push to a branch of this repository. A CI check fails when a test that `docs/security.md`
+     names is missing from the group. Run the full integration suite nightly; on how many
+     macOS versions is owner question 1.
 2. **T-02.** Replace waits in tests, file by file, worst first, with event-based waits. Track
    the count in the pull request; the target is at most 50 (R4.3). Add a weekly job that runs
-   each test three times and posts the differences.
+   each test three times and posts the differences. Start with the two tests that failed
+   intermittently in PR #63's runs: `IdleStopTests.useDuringTheQuestionKeepsTheMachineRunning`
+   (`macProgram`), a polling wait, and
+   `ByteRelayPlainTests.dropsInputForATerminalThatItsProgramHasClosed`.
 3. **T-03.** Unit tests on `macos-14`, `macos-15`, and `macos-26` runners. First check that each
    runner image has a toolchain that builds the package with the Swift version that `ci.yml`
    uses today. If one has none, report it and ask the owner whether to raise the supported
-   minimum instead (R4.5).
+   minimum instead (R4.5). Keep a macOS 26 runner while macOS 26 is supported: it found the
+   abort of PR #63, which macOS 27 did not show. Add a test that cancels each public default
+   argument that is an async closure that waits (K-08: `openDeadline` of `MacServices`,
+   `answerDeadline` of `DNSRelay.Environment`, and `waitWhilePaused` of `SleepCoordinator`),
+   and run it there; if one aborts, that pull request fixes it as WP-13, item 5, describes.
 4. **T-04.** libFuzzer targets on a Linux runner with the swift.org toolchain. `MawCore` and
    `MawProtocol` compile on Linux, and Apple's toolchain does not ship libFuzzer.
    - Targets: `FrameDecoder`, `DNSQuery.parse`, `ControlMessage`, `MawConf`, `Settings`, and
@@ -951,8 +1019,10 @@ folder can still change them, so maw reports the switches as not guaranteed unde
      (small refactors; keep the macOS parts in `MawDaemonKit`).
    - Seed corpora from the existing tests.
    - Weekly 30 minutes per target; every crash becomes a regression test.
-5. **T-05.** `swift test --enable-code-coverage` and `llvm-cov export`; report branch coverage
-   for the modules in R4.4 on each pull request; fail when a listed module drops below 90 %.
+5. **T-05.** `swift test --enable-code-coverage` and `llvm-cov export`; report region coverage,
+   as `llvm-cov export` reports it for Swift, whose coverage data has no branch counts, for the
+   modules in R4.4 on each pull request; fail when a listed module drops below 90 %. The plan
+   checks this with the pinned toolchain first.
 6. **K-01.** Weekly `swift test --sanitize=thread`. Add `scripts/check-concurrency-escapes.sh`
    for R3.1 and run it in CI.
 7. **U-04.** Soak tests as a manual-dispatch workflow on the hardware runner:
@@ -961,11 +1031,27 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    - 7 days of a scripted workload.
 
    Record memory, descriptors, and threads of `mawd` and each VM process every minute, and
-   fail on monotonic growth.
+   fail on monotonic growth. Where the soak runs is owner question 2.
 8. **R1.2.** List every `precondition`, `fatalError`, `try!`, and force unwrap in `Sources/`,
    each with the reason it is not reachable from outside input, or replace it. Add
    `scripts/check-crash-sites.sh`, which fails on any site that is not in the list, and run it
    in CI.
+9. **T-07.** Processes that a test starts end when the test process ends, also when it
+   crashes, for example by watching a pipe from it: the `/bin/sleep` children of
+   `MacProgramProcessTests` (`spawnIntoGroup`), the lock holder of `DiskImageTests`, and the
+   monitors of Mac programs (`maw_spawn`). Every CI test step has `timeout-minutes`. In PR #63,
+   such processes kept `swift test`'s output open after a crash, and the step waited 60
+   minutes.
+
+**Owner questions.**
+
+1. One Mac runs one macOS version, so integration tests on two macOS versions nightly (R4.5)
+   need a second hardware runner. Add one (owner action), with R4.5 unchanged; or change R4.5
+   to integration tests nightly on one macOS version, and on the oldest supported version
+   before each release (WP-15)?
+2. The soak tests of item 7 (R4.6) take the runner for up to 7 days, during which item 1 needs
+   it for every push. Run them on a second runner; or in windows that the owner sets, during
+   which push jobs wait and R4.1's 10 minutes do not apply?
 
 ---
 
@@ -993,6 +1079,16 @@ folder can still change them, so maw reports the switches as not guaranteed unde
      `DaemonServiceTests`, `RemovalTests`, `SleepCoordinatorTests`, `InterfaceCodingTests`,
      the integration tests, and `Tests/maw-integration-probe`; the plan lists them from a
      search.
+   - The same condition covers the other options of `mawd serve` that exist only for tests:
+     `--rosetta-not-installed`, `--rosetta-share-fails`, `--pasteboard-name`,
+     `--opener-record`, and `--session-state-file`, for the integration tests; and
+     `--sample-interval-ms`, `--sample-with-info`, `--without-mac-share`,
+     `--without-forwarding`, `--without-dns`, `--without-interop`, `--without-rosetta`, and
+     `--without-session-hold`, for the measurements, whose scripts then build with the
+     condition. The options that keep a test daemon apart from the owner's (`--label`,
+     `--log-directory`, `--settings-file`, `--mac-share-home`, `--kernel-directory`,
+     `--image-cache-directory`, and the two idle timeouts) stay, refused for `dev.maw.mawd`
+     where they are refused today. The plan lists them from a search.
    - CI builds and runs the unit tests with the condition defined, in the test build folder,
      and every `scripts/test-groups.sh` step, `check` included, uses that folder. A second
      step builds `mawd` in `.build` without the condition and checks that
@@ -1084,13 +1180,15 @@ both paths are blocked; outbound HTTPS still works.
 - **Wave:** 2.
 - **Closes:** M-02, M-08.
 
-1. Drive the balloon from the `MemAvailable` value that sampling already reads. When the guest
-   has more than 25 % of its memory free for 2 minutes, inflate the balloon by half of the free
-   memory above that 25 %; deflate when free memory falls under 15 %. Before choosing the
-   policy, measure what happens when the guest suddenly needs memory while the balloon is
-   inflated: whether Virtualization.framework deflates it on its own, and whether the guest's
-   OOM killer acts first. Keep a reserve that covers that case. Record the policy in a decision
-   record with measurements.
+1. Drive the balloon from `MemAvailable`. `FigureSampler` reads it only while a client watches the
+   distributions, so the balloon takes a reading of its own while a machine runs, through a
+   reserved connection of WP-04, item 3, which counts as no activity; the plan states its interval
+   and cost. When the guest has more than 25 % of its memory free for 2 minutes, inflate the
+   balloon by half of the free memory above that 25 %; deflate when free memory falls under 15 %.
+   Before choosing the policy, measure what happens when the guest suddenly needs memory while the
+   balloon is inflated: whether Virtualization.framework deflates it on its own, and whether the
+   guest's OOM killer acts first. Keep a reserve that covers that case. Record the policy in a
+   decision record with measurements.
 2. Consider capping the default memory at `min(half of the Mac's memory, 8 GiB)` (owner
    question 1).
 3. `maw --install` explains `diskSync` and offers `fsync` with the measured speed difference.
@@ -1111,13 +1209,15 @@ killed).
 
 - **Wave:** 2. Pure refactors; no behavior change. Each pull request states "no behavior
   change" and passes the full suite unchanged.
-- **Closes:** K-02, K-03, K-04, K-07. Rubric: R3.3 to R3.6.
+- **Closes:** K-02, K-03, K-04, K-07, K-08 (with WP-08). Rubric: R3.3 to R3.6.
 
 1. One `SpawnConfiguration` used by `StreamingProcess` and `Launchctl` (K-02); one
    queued-input writer; one step-timing helper.
 2. Move blocking calls (`Install.swift`, `DaemonClient.swift` `launchctl print`,
    `VirtualProvisioningMachine` input, `Launchctl.waitUntilRemoved`) off the cooperative pool;
-   use `SuspendingClock` for `Launchctl`'s time limit (K-03).
+   use `SuspendingClock` for `Launchctl`'s time limit (K-03). Also in tests: the `readToEnd` of
+   `PortForwarderTests.resetsAConnectionBeyondItsLimit`, which hangs a run with one cooperative
+   thread (PR #63).
 3. Split files over 700 lines:
    - `MacProgramHost` into policy, process lifetime, and I/O relay;
    - `Messages` by channel;
@@ -1126,6 +1226,11 @@ killed).
      suggests.
 4. Shorten doc comments over five lines; move their history and measurements into the decision
    records they belong to, and link them (K-07). Add `scripts/check-doc-comment-length.sh` to CI.
+5. Replace each public default argument that is an async closure that waits and may be
+   cancelled (K-08: `openDeadline` of `MacServices`, `answerDeadline` of
+   `DNSRelay.Environment`, and `waitWhilePaused` of `SleepCoordinator`) with an overload that
+   passes a named function, as `StopProgress.reporting` (`Sources/MawClient/StopProgress.swift`)
+   does since PR #63.
 
 ---
 
@@ -1241,7 +1346,7 @@ U-06 (Apple Silicon and macOS 14 or later only) needs no change.
 - Work packages run one at a time: `CLAUDE.md` allows one phase at a time, and the Mac has one
   test daemon for integration tests. The waves set the priority.
 - **Wave 0** (about 2 weeks): WP-00 first, then WP-01, WP-02, WP-03.
-- **Wave 1** (4 to 6 weeks): WP-04, WP-05, WP-06 (after WP-05a), WP-07, WP-08, WP-09 (after
+- **Wave 1** (4 to 6 weeks): WP-04, WP-05, WP-06 (after WP-05b), WP-07, WP-08, WP-09 (after
   WP-04).
   WP-08's hardware runner unblocks the integration acceptance of every later WP; start its
   owner action at once.
@@ -1292,6 +1397,7 @@ merged pull request).
 | U-01 | No distributable package | Medium | WP-15 |
 | P57-1 | Clock offset ignores the round trip; steps correct clocks back | Medium | WP-04 |
 | P57-3 | No clock check with 64 sessions open (with M-07) | Medium | WP-04 |
+| N-02 | The agent's error texts reach the terminal, the app, and `mawd.log` unfiltered | Medium | WP-01 |
 | G-11 | `xdg-open` relies on a deny list | Low | WP-07 |
 | G-12 | Agent port can be taken during a restart | Low | WP-07 |
 | G-13 | Titles and program names unfiltered | Low | WP-01 |
@@ -1323,6 +1429,8 @@ merged pull request).
 | P57-6 | `setClocks` does not skip paused machines | Low | WP-09 |
 | P57-7 | `pauseEnded` waits 2^30 s | Low | WP-09 |
 | P57-8 | Negative tests can pass when a timer fires early | Low | WP-09 |
+| K-08 | Public default arguments that are cancellable async closures; one aborted on macOS 26 (PR #63) | Low | WP-08, WP-13 |
+| T-07 | Processes of a crashed test hold `swift test`'s output | Low | WP-08 |
 | M-06 | One catalog entry; no signed remote catalog | Info | WP-16 |
 | M-08 | Full disk synchronization by default | Info | WP-12 |
 | K-07 | Doc comments are 15 % of the source | Info | WP-13 |
