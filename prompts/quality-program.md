@@ -982,12 +982,17 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    - Jobs on the runner run only on `push` to branches of this repository, on `schedule`, and
      on `workflow_dispatch`; never on `pull_request` or `pull_request_target`. A pull request
      from a fork runs the workflow file from the fork, so an `if:` condition in it protects
-     nothing, while only collaborators can push to this repository's branches.
+     nothing, while only collaborators can push to this repository's branches. Nor on the
+     branches that Dependabot creates (WP-03, item 2): the runner's jobs set
+     `branches-ignore: ['dependabot/**']` on `push`.
    - **Owner action:** in the repository settings, require approval for workflow runs from
      outside contributors.
-   - Define the smoke set as a tag (`.tags(.securitySmoke)`) that includes every integration
-     test named in `docs/security.md` and one boot test; it must run in under 10 minutes on
-     every push to a branch of this repository. Run the full integration suite nightly.
+   - Define the smoke set as a group of `scripts/test-groups.sh`, listed by suite and test as
+     the groups of decision record 0018 are, since the pinned toolchain's `swift test` cannot
+     select tests by tag; move to a tag once it can. The group includes every integration test
+     named in `docs/security.md` and one boot test; it must run in under 10 minutes on every
+     push to a branch of this repository. A CI check fails when a test that `docs/security.md`
+     names is missing from the group. Run the full integration suite nightly.
 2. **T-02.** Replace waits in tests, file by file, worst first, with event-based waits. Track
    the count in the pull request; the target is at most 50 (R4.3). Add a weekly job that runs
    each test three times and posts the differences.
