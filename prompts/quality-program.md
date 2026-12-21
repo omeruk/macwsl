@@ -533,7 +533,8 @@ the window title unfiltered (`WindowModel.updateWindowTitle()` and the views nam
 `known-limitations.md`).
 
 **Verify first.** Confirm that SwiftTerm's `openDefaultLink` passes any scheme to
-`NSWorkspace.open` in the pinned SwiftTerm version. Write the failing tests below first.
+`NSWorkspace.open` in the pinned SwiftTerm version (1.20.0 at `238849a`). Write the failing
+tests below first.
 
 **Required changes.**
 
@@ -549,13 +550,19 @@ the window title unfiltered (`WindowModel.updateWindowTitle()` and the views nam
      lock, as reported by the daemon through `MawClient`.
    - In a local pane, only the setting applies.
    - Every accepted write shows a transient notice in the pane with the byte count.
-3. OSC 8: open only `http`, `https`, `mailto`, and `file` URLs. A `file` URL goes through the
-   shared refused-type check. In a Linux pane its path is a guest path: translate it with the
-   rule that the daemon applies to `open` (`MacShareScope`; decision record 0029, decision 13),
-   from the share that the machine started with, and refuse it otherwise. Move `MacShareScope`
-   with the policy of item 1, since the app cannot import `MawDaemonKit`. When the visible
-   text differs from the URL's host, show the full URL and ask before opening. In a Linux pane,
-   obey the interop switch and the screen lock.
+3. Links: SwiftTerm 1.20.0 reports both OSC 8 links and the implicit links that it finds in the
+   text (URLs and file paths; `linkReporting` is `.implicit` by default) through
+   `requestOpenLink(source:link:params:)`, which carries the link and the OSC 8 parameters but
+   not the visible text. Apply the policy to both kinds: open only `http`, `https`, `mailto`,
+   and `file` URLs, and treat a link without a scheme as a path, that is as a `file` URL. A
+   `file` URL goes through the shared refused-type check. In a Linux pane its path is a guest
+   path: translate it with the rule that the daemon applies to `open` (`MacShareScope`;
+   decision record 0029, decision 13), from the share that the machine started with, and
+   refuse it otherwise. Move `MacShareScope` with the policy of item 1, since the app cannot
+   import `MawDaemonKit`. Since the callback does not carry the visible text, ask before
+   opening every OSC 8 link, and show its full URL; an implicit link is its own visible text
+   and opens without the question. In a Linux pane, both kinds obey the interop switch and the
+   screen lock.
 4. Pass titles, working directories, and program names through `DisplayableText.make` with a
    256-byte limit at every place they are shown.
 
@@ -567,7 +574,8 @@ the window title unfiltered (`WindowModel.updateWindowTitle()` and the views nam
 - `osc8FileURLToACommandFileIsRefused`
 - `osc8CustomSchemeIsRefused`
 - `osc8GuestPathOutsideTheShareIsRefused`
-- `osc8MismatchedTextAsksFirst`
+- `osc8LinkAsksFirst`
+- `implicitPathOutsideTheShareIsRefused`
 - `titleWithRightToLeftOverrideIsFiltered`
 
 **Acceptance.** All tests pass in CI's "Terminal app" job. `docs/security.md` gains an entry
