@@ -216,7 +216,8 @@ request or in CI.
   times and reports differences).
 - **R4.3** At most 50 `sleep` or `Task.sleep` calls in `Tests/`, each a timeout bound, not a
   wait.
-- **R4.4** Branch coverage of at least 90 % for `MawProtocol`, `DialBackGate`, `InteropCaller`,
+- **R4.4** Region coverage, as `llvm-cov export` reports it for Swift, whose coverage data has
+  no branch counts, of at least 90 % for `MawProtocol`, `DialBackGate`, `InteropCaller`,
   `MacOpener`, `MacClipboard`, `SessionGate`, and the `macShareFolders` checks of WP-05a,
   reported on every pull request.
 - **R4.5** Unit tests run in CI on every macOS version the project supports (14, 15, and 26,
@@ -1010,8 +1011,10 @@ folder can still change them, so maw reports the switches as not guaranteed unde
      (small refactors; keep the macOS parts in `MawDaemonKit`).
    - Seed corpora from the existing tests.
    - Weekly 30 minutes per target; every crash becomes a regression test.
-5. **T-05.** `swift test --enable-code-coverage` and `llvm-cov export`; report branch coverage
-   for the modules in R4.4 on each pull request; fail when a listed module drops below 90 %.
+5. **T-05.** `swift test --enable-code-coverage` and `llvm-cov export`; report region coverage,
+   as `llvm-cov export` reports it for Swift, whose coverage data has no branch counts, for the
+   modules in R4.4 on each pull request; fail when a listed module drops below 90 %. The plan
+   checks this with the pinned toolchain first.
 6. **K-01.** Weekly `swift test --sanitize=thread`. Add `scripts/check-concurrency-escapes.sh`
    for R3.1 and run it in CI.
 7. **U-04.** Soak tests as a manual-dispatch workflow on the hardware runner:
