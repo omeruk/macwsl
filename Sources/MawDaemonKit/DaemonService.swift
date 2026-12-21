@@ -796,7 +796,8 @@
             case .busy(let obstacle):
                 return obstacle.description
             case .unclear(let error), .unanswered(let error):
-                var text = error.description
+                // The error can hold the agent's own text, which the guest chooses.
+                var text = DisplayableText.make(error.description, replacement: "?", byteLimit: 500)
                 if text.hasSuffix(".") { text.removeLast() }
                 // The agent's errors begin with "The"; other text keeps its case.
                 if text.hasPrefix("The ") { text = "the " + text.dropFirst(4) }

@@ -100,6 +100,43 @@ import Testing
         }
     }
 
+    /// An error can hold the agent's own text, which the guest chooses: the refusal shows it
+    /// without control characters and with at most 500 bytes of it, for an agent that answered
+    /// with an error (`unclear`) as for one that did not answer (`unanswered`).
+    @Test(arguments: [true, false])
+    func aGuestsTextIsShownSafely(answered: Bool) async throws {
+        let text =
+            "x\u{1B}]52;c;aGk=\u{07}\u{1B}[2J\nINJECTED" + String(repeating: "a", count: 600)
+        let answer: StopAnswer
+        if answered {
+            answer = await StopAnswerTests.answer(.error(AgentError(.commandNotFound, text)))
+            guard case .unclear = answer else {
+                Issue.record("\(answer)")
+                return
+            }
+        } else {
+            answer = .unanswered(.guestAgentUnavailable(reason: text))
+        }
+        let running = try await Running(answering: answer)
+        defer { running.client.close() }
+        do {
+            try await running.stop(.terminate, force: false)
+            Issue.record("the stop was not refused")
+        } catch {
+            guard case .stopRefused(let busy, _) = error as? MawError,
+                let reason = busy.first?.reason
+            else {
+                Issue.record("\(error)")
+                return
+            }
+            let prefix = "maw could not tell whether it is busy: "
+            #expect(reason.hasPrefix(prefix))
+            #expect(reason.dropFirst(prefix.count).utf8.count <= 500)
+            #expect(!reason.unicodeScalars.contains { $0.properties.generalCategory == .control })
+        }
+        #expect(running.machine.stopCalls == 0)
+    }
+
     @Test(arguments: Stop.allCases)
     func aGuestThatIsNotBusyStopsWithoutForce(_ stop: Stop) async throws {
         let running = try await Running(answering: .notBusy)
