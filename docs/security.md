@@ -82,6 +82,12 @@ code signing requirement
   can also list the installed distributions with the state of each machine and the default
   (`listDistributions`). The listing changes nothing, and it shows only what that user can
   already read in the distributions directory and with `status`.
+- Since interface version 17, `terminate` and `shutdown` carry `force`, and `mawd install` and
+  `mawd uninstall` send the same `shutdown`. Without `force`, the daemon does not stop a busy
+  distribution and replies with `stopRefused`, whose reasons hold text from the guest, made safe
+  as "What the guest says about a stop" describes. Any peer that the peer check accepts can send
+  `force`, as `maw --force` does, so the refusal guards against stopping a busy guest by
+  mistake; it is not a boundary.
 - **`watchDistributions`.** The request is available to every peer that the peer check accepts.
   It reveals what `status` and `listDistributions` reveal, and the figures. The number of
   watchers does not change how often the daemon samples, a connection has at most one watch

@@ -174,7 +174,8 @@ change:
   cannot answer for its inhibitors, so it counts as busy: it is not stopped when it is idle, and
   `maw --terminate`, `maw --shutdown`, the app's Stop, `mawd install`, and `mawd uninstall` stop it
   only with `--force` or the app's "Stop Anyway". So does a guest whose agent does not answer.
-- The guest protocol is version 14 and the daemon interface version 16, and the kernel changes,
-  so `maw`, `mawd`, the app, and the guest files are installed together.
+- Pull request (a) of WP-00 (#59) made the guest protocol version 14 and the daemon interface
+  version 16, and changed the kernel, so `maw`, `mawd`, the app, and the guest files were
+  installed together; #61 later made the guest protocol version 15.
 - Decision 10 changes the daemon interface to version 17; the guest protocol stays at 15, and no
   guest file changes, so `maw`, `mawd`, and the app are installed together.
