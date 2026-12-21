@@ -992,7 +992,8 @@ folder can still change them, so maw reports the switches as not guaranteed unde
      select tests by tag; move to a tag once it can. The group includes every integration test
      named in `docs/security.md` and one boot test; it must run in under 10 minutes on every
      push to a branch of this repository. A CI check fails when a test that `docs/security.md`
-     names is missing from the group. Run the full integration suite nightly.
+     names is missing from the group. Run the full integration suite nightly; on how many
+     macOS versions is owner question 1.
 2. **T-02.** Replace waits in tests, file by file, worst first, with event-based waits. Track
    the count in the pull request; the target is at most 50 (R4.3). Add a weekly job that runs
    each test three times and posts the differences.
@@ -1019,11 +1020,21 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    - 7 days of a scripted workload.
 
    Record memory, descriptors, and threads of `mawd` and each VM process every minute, and
-   fail on monotonic growth.
+   fail on monotonic growth. Where the soak runs is owner question 2.
 8. **R1.2.** List every `precondition`, `fatalError`, `try!`, and force unwrap in `Sources/`,
    each with the reason it is not reachable from outside input, or replace it. Add
    `scripts/check-crash-sites.sh`, which fails on any site that is not in the list, and run it
    in CI.
+
+**Owner questions.**
+
+1. One Mac runs one macOS version, so integration tests on two macOS versions nightly (R4.5)
+   need a second hardware runner. Add one (owner action), with R4.5 unchanged; or change R4.5
+   to integration tests nightly on one macOS version, and on the oldest supported version
+   before each release (WP-15)?
+2. The soak tests of item 7 (R4.6) take the runner for up to 7 days, during which item 1 needs
+   it for every push. Run them on a second runner; or in windows that the owner sets, during
+   which push jobs wait and R4.1's 10 minutes do not apply?
 
 ---
 
