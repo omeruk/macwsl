@@ -910,7 +910,7 @@ folder can still change them, so maw reports the switches as not guaranteed unde
 
 ### WP-06: Trust profiles at installation
 
-- **Wave:** 1, after WP-05a.
+- **Wave:** 1, after WP-05b, which adds `macShare` to `distro.json`.
 - **Closes:** G-01 part 2. Rubric: R2.1.
 - **Size:** 300–450 lines.
 
@@ -926,7 +926,12 @@ folder can still change them, so maw reports the switches as not guaranteed unde
    option, use the owner's default (owner question 1). The description of `folders` says that
    the guest can still run code on the Mac through a shared folder: git hooks and settings in a
    repository, build scripts, and editor settings that a Mac program later runs.
-2. The profile is written to the ordinary settings files.
+2. The profile is written to the new distribution's `distro.json` (`interop`, and `macShare`
+   from WP-05b). maw never writes `~/.mawconfig`. The folders that `folders` names need a place
+   per distribution too: add them to `distro.json` with `macShare`, in WP-05b or here, and the
+   plan states which. `forwardGuestLoopback` applies to every distribution: for `isolated`,
+   add a per-distribution `localhostForwarding` to `distro.json` as WP-05b adds `macShare`, or
+   leave forwarding out of the profile and say so in its description (owner question 2).
 3. Do not build an exclusion list for `full`. A share holds folders only, so files directly in
    the home folder (`~/.zshrc`) cannot be left out, and every list of risky folders misses some
    (`~/.config`, `~/.vscode`). G-11 replaces a deny list for the same reason.
@@ -937,6 +942,8 @@ folder can still change them, so maw reports the switches as not guaranteed unde
 **Owner questions.**
 
 1. Default profile without a terminal: `full` (compatible) or `folders` (safer)?
+2. `isolated` and `localhost` forwarding (item 2): add a per-distribution `localhostForwarding`
+   to `distro.json`, or leave forwarding out of the profile?
 
 ---
 
@@ -1287,7 +1294,7 @@ U-06 (Apple Silicon and macOS 14 or later only) needs no change.
 - Work packages run one at a time: `CLAUDE.md` allows one phase at a time, and the Mac has one
   test daemon for integration tests. The waves set the priority.
 - **Wave 0** (about 2 weeks): WP-00 first, then WP-01, WP-02, WP-03.
-- **Wave 1** (4 to 6 weeks): WP-04, WP-05, WP-06 (after WP-05a), WP-07, WP-08, WP-09 (after
+- **Wave 1** (4 to 6 weeks): WP-04, WP-05, WP-06 (after WP-05b), WP-07, WP-08, WP-09 (after
   WP-04).
   WP-08's hardware runner unblocks the integration acceptance of every later WP; start its
   owner action at once.
