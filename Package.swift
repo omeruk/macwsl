@@ -21,6 +21,9 @@ let package = Package(
         // MawXPC holds the interface's types, such as DistributionList and SessionEnded.
         .library(name: "MawXPC", targets: ["MawXPC"]),
         .library(name: "MawClient", targets: ["MawClient"]),
+        // The checks of a Mac file that a guest or a terminal asks to open, which the daemon and
+        // the terminal app share (docs/decisions/0032-mac-file-checks.md).
+        .library(name: "MawMacFiles", targets: ["MawMacFiles"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
@@ -50,6 +53,9 @@ let package = Package(
         .target(name: "MawTerminalIO", dependencies: ["MawCore", "MawProtocol"]),
         // The client side of the daemon's interface, for maw and later the terminal app.
         .target(name: "MawClient", dependencies: ["MawCore", "MawProtocol", "MawXPC"]),
+        // The inspection of a Mac file that a guest or a terminal asks to open, for mawd and the
+        // terminal app (docs/decisions/0032-mac-file-checks.md).
+        .target(name: "MawMacFiles", dependencies: ["MawCore", "MawProtocol", "CMawSystem"]),
         // Error reporting shared by the maw and mawd command lines.
         .target(
             name: "MawCommandLine",
@@ -57,7 +63,9 @@ let package = Package(
         ),
         .target(
             name: "MawDaemonKit",
-            dependencies: ["MawCore", "MawProtocol", "MawVirtualization", "MawXPC"]
+            dependencies: [
+                "MawCore", "MawProtocol", "MawVirtualization", "MawXPC", "MawMacFiles",
+            ]
         ),
         .executableTarget(
             name: "maw",
@@ -131,6 +139,8 @@ let package = Package(
                 "MawTestSupport",
             ]
         ),
+        .testTarget(
+            name: "MawMacFilesTests", dependencies: ["MawMacFiles", "MawCore", "MawProtocol"]),
         .testTarget(
             name: "MawXPCTests", dependencies: ["MawXPC", "MawCore", "MawProtocol", "CMawSystem"]),
         .testTarget(

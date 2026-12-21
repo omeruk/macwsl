@@ -1,7 +1,6 @@
-import MawCore
 import Testing
 
-@testable import MawDaemonKit
+@testable import MawCore
 
 /// The Mac paths that a machine's guest may reach (docs/decisions/0029-settings.md,
 /// decision 13).

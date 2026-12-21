@@ -5,7 +5,7 @@ import MawProtocol
 import Testing
 import UniformTypeIdentifiers
 
-@testable import MawDaemonKit
+@testable import MawMacFiles
 
 /// docs/decisions/0026-clipboard-and-open.md, decision 4, against the type database of the
 /// Mac that runs the tests.

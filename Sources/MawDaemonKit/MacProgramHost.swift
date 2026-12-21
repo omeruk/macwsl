@@ -2,6 +2,7 @@
     import CMawSystem
     import Darwin
     import MawCore
+    import MawMacFiles
     import MawProtocol
     import MawVirtualization
     import os
