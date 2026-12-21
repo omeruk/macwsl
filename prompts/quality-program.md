@@ -646,7 +646,12 @@ CSRF). The threat model names only other local users.
    whose default list is owner question 2. Agents MUST NOT put a port in the default list that
    the owner has not chosen.
 5. `docs/security.md`, "`localhost` forwarding": add the browser threat (DNS rebinding,
-   cross-site requests to `localhost`) and the new defaults.
+   cross-site requests to `localhost`) and the new defaults. `README.md`'s VS Code section,
+   way (a), has the ssh server listen on port 2222 of the guest's `127.0.0.1`, which the new
+   default no longer forwards. WP-02b changes way (a) to listen on `0.0.0.0:2222` for that port
+   alone, and says that the port is then also reachable on the guest's NAT address by every
+   user of the Mac; or it tells the user to set `forwardGuestLoopback = true`. The plan
+   verifies the `sshd` configuration and states the choice (owner question 3).
 6. Add the missing entry points: the LaunchAgent plist and `launchctl` registration (SR-M-3),
    and WP-01's escape sequences once merged.
 7. Add `scripts/check-security-entries.sh` for the entry format that R2.4 defines: every `###`
@@ -664,6 +669,8 @@ CSRF). The threat model names only other local users.
 2. The default `blockedPorts`: the review suggests 2375 and 2376 (Docker), 6379 (Redis), 9200
    (Elasticsearch), and 11211 (memcached). Blocking database ports by default breaks setups
    that WSL users expect to work. Which list?
+3. `README.md`'s VS Code way (a) with `forwardGuestLoopback = false` (item 5): the ssh server
+   listens on `0.0.0.0:2222`, or the user sets `forwardGuestLoopback = true`?
 
 ---
 
