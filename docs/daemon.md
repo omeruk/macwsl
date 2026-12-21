@@ -75,6 +75,8 @@ stopped ──openSession──▶ starting ──agent answers info──▶ ru
   Several distributions stop at the same time.
 - **Terminate.** `maw --terminate <name>` stops one distribution's machine the same way (see
   "Terminating one distribution").
+- **A busy guest.** Without `--force`, `maw --terminate` and `maw --shutdown` stop nothing while
+  a guest that they would stop is busy or cannot say (see "Refusing to stop a busy guest").
 - **Failure.** A machine that fails to start reports the error to every waiting request and
   stays stopped. A machine that stops on its own, or with an error, is marked stopped, its
   sessions end with the reason, and the next session starts it again. A guest that powers off
@@ -289,6 +291,26 @@ in docs/security.md, "Rosetta").
   whether Intel binary translation is part of macOS; and the distributions in `RosettaFailures`
   that are still installed. A daemon started with `--without-rosetta` sends none.
 
+### Refusing to stop a busy guest
+
+`terminate(name, force:)` and `shutdown(force:)` carry `force`
+([0031](decisions/0031-stopping-a-busy-guest.md), decision 10). Without it, the daemon, in the
+same request:
+
+1. waits for the starts in progress when the request arrives, and asks nothing meanwhile; it logs
+   `<machine>: its start is awaited before it is asked whether it is busy` for each;
+2. sends `stopReadiness` to every running machine that the request names at once, each with 500
+   ms: for `terminate` the named distribution, for `shutdown` every machine;
+3. stops them as `terminate` and `shutdown` always did, as soon as the last answer is "not busy".
+
+If one is busy, or its agent answered with an error or not within the 500 ms, nothing is stopped,
+`mawd.log` notes `stop refused: <name>: <reason>`, and the reply is `failure(stopRefused)`. It
+names each such distribution in the order of the names, with the reason, for example `a package
+operation is running (/var/lib/dpkg/lock-frontend is locked)` or `maw could not tell whether it
+is busy: ...`, and suggests `--force` with its risk. With `force`, nothing is asked. A machine
+whose start began after step 1 is not asked if it is still starting at step 2: the stop waits for
+its start and stops it. Decision 10 of the record states what the order does not guarantee.
+
 ### Terminating one distribution
 
 `maw --terminate <name>` sends `terminate(name)`; launchd starts the daemon if it is not
@@ -302,6 +324,9 @@ with the reason `maw --terminate was run`. By the machine's state:
 | Stopping | The request waits for that stop. | false |
 | Starting | The request waits for the start to finish, and then continues as for Running. If the start fails, the machine is stopped already. | true, or false after a failed start |
 | Running | The idle timer is cancelled, every lease ends and its client receives `sessionEnded` with the reason, and the machine stops as on `shutdown`: a clean shutdown through the guest agent, or through the guest's power key if the agent cannot be asked, and a forced stop after 100 seconds (`VirtualMachine.stop(within:)`). | true |
+
+Before that, without `--force`, the daemon asks the machine whether it may be stopped, and a busy
+one is not stopped (see "Refusing to stop a busy guest").
 
 The daemon replies `terminated` once the machine has stopped, and `maw` prints nothing, or after
 5 seconds, on standard error, that it waits. Other
@@ -550,7 +575,8 @@ The order of precedence, from lowest to highest: the defaults, the file, a distr
 running distribution's `/etc/maw.conf` can only turn features off ([0030](decisions/0030-guest-settings-and-lifecycle.md)).
 The provisioning machine of an installation, an export, or an import reads no settings.
 - **SIGTERM.** On SIGTERM (from launchd, `mawd install`, or `mawd uninstall`), SIGINT, or
-  SIGHUP, it stops every machine cleanly before it exits. launchd gives it 110 seconds
+  SIGHUP, it stops every machine cleanly before it exits, without asking whether a guest is busy
+  ([known limitations](known-limitations.md)). launchd gives it 110 seconds
   (`ExitTimeOut`), more than the 100 that a distribution may take. From the signal on, no
   machine starts: a request for a session fails with `machineStopped`.
 - **The end of the Mac's session.** At a logout, a restart, or a shutdown of the Mac, launchd ends
@@ -580,12 +606,33 @@ how phase 13 moves to it.
 | `ProcessType` | `Interactive` |
 | `ExitTimeOut` | 110 seconds, from SIGTERM until launchd kills the daemon |
 
+- **A running daemon is asked first.** When launchd has loaded the agent and its daemon runs, `mawd
+  install` and `mawd uninstall` first send it `shutdown(force:)`, before they write a file or change
+  what launchd has loaded, and say on standard error after 5 seconds that they wait. Without
+  `--force`, its refusal (`stopRefused`), or any failure to ask it, such as a daemon of another
+  interface version, ends the command with nothing changed; the failure is reported as
+  `daemonNotAsked`, whose suggestion is `maw --shutdown` with the build that installed the running
+  daemon, then `--force`. With `--force`, they send the forced shutdown, and leave a daemon that
+  cannot be asked to the SIGTERM of `launchctl bootout`. The request ends after **210 seconds**
+  (`StopLimits.daemonAnswer`) with `daemonStopUnanswered`, "The maw daemon did not answer within 210
+  seconds. It may still be stopping its distributions.", not with `daemonNotAsked`, since the daemon
+  had the request; so is a connection lost during the request (`daemonConnectionLost`). A daemon
+  that does not answer `hello` within the 210 seconds did not have it, and counts as not asked. A
+  `mawd` whose own signature the daemon refuses reports `clientSignatureRejected`, whose fix is
+  `scripts/sign-dev.sh`. A daemon that runs without launchd, such as one started by hand with `mawd
+  serve`, is not asked, as before. The sessions that the shutdown ends report `maw --shutdown was
+  run`. A distribution that a session starts after the shutdown and before `bootout` is stopped by
+  the SIGTERM without being asked. The 210 seconds lie above the sum of the code's limits for one
+  machine: a start in progress (up to 10 seconds for its disk, the agent's 30, and a failed start's
+  own stop of 10), a start that begins meanwhile (40), the questions (0.5), and the stop (100),
+  190.5 seconds in all. `VirtualMachine.start()` has no limit of its own, so a start that hangs
+  inside it is not covered ([0031](decisions/0031-stopping-a-busy-guest.md), decision 10).
 - `mawd install` is idempotent. When the agent is already loaded, it replaces the plist and
   restarts the daemon (`launchctl bootout`, then `bootstrap`), so that a rebuilt `mawd` takes
   effect. Between the two, it waits until launchd has removed the previous job, which launchd
   keeps until the daemon has exited, for up to 130 seconds of time that the Mac is awake.
-- `mawd uninstall` asks a running daemon to stop its machines, unloads the agent, and removes
-  the plist and the lock file.
+- `mawd uninstall` asks a running daemon to stop its machines, as above, unloads the agent, and
+  removes the plist and the lock file.
 
 ## The XPC interface
 
@@ -595,7 +642,7 @@ Every message is an XPC dictionary (`Sources/MawXPC/InterfaceCoding.swift`):
 
 | Key | Type | Content |
 |-----|------|---------|
-| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **16**. This key never changes. |
+| `interfaceVersion` | uint64 | `DaemonInterface.version`, currently **17**. This key never changes. |
 | `body` | data | the message, JSON-encoded from the `Codable` types in `Sources/MawXPC/DaemonInterface.swift` |
 | `descriptor` | fd | only in `sessionOpened`, the guest agent connection, and in `export`, the file or standard output that `maw --export` opened |
 
@@ -611,7 +658,7 @@ there is no negotiation.
 | `hello(clientVersion)` | `welcome(DaemonInfo)` | The first request on every connection. `DaemonInfo` holds the daemon's maw version, process ID, and interface version. |
 | `openSession(MachineID?)` | `sessionOpened(SessionInfo)` plus `descriptor` | Starts the machine if needed and has its guest agent dial a connection (see "Opening a session"); `nil` is the default distribution's machine. The client owns the descriptor and runs the guest protocol over it with `GuestAgentClient`. `SessionInfo` names the machine and, from interface version 12, the settings' warnings when this request started it (`settingsWarnings`), which `maw` prints on standard error, and, from interface version 13, the machine's share (`share`, a `MacShareState`: the mode and the shared folders, and, from interface version 14, whether `/etc/maw.conf` left it unmounted, `offInGuest`), against which `maw` checks its working directory. |
 | `status` | `status(DaemonStatus)` | The daemon's version, process ID, and uptime, whether it may run virtual machines, and each machine with its state, uptime, CPUs, memory, and session count, and from interface version 13 the share it started with (`share`), and from interface version 16 the packages that dpkg reported unfinished after its start (`unfinishedPackages`: their number and at most 16 names). From interface version 12, also `SettingsStatus`: the file's name in messages, its warnings and errors as read for the reply, and the running distributions whose machine started with other settings, and, from interface version 13, whether the switches hold (`switches`, a `SwitchesState`; `nil` while the file has errors); `nil` from a daemon that reads no file. From interface version 11, also `RosettaStatus`: Rosetta's availability, asked for each reply, whether Intel binary translation is part of macOS, and the distributions that started without Rosetta's share at their last start. |
-| `shutdown` | `shutdownComplete(ShutdownSummary)` | Stops every machine and ends its sessions. Returns once they have stopped. |
+| `shutdown(force:)` | `shutdownComplete(ShutdownSummary)` | Stops every machine and ends its sessions. Returns once they have stopped. Without `force`, from interface version 17, it first asks the running machines and stops none if one is busy (`failure(stopRefused)`, see "Refusing to stop a busy guest"). |
 | `install(InstallRequest)` | `installed(InstallSummary)` | Installs a distribution. The reply comes when the installation has finished; meanwhile the daemon sends `installProgress` events. `InstallRequest` holds the catalog name, an optional name to install under, the user, the password as a `Secret`, and the Mac's locale. |
 | `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. From interface version 12, `checkInstall`, `install`, and `import` fail with `invalidSettings` while the settings have errors. |
 | `cancel` | `cancelled(wasRunning:)` | Cancels this connection's installation, export, or import, and replies once its traces are removed; the operation's own reply is then `failure(installationCancelled)`, `failure(exportCancelled)`, or `failure(importCancelled)`. An installation or an import that has already registered the distribution finishes instead, and `wasRunning` is false; so is it for one that had already ended, successfully or not. The daemon sends the installation's own reply before this one, but in `maw` the two replies resume different tasks, which run in either order. When `wasRunning` is false, `maw` therefore waits up to 500 ms for the installation's reply and reports what it says: installed, or the failure. Without the reply, it reports that whether the distribution was installed is not known (`installationOutcomeUnknown`). |
@@ -619,7 +666,7 @@ there is no negotiation.
 | `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`), atomically; from interface version 12, `true` is stored as well, so that it holds whatever the settings say. It starts no machine; turning it off ends the distribution's running Mac programs. The reply carries the stored spelling. Interface version 10. |
 | `setRosetta(DistroName, enabled:)` | `rosettaSet(DistroName, enabled:)` | The same for Rosetta (`rosetta` in `distro.json`), from the machine's next start. Interface version 12. |
 | `setDefault(DistroName)` | `defaultSet(DistroName)` | Resolves the name (see "Machines") and records the stored spelling in `state.json`, which is written atomically. The reply carries the stored spelling. It starts no machine. |
-| `terminate(DistroName)` | `terminated(TerminateSummary)` | Resolves the name and stops that one machine (see "Terminating one distribution"). The reply comes once the machine has stopped. `TerminateSummary` holds whether this request stopped the machine and how many sessions ended. |
+| `terminate(DistroName, force:)` | `terminated(TerminateSummary)` | Resolves the name and stops that one machine (see "Terminating one distribution"); without `force`, from interface version 17, only if it is not busy. The reply comes once the machine has stopped. `TerminateSummary` holds whether this request stopped the machine and how many sessions ended. |
 | `checkUnregister(DistroName)` | `unregisterPossible(DistroName)` | Resolves the name and checks that no operation holds it. `maw --unregister` sends it before its question, so that a name that is not installed fails without one and the question shows the stored spelling. |
 | `unregister(DistroName)` | `unregistered(UnregisterSummary)` | Removes the distribution (see "Removing a distribution"). The reply comes once it is no longer installed. `UnregisterSummary` holds the stored name, the new default if the removed distribution was the default, and how many sessions ended. |
 | `checkExport(DistroName)` | `exportPossible(DistroName)` | Resolves the name and checks that no operation holds it and that its machine is stopped. `maw --export` sends it before it creates the file, so that a refused export creates none. |
@@ -645,6 +692,8 @@ needs the space. Version 8 adds `macShare` to each distribution's figures
 ([decision record 0021](decisions/0021-mac-share.md)). Version 9 adds `forwarding` to each
 distribution's figures ([decision record 0023](decisions/0023-localhost-forwarding.md)).
 Versions 10 to 14 are noted in the rows above. Version 15 adds `simulateSleep` and its reply.
+Version 17 adds `force` to `shutdown` and `terminate`, and the errors `stopRefused`,
+`daemonNotAsked`, and `daemonStopUnanswered`.
 
 **Events** (daemon to client, without a request):
 
@@ -659,8 +708,11 @@ Versions 10 to 14 are noted in the rows above. Version 15 adds `simulateSleep` a
   `failure(daemonVersionMismatch)`, and any request before `hello` with
   `failure(daemonProtocolError)`.
 - **The client** checks the version of every reply first. A mismatch fails with
-  `daemonVersionMismatch`, whose suggested fix is to run `mawd install` again, so that launchd
-  runs the daemon from the same build as the client.
+  `daemonVersionMismatch`, whose suggested fix, for a client newer than the daemon, is to run `mawd
+  install --force` from the client's build, so that launchd runs the daemon from the same build as
+  the client. `--force`, because the new `mawd` cannot ask a daemon of another version whether a
+  distribution is busy; README.md's update procedure stops the distributions first. An older client
+  is told to use the `maw` of the daemon's build instead.
 
 ### Installing distributions
 
@@ -913,7 +965,8 @@ every failure to a `MawError`:
 | launchd refused the connection although the agent is loaded | `daemonUnreachable` |
 | The daemon exited before it answered `hello` | `daemonUnreachable` |
 | The daemon exited, or closed the connection, during a request or a session | `daemonConnectionLost` |
-| The interface versions differ | `daemonVersionMismatch`, fix: `mawd install` |
+| The interface versions differ | `daemonVersionMismatch`, fix: `mawd install --force` when the client is newer, the daemon's build's `maw` when it is older |
+| `mawd install` or `mawd uninstall` had no answer to its shutdown within 210 seconds | `daemonStopUnanswered`, which says that the daemon may still be stopping its distributions |
 | This process is not signed as the daemon requires | `clientSignatureRejected`, fix: `scripts/sign-dev.sh` |
 
 The daemon-related errors point to `~/Library/Logs/maw/mawd.log`. An interrupted connection is

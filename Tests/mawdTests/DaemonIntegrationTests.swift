@@ -241,7 +241,7 @@ struct DaemonIntegrationTests {
     @Test func shutdownEndsAnActiveSession() async throws {
         let session = try maw.start(["-d", distribution, "-e", "sleep", "100"])
         try await maw.waitForSessions(1)
-        let shutdown = try await maw.run(["--shutdown"])
+        let shutdown = try await maw.run(["--shutdown", "--force"])
         #expect(shutdown.status == 0, "\(shutdown.standardError)")
 
         let result = await session.waitForExit(timeout: .seconds(30))
@@ -295,7 +295,7 @@ struct DaemonIntegrationTests {
     /// daemon on the next request.
     @Test func survivesTheDaemonBeingKilled() async throws {
         // Start from a stopped machine, so that its process is the only new one.
-        #expect(try await maw.run(["--shutdown"]).status == 0)
+        #expect(try await maw.run(["--shutdown", "--force"]).status == 0)
         let before = IntegrationTests.virtualMachineProcesses()
         let session = try maw.start(["-d", distribution, "-e", "sleep", "100"])
         try await maw.waitForSessions(1)

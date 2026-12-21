@@ -37,7 +37,7 @@ extension SessionCoreIntegrationTests {
         @Test func measuresANewSessionInAStoppedDistribution() async throws {
             var times: [Double] = []
             for _ in 0..<5 {
-                let stopped = try await maw.run(["--terminate", maw.distribution])
+                let stopped = try await maw.run(["--terminate", maw.distribution, "--force"])
                 #expect(stopped.status == 0, "\(stopped.standardError)")
                 try await Task.sleep(for: .seconds(2))
                 times.append(try await timeToPrompt())

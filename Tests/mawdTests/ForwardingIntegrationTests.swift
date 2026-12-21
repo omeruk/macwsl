@@ -115,7 +115,7 @@ struct ForwardingIntegrationTests {
         defer { keeper.signal(SIGTERM) }
         server = try await maw.startServer(host: "0.0.0.0", port: port)
         #expect(try await MawIntegration.waitUntil(url, answers: true))
-        let terminated = try await maw.run(["--terminate", maw.distribution])
+        let terminated = try await maw.run(["--terminate", maw.distribution, "--force"])
         #expect(terminated.status == 0)
         #expect(try await MawIntegration.httpStatus(url) == nil)
         #expect(MawIntegration.refuses(port))
@@ -168,7 +168,7 @@ struct ForwardingIntegrationTests {
             #expect(try await MawIntegration.httpStatus("http://127.0.0.1:\(port)/bytes/1") == 200)
             await maw.stopServer(other)
             await maw.stopServer(first)
-            _ = try await maw.run(["--terminate", second])
+            _ = try await maw.run(["--terminate", second, "--force"])
         }
     }
 
@@ -275,7 +275,7 @@ struct ForwardingIntegrationTests {
             // 4 MiB arrive, and then the client stops reading, which holds the server back.
             let early = try #require(client).read(atLeast: 4 << 20)
             #expect(early == nil, "\(early.map { "\($0)" } ?? "")")
-            let terminated = try await maw.run(["--terminate", maw.distribution])
+            let terminated = try await maw.run(["--terminate", maw.distribution, "--force"])
             #expect(terminated.status == 0, "\(terminated.standardError)")
             ending = try #require(client).readToEnd(silence: .seconds(30))
             #expect(try #require(client).received < MawIntegration.transferSize)
@@ -288,7 +288,7 @@ struct ForwardingIntegrationTests {
             let stalled = await server.waitForLine(
                 where: { $0 == "stalled" }, every: .milliseconds(5), timeout: .seconds(60))
             try #require(stalled, "\(server.output)\(server.standardError)")
-            let terminated = try await maw.run(["--terminate", maw.distribution])
+            let terminated = try await maw.run(["--terminate", maw.distribution, "--force"])
             #expect(terminated.status == 0, "\(terminated.standardError)")
             ending = try await outcome.wait(within: .seconds(60))
         }

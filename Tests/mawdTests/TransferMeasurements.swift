@@ -290,7 +290,7 @@ struct TransferMeasurements {
     /// Stops the machine that the installation's last step started, since only a stopped
     /// distribution can be exported.
     func stop(_ name: String) async throws {
-        let result = try await maw.run(["--terminate", name])
+        let result = try await maw.run(["--terminate", name, "--force"])
         try #require(result.status == 0, "\(result.standardError)")
     }
 

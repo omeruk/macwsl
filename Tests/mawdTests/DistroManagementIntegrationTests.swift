@@ -44,7 +44,7 @@ struct DistroManagementIntegrationTests {
             try await maw.withDistribution("list") { second in
                 // Both stopped, and the second one the default.
                 for name in [distribution, second] {
-                    try expectQuietSuccess(try await maw.run(["--terminate", name]))
+                    try expectQuietSuccess(try await maw.run(["--terminate", name, "--force"]))
                 }
                 try expectQuietSuccess(try await maw.run(["--set-default", second]))
                 // The listing is sorted by name, and "<prefix>-list" sorts first.
@@ -76,7 +76,7 @@ struct DistroManagementIntegrationTests {
                 #expect(
                     try await maw.listedNames(["--list", "--running", "--quiet"]) == [second])
 
-                try expectQuietSuccess(try await maw.run(["--terminate", second]))
+                try expectQuietSuccess(try await maw.run(["--terminate", second, "--force"]))
                 #expect(await session.waitForExit(timeout: .seconds(30)).status == 1)
             }
         }
@@ -127,7 +127,7 @@ struct DistroManagementIntegrationTests {
             try await maw.waitForSessions(1, in: second)
             let shutdowns = maw.shutdownLines(of: second).count
 
-            try expectQuietSuccess(try await maw.run(["--terminate", second]))
+            try expectQuietSuccess(try await maw.run(["--terminate", second, "--force"]))
 
             let result = await ended.waitForExit(timeout: .seconds(30))
             #expect(result.status == 1)
@@ -164,7 +164,7 @@ struct DistroManagementIntegrationTests {
         try #require(
             await session.waitForPrompt(user: maw.user, host: host), "\(session.plainOutput)")
 
-        try expectQuietSuccess(try await maw.run(["--terminate", distribution]))
+        try expectQuietSuccess(try await maw.run(["--terminate", distribution, "--force"]))
 
         let status = await session.waitForExit(timeout: .seconds(30))
         #expect(status == 1, "\(session.plainOutput)")
@@ -183,11 +183,11 @@ struct DistroManagementIntegrationTests {
 
     /// `--terminate` of a distribution whose machine is stopped succeeds and boots nothing.
     @Test func terminateOfAStoppedDistributionStartsNothing() async throws {
-        try expectQuietSuccess(try await maw.run(["--terminate", distribution]))
+        try expectQuietSuccess(try await maw.run(["--terminate", distribution, "--force"]))
         #expect(try await maw.machineRow() == "")
         let boots = maw.bootLines(of: distribution).count
 
-        try expectQuietSuccess(try await maw.run(["--terminate", distribution]))
+        try expectQuietSuccess(try await maw.run(["--terminate", distribution, "--force"]))
 
         #expect(try await maw.machineRow() == "")
         #expect(maw.bootLines(of: distribution).count == boots)
@@ -269,7 +269,7 @@ struct DistroManagementIntegrationTests {
                 ["running", "degraded"].contains(booted.lines.first ?? ""),
                 "\(booted.status) \(booted.output)\(booted.standardError)")
             let shutdowns = maw.shutdownLines(of: distribution).count
-            let (status, elapsed) = try await maw.timed(["--terminate", distribution])
+            let (status, elapsed) = try await maw.timed(["--terminate", distribution, "--force"])
             #expect(status == 0)
             // The machine was still running, and this terminate stopped it.
             let shutdown = maw.shutdownLines(of: distribution)

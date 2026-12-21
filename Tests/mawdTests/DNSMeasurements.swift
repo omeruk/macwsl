@@ -106,7 +106,7 @@ struct DNSMeasurements {
         var lookups: [Double] = []
         var sessions: [Double] = []
         for _ in 1...Self.runs {
-            _ = try await maw.run(["--terminate", maw.distribution])
+            _ = try await maw.run(["--terminate", maw.distribution, "--force"])
             try await Task.sleep(for: .seconds(2))
             let started = ContinuousClock.now
             let result = try await maw.session([
@@ -137,7 +137,7 @@ struct DNSMeasurements {
                     try await maw.registerDaemon(["--without-dns"])
                 }
                 _ = try await maw.run(["--status"])
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let started = ContinuousClock.now
                 let session = try maw.interactive(["-d", maw.distribution])

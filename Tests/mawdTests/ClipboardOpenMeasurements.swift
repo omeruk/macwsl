@@ -150,7 +150,7 @@ struct ClipboardOpenMeasurements {
             for interop in [true, false] {
                 try await maw.registerDaemon(interop ? [] : ["--without-interop"])
                 _ = try await maw.run(["--status"])
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let started = ContinuousClock.now
                 let session = try maw.interactive(["-d", maw.distribution])

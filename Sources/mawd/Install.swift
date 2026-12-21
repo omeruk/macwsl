@@ -25,11 +25,17 @@ struct Install: AsyncParsableCommand {
 
     @OptionGroup var settings: DaemonSettings
 
+    @Flag(
+        help: ArgumentHelp(
+            "Replace a running daemon even if a distribution is busy or the daemon cannot be "
+                + "asked.",
+            discussion: "Its distributions are stopped, which can leave packages half-installed."))
+    var force = false
+
     func run() async throws {
         guard let program = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
             throw MawError.launchAgentFailed(reason: "the path of this executable is unknown")
         }
-        let paths = MawPaths()
         let agent = LaunchAgent(
             label: settings.label, program: program.path(percentEncoded: false),
             logDirectory: settings.logDirectoryURL,
@@ -40,29 +46,8 @@ struct Install: AsyncParsableCommand {
             kernelDirectory: settings.kernelDirectoryOverride,
             allowsSimulatedSleep: settings.allowSimulatedSleep,
             clockCheckInterval: settings.clockCheckInterval)
-        let plist = paths.launchAgentFile(label: settings.label)
-
-        do {
-            try FileManager.default.createDirectory(
-                at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(
-                at: agent.logDirectory, withIntermediateDirectories: true)
-            try agent.propertyListData().write(to: plist, options: .atomic)
-        } catch let error as MawError {
-            throw error
-        } catch {
-            throw MawError.launchAgentFailed(
-                reason: "\(plist.path(percentEncoded: false)) could not be written: \(error)")
-        }
-
-        let replaced = try Launchctl.isLoaded(settings.label)
-        if replaced {
-            // The daemon receives SIGTERM and stops its machines cleanly first. launchd keeps
-            // the job until the daemon has exited, and refuses to load it again before that.
-            try Launchctl.bootout(settings.label)
-            try await Launchctl.waitUntilRemoved(settings.label)
-        }
-        try Launchctl.bootstrap(plist)
+        let replaced = try await DaemonRegistration(label: settings.label, paths: MawPaths())
+            .install(agent, force: force)
 
         print(
             replaced
@@ -93,57 +78,14 @@ struct Uninstall: AsyncParsableCommand {
     @Option(help: .hidden)
     var label = DaemonInterface.defaultLabel
 
+    @Flag(
+        help: ArgumentHelp(
+            "Remove a running daemon even if a distribution is busy or the daemon cannot be "
+                + "asked.",
+            discussion: "Its distributions are stopped, which can leave packages half-installed."))
+    var force = false
+
     func run() async throws {
-        let paths = MawPaths()
-        let plist = paths.launchAgentFile(label: label)
-        let loaded = try Launchctl.isLoaded(label)
-        let exists = FileManager.default.fileExists(atPath: plist.path(percentEncoded: false))
-        guard loaded || exists else {
-            print("\(label) is not installed.")
-            return
-        }
-
-        if loaded {
-            if DaemonClient.isRunning(label: label, paths: paths) {
-                // bootout's SIGTERM also stops the machines cleanly; asking first reports it.
-                do {
-                    let client = try await DaemonClient.connect(label: label, paths: paths)
-                    let summary = try await client.shutdown()
-                    client.close()
-                    print(Self.describe(summary))
-                } catch {
-                    print("The daemon could not be asked to stop its machines; launchd stops it.")
-                }
-            }
-            try Launchctl.bootout(label)
-            try await Launchctl.waitUntilRemoved(label)
-        }
-        // The kernel releases the lock when the daemon exits, which has happened by the time
-        // launchd has removed the job.
-        let lock = paths.daemonLockFile(label: label)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while DaemonLock.isHeld(at: lock) && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        if !DaemonLock.isHeld(at: lock) {
-            try? FileManager.default.removeItem(at: lock)
-        }
-        if exists {
-            do {
-                try FileManager.default.removeItem(at: plist)
-            } catch {
-                throw MawError.launchAgentFailed(
-                    reason: "\(plist.path(percentEncoded: false)) could not be removed: \(error)")
-            }
-        }
-        print("Removed \(label).")
-    }
-
-    static func describe(_ summary: ShutdownSummary) -> String {
-        switch summary.stoppedMachines.count {
-        case 0: "No virtual machine was running."
-        case 1: "Stopped 1 virtual machine."
-        case let count: "Stopped \(count) virtual machines."
-        }
+        try await DaemonRegistration(label: label, paths: MawPaths()).uninstall(force: force)
     }
 }

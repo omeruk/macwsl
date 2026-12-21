@@ -116,7 +116,13 @@ scripts/fetch-guest.sh <branch>                   # 3. guest files that CI built
   those paths, which step 4 would build into the daemon but no Guest run contains, and files
   whose `manifest.json` names another commit than the run's.
 - Step 1 matters because `fetch-guest.sh` replaces the guest files without stopping any
-  machine. `maw --shutdown` does nothing when the daemon does not run.
+  machine. `maw --shutdown` does nothing when the daemon does not run. From daemon interface
+  version 17 on, it refuses while a distribution is busy, for example with an upgrade; run it
+  again when that has finished. Start no distribution between step 1 and step 5.
+- After a change of the daemon interface, step 5 is `mawd install --force`: the new `mawd` cannot
+  ask the old daemon whether a distribution is busy, and without `--force` it changes nothing.
+  Run it only after step 1 has succeeded, so that no distribution runs that `--force` could
+  interrupt. Otherwise `mawd install` asks the daemon, which refuses while a distribution is busy.
 - Run `scripts/sign-dev.sh` after every later `swift build` or `swift test`, which remove the
   signature that the daemon needs.
 
@@ -197,7 +203,7 @@ maw -u root -- id -u            # run as root: prints 0
 maw -e sh -c 'exit 3'; echo $?  # -e runs the command directly, without a shell: prints 3
 echo hello | maw -e cat         # standard input reaches the command: prints hello
 maw --status                    # the daemon, its virtual machines, and their sessions
-maw --shutdown                  # stop every virtual machine
+maw --shutdown                  # stop every virtual machine, unless a distribution is busy
 maw --version                   # the versions of maw, the daemon, and the guest files
 ```
 
@@ -491,6 +497,21 @@ virtual machine: `--terminate` of a distribution that is not running succeeds at
 `--terminate` and `--shutdown` wait until the distribution has shut down, and say so after 5
 seconds. A distribution that has not shut down after 100 seconds is stopped by force.
 
+`--terminate` and `--shutdown` stop nothing while a distribution that they would stop is busy:
+while a package operation holds dpkg's lock, `unattended-upgrade` runs, or a program blocks the
+shutdown through logind, or when the distribution cannot say within half a second. They name
+each such distribution with the reason and exit with status 1; `--shutdown` then stops none.
+Run the command again when that has finished, or add `--force` to stop it anyway:
+
+```sh
+maw --terminate Work --force    # stop Work even while it upgrades packages
+maw --shutdown --force          # stop every virtual machine, busy or not
+```
+
+A forced stop can interrupt a package operation and leave packages half-installed; `sudo dpkg
+--configure -a` finishes them, and `maw --status` warns after the next start when dpkg reports
+unfinished packages.
+
 `--terminate` ends every session in the distribution, and each reports that the virtual machine
 stopped because `maw --terminate` was run. The next command there starts the machine again.
 `--running` also lists the distributions whose machine is starting or stopping, so this loop
@@ -555,6 +576,10 @@ To remove the daemon, which stops its virtual machines first:
 ```sh
 mawd uninstall
 ```
+
+Like `maw --shutdown`, it changes nothing while a distribution is busy, or when the running
+daemon cannot be asked, for example one from a build with another daemon interface. `mawd
+uninstall --force` removes it anyway; `mawd install --force` replaces it in the same way.
 
 Logs are in `~/Library/Logs/maw`: `mawd.log` for the daemon, `<distribution>.log` for each
 distribution's console, including how each shutdown went, `install/<distribution>.log` for

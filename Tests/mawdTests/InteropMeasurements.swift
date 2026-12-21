@@ -158,7 +158,7 @@ struct InteropMeasurements {
                 } else {
                     try await maw.registerDaemon(["--without-interop"])
                 }
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 let keeper = try maw.start(["-d", maw.distribution, "-e", "sleep", "600"])
                 defer { keeper.signal(SIGTERM) }
                 try await Task.sleep(for: .seconds(10))
@@ -201,7 +201,7 @@ struct InteropMeasurements {
                     try await maw.registerDaemon(["--without-interop"])
                 }
                 _ = try await maw.run(["--status"])
-                _ = try await maw.run(["--terminate", maw.distribution])
+                _ = try await maw.run(["--terminate", maw.distribution, "--force"])
                 try await Task.sleep(for: .seconds(2))
                 let started = ContinuousClock.now
                 let session = try maw.interactive(["-d", maw.distribution])

@@ -49,6 +49,19 @@ extension Maw {
                     + "\(CLIOption.unregister.displayName).")
         }
 
+        if managing.force,
+            !(request.map {
+                switch $0 {
+                case .terminate, .shutdown: true
+                default: false
+                }
+            } ?? false)
+        {
+            throw ValidationError(
+                "\(CLIOption.force.displayName) can only be used with "
+                    + "\(CLIOption.terminate.displayName) or \(CLIOption.shutdown.displayName).")
+        }
+
         let session = Session(
             distro: running.distribution, user: running.user, directory: running.directory)
 
@@ -90,7 +103,7 @@ extension Maw {
             return .setDefault(name)
         case .terminate(let name):
             try expectNoOperands(after: CLIOption.terminate.displayName)
-            return .terminate(name)
+            return .terminate(name, force: managing.force)
         case .manage(let name):
             try expectNoOperands(after: CLIOption.manage.displayName)
             switch (try switchValue(.setInterop), try switchValue(.setRosetta)) {
@@ -111,7 +124,7 @@ extension Maw {
             }
         case .shutdown:
             try expectNoOperands(after: CLIOption.shutdown.displayName)
-            return .shutdown
+            return .shutdown(force: managing.force)
         case .export(let name):
             let file = try fileOperand(for: CLIOption.export, purpose: "write")
             return .export(

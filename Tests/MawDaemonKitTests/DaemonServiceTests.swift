@@ -31,23 +31,26 @@ import Testing
                     Exporter
             )? = nil,
             makeImporter: (@Sendable (DistributionOperations, DaemonLog) -> Importer)? = nil,
-            settings: SettingsReader? = nil, allowsSimulatedSleep: Bool = false
+            settings: SettingsReader? = nil, allowsSimulatedSleep: Bool = false,
+            log: DaemonLog? = nil
         ) {
+            let lines = self.lines
+            let log = log ?? lines.log
             self.factory = factory
             self.operations = operations
             let (changes, continuation) = AsyncStream.makeStream(of: Void.self)
             registry = MachineRegistry(
-                clock: clock, log: lines.log, factory: factory.factory,
+                clock: clock, log: log, factory: factory.factory,
                 stateChanged: { continuation.yield() }, operations: operations)
             sampler = FigureSampler(
                 clock: clock, registry: registry, store: store, processes: FakeProcessTable([]))
             service = DaemonService(
                 clock: clock, registry: registry,
                 lifetime: DaemonLifetime(clock: clock) {}, canRunVirtualMachines: true,
-                store: store, exporter: makeExporter?(registry, operations, lines.log),
-                importer: makeImporter?(operations, lines.log), sampler: sampler,
+                store: store, exporter: makeExporter?(registry, operations, log),
+                importer: makeImporter?(operations, log), sampler: sampler,
                 operations: operations,
-                logDirectory: logDirectory, log: lines.log, settings: settings,
+                logDirectory: logDirectory, log: log, settings: settings,
                 sleep: SleepCoordinator(
                     pauseTimers: {}, resumeTimers: {}, runningMachines: { [] },
                     sleepAwake: { try await Task.sleep(for: $0) }, waitWhilePaused: { _ in }),

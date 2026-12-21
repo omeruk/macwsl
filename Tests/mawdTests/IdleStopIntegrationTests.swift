@@ -373,7 +373,8 @@ struct OrderlyStopIntegrationTests {
             ["--terminate", maw.distribution], timeout: .seconds(150))
         #expect(terminate.status == 0)
         #expect(
-            terminate.standardError.hasPrefix("Waiting for \(maw.distribution) to shut down."),
+            terminate.standardError.hasPrefix(
+                "Waiting for \(maw.distribution) to shut down, if it is not busy."),
             "\(terminate.standardError)")
         let stop = try await support.requireStop(
             of: maw.distribution, after: start, within: .seconds(5))
@@ -410,8 +411,14 @@ struct OrderlyStopIntegrationTests {
             try #require(lost, "the agent was not stopped")
             let boot = try String(contentsOf: file, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Without --force, a guest that cannot say whether it is busy is not stopped.
+            let refused = try await maw.run(["--terminate", maw.distribution])
+            #expect(refused.status == 1, "\(refused.standardError)")
+            #expect(
+                refused.standardError.contains("maw could not tell whether it is busy"),
+                "\(refused.standardError)")
             let terminate = try await maw.run(
-                ["--terminate", maw.distribution], timeout: .seconds(150))
+                ["--terminate", maw.distribution, "--force"], timeout: .seconds(150))
             #expect(terminate.status == 0, "\(terminate.standardError)")
             let stop = try await support.requireStop(
                 of: maw.distribution, after: start, within: .seconds(5))

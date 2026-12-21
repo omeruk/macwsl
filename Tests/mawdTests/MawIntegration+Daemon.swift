@@ -71,18 +71,23 @@ extension MawIntegration {
         ]
     }
 
-    /// Registers the test daemon again as scripts/integration-test.sh does.
-    func reinstallDaemon() throws {
-        let install = Process()
-        install.executableURL = URL(filePath: try #require(Self.environment["MAWD_PATH"]))
-        install.arguments = [
+    /// The arguments of `mawd install` with which scripts/integration-test.sh registers the
+    /// test daemon, under its label, given explicitly, without the script's `--force`.
+    var installArguments: [String] {
+        [
             "install", "--label", label, "--log-directory",
             logDirectory.path(percentEncoded: false), "--machine-idle-timeout",
             String(machineIdleTimeout), "--image-cache-directory",
             imageCache.path(percentEncoded: false), "--settings-file",
             settingsFile.path(percentEncoded: false), "--allow-simulated-sleep",
-        ]
-        install.arguments? += Self.kernelDirectoryOptions("--kernel-directory")
+        ] + Self.kernelDirectoryOptions("--kernel-directory")
+    }
+
+    /// Registers the test daemon again as scripts/integration-test.sh does.
+    func reinstallDaemon() throws {
+        let install = Process()
+        install.executableURL = URL(filePath: try #require(Self.environment["MAWD_PATH"]))
+        install.arguments = installArguments + ["--force"]
         try install.run()
         install.waitUntilExit()
         try #require(install.terminationStatus == 0, "mawd install failed")

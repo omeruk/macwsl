@@ -82,6 +82,12 @@ code signing requirement
   can also list the installed distributions with the state of each machine and the default
   (`listDistributions`). The listing changes nothing, and it shows only what that user can
   already read in the distributions directory and with `status`.
+- Since interface version 17, `terminate` and `shutdown` carry `force`, and `mawd install` and
+  `mawd uninstall` send the same `shutdown`. Without `force`, the daemon does not stop a busy
+  distribution and replies with `stopRefused`, whose reasons hold text from the guest, made safe
+  as "What the guest says about a stop" describes. Any peer that the peer check accepts can send
+  `force`, as `maw --force` does, so the refusal guards against stopping a busy guest by
+  mistake; it is not a boundary.
 - **`watchDistributions`.** The request is available to every peer that the peer check accepts.
   It reveals what `status` and `listDistributions` reveal, and the figures. The number of
   watchers does not change how often the daemon samples, a connection has at most one watch
@@ -336,13 +342,18 @@ connections.
 
 ### What the guest says about a stop
 
-The daemon asks the agent before an idle stop whether the guest is busy, and after each start
-which packages dpkg reports unfinished
+The daemon asks the agent before an idle stop, and before a stop without `--force`, whether the
+guest is busy, and after each start which packages dpkg reports unfinished
 ([0031](decisions/0031-stopping-a-busy-guest.md)). The answers are guest input:
 
 - Any user of the distribution can keep the machine running without a session, for example with
-  a process whose command line names `/usr/bin/unattended-upgrade`. `maw --terminate` stops the
-  machine whatever the guest answers, and forces it off after 100 seconds.
+  a process whose command line names `/usr/bin/unattended-upgrade`, and can make `maw
+  --terminate`, `maw --shutdown`, `mawd install`, and `mawd uninstall` without `--force` refuse
+  in the same way. With `--force`, they stop the machine whatever the guest answers, and force it
+  off after 100 seconds; the daemon's exit does too.
+- The reason that a refusal shows is the guest's answer: an inhibitor's texts are cut as below,
+  a lock's path is one of dpkg's two, and an error of the agent is cut to 500 bytes without
+  control characters, so that the refusal shows no other text of the guest.
 - An inhibitor's two texts are cut to 100 bytes each, and the message of an agent's error to 500,
   without control characters, before they reach `mawd.log`. A package's name is accepted only
   with the characters of Debian package names, and at most 16 names, so that neither the log nor

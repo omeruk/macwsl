@@ -19,6 +19,11 @@ import Testing
         .launchAgentFailed(reason: "launchctl bootstrap failed"),
         .launchctlTimedOut(command: "launchctl bootout gui/501/dev.maw.mawd", seconds: 60),
         .launchAgentNotRemoved(service: "gui/501/dev.maw.mawd", seconds: 30),
+        .stopRefused(
+            busy: [BusyDistribution(name: "Ubuntu-24.04", reason: "unattended-upgrade is running")],
+            everyDistribution: true),
+        .daemonNotAsked(command: "mawd install", reason: "The maw daemon cannot be reached."),
+        .daemonStopUnanswered(seconds: 210),
         .guestCommandNotFound(command: "nope", reason: "not in PATH"),
         .virtualizationEntitlementMissing,
         .rootFileSystemCheckFailed(

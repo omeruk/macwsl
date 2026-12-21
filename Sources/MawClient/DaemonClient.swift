@@ -166,9 +166,12 @@
             return status
         }
 
-        /// Stops every machine and ends their sessions.
-        public func shutdown() async throws(MawError) -> ShutdownSummary {
-            guard case .shutdownComplete(let summary) = try await send(.shutdown).reply else {
+        /// Stops every machine and ends their sessions. Without `force`, the daemon stops none
+        /// while a distribution is busy, and the request fails with `stopRefused`.
+        public func shutdown(force: Bool = false) async throws(MawError) -> ShutdownSummary {
+            guard
+                case .shutdownComplete(let summary) = try await send(.shutdown(force: force)).reply
+            else {
                 throw .daemonProtocolError(reason: "the reply to shutdown is not shutdownComplete")
             }
             return summary
@@ -260,10 +263,15 @@
         }
 
         /// Stops the machine of the installed distribution that `name` names, without regard to
-        /// case, and ends its sessions. Returns once it has stopped.
+        /// case, and ends its sessions. Returns once it has stopped. Without `force`, a busy
+        /// distribution is not stopped, and the request fails with `stopRefused`.
         @discardableResult
-        public func terminate(_ name: DistroName) async throws(MawError) -> TerminateSummary {
-            guard case .terminated(let summary) = try await send(.terminate(name)).reply else {
+        public func terminate(_ name: DistroName, force: Bool = false) async throws(MawError)
+            -> TerminateSummary
+        {
+            guard
+                case .terminated(let summary) = try await send(.terminate(name, force: force)).reply
+            else {
                 throw .daemonProtocolError(reason: "the reply to terminate is not terminated")
             }
             return summary
@@ -391,6 +399,75 @@
                 throw error
             }
             return (reply, object)
+        }
+
+        // MARK: Stopping a daemon that runs
+
+        /// Connects to the daemon under `label` and asks it to stop its distributions, as
+        /// `mawd install` and `mawd uninstall` do before they replace or remove it. Without an
+        /// answer within `limit` of `clock`, it cancels the connection and throws
+        /// `daemonStopUnanswered` if the daemon had the request, and `daemonUnreachable` if not.
+        public static func shutDown<C: Clock<Duration>>(
+            label: String, paths: MawPaths, force: Bool, within limit: Duration, clock: C,
+            notes: (@Sendable (String) -> Void)? = nil
+        ) async throws(MawError) -> ShutdownSummary {
+            try PeerRequirement.checkCurrentProcess()
+            return try await shutDown(
+                over: XPCConnection(machService: label), label: label, paths: paths,
+                force: force, within: limit, clock: clock, notes: notes)
+        }
+
+        /// The same over `connection`, which is not active yet. The unit tests pass a
+        /// connection to an anonymous listener. `notes` gets `StopProgress`'s notes once the
+        /// shutdown request is sent.
+        public static func shutDown<C: Clock<Duration>>(
+            over connection: XPCConnection, label: String, paths: MawPaths, force: Bool,
+            within limit: Duration, clock: C, notes: (@Sendable (String) -> Void)? = nil
+        ) async throws(MawError) -> ShutdownSummary {
+            let deadline = clock.now.advanced(by: limit)
+            // Whether the limit has passed, and whether the shutdown request was sent by then.
+            let state = OSAllocatedUnfairLock(initialState: (expired: false, sent: false))
+            // A cancelled connection ends the outstanding request, whose reply libxpc then
+            // gives as an error.
+            let timer = Task {
+                do {
+                    try await clock.sleep(until: deadline, tolerance: nil)
+                } catch {
+                    return
+                }
+                state.withLock { $0.expired = true }
+                connection.cancel()
+            }
+            defer { timer.cancel() }
+            do throws(MawError) {
+                let client = try await connect(over: connection, label: label, paths: paths)
+                defer { client.close() }
+                state.withLock { $0.sent = true }
+                guard let notes else { return try await client.shutdown(force: force) }
+                do {
+                    return try await StopProgress.reporting(
+                        StopProgress.stopping("each distribution", force ? nil : "if none is busy"),
+                        write: notes, while: { try await client.shutdown(force: force) })
+                } catch {
+                    // The request throws only MawError; the notes throw nothing.
+                    throw error as? MawError ?? .daemonProtocolError(reason: "\(error)")
+                }
+            } catch {
+                let (expired, sent) = state.withLock { ($0.expired, $0.sent) }
+                guard expired else { throw error }
+                guard sent else {
+                    throw .daemonUnreachable(
+                        reason: "it did not answer hello within \(limit.components.seconds) "
+                            + "seconds")
+                }
+                throw shutdownExpired(within: limit)
+            }
+        }
+
+        /// The error of `shutDown` when the daemon has not answered within `limit`: it had the
+        /// request, so it may still be stopping its distributions.
+        public static func shutdownExpired(within limit: Duration) -> MawError {
+            .daemonStopUnanswered(seconds: Int(limit.components.seconds))
         }
 
         // MARK: Without connecting

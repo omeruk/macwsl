@@ -264,9 +264,16 @@ public final class LinuxSession: TerminalSession {
     /// user that the app never names; or signing `maw` rather than the app.
     static func suggestion(for error: MawError) -> String? {
         switch error {
-        case .clientSignatureRejected, .daemonVersionMismatch:
+        case .clientSignatureRejected:
             "Build the app and the daemon from the same commit, the app with Xcode, which signs "
                 + "it as dev.maw.app, then run mawd install from that build."
+        case .daemonVersionMismatch(let client, let daemon) where client < daemon:
+            "The app is older than the running daemon. Build the app with Xcode from the same "
+                + "commit as the daemon."
+        case .daemonVersionMismatch:
+            "Build the app and the daemon from the same commit, the app with Xcode, which signs "
+                + "it as dev.maw.app, then run mawd install --force from that build, which stops "
+                + "every distribution, even a busy one."
         case .virtualizationEntitlementMissing:
             "Sign the daemon with scripts/sign-dev.sh and run mawd install, so that launchd "
                 + "starts the signed build. Then press Enter to start a new session."

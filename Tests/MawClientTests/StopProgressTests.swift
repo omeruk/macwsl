@@ -1,8 +1,7 @@
+import MawClient
 import MawCore
 import Testing
 import os
-
-@testable import maw
 
 /// The notes of `--terminate` and `--shutdown` about a stop that takes long.
 @Suite(.timeLimit(.minutes(2))) struct StopProgressTests {
@@ -33,6 +32,14 @@ import os
                 "Still waiting after 15 seconds.\n", "Still waiting after 25 seconds.\n",
             ])
         #expect(waits.withLock { $0.prefix(3) } == [.seconds(5), .seconds(10), .seconds(10)])
+    }
+
+    /// A stop without `--force` may be refused, and its note says so.
+    @Test func saysThatABusyGuestIsNotStopped() {
+        #expect(
+            StopProgress.stopping("each distribution", "if none is busy")
+                == "Waiting for each distribution to shut down, if none is busy. After 100 "
+                + "seconds it is stopped by force.")
     }
 
     @Test func passesAnErrorOn() async {

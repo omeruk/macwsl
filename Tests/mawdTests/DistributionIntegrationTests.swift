@@ -390,7 +390,7 @@ struct DistributionIntegrationTests {
     @Test func measuresColdStart() async throws {
         var times: [Double] = []
         for _ in 0..<5 {
-            _ = try await maw.run(["--shutdown"])
+            _ = try await maw.run(["--shutdown", "--force"])
             try await Task.sleep(for: .seconds(2))
             let (status, elapsed) = try await maw.timed(["-d", distribution, "-e", "true"])
             #expect(status == 0)
@@ -404,7 +404,7 @@ struct DistributionIntegrationTests {
     @Test func measuresColdStartToAPrompt() async throws {
         var times: [Double] = []
         for _ in 0..<5 {
-            _ = try await maw.run(["--shutdown"])
+            _ = try await maw.run(["--shutdown", "--force"])
             try await Task.sleep(for: .seconds(2))
             let started = ContinuousClock.now
             let session = try maw.interactive(["-d", distribution])

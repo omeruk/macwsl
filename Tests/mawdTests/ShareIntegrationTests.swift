@@ -44,7 +44,7 @@ struct ShareIntegrationTests {
     /// opener and an unlocked session; afterwards, also when `body` throws, the distribution
     /// is stopped and the daemon registered again as scripts/integration-test.sh does.
     func withShare(_ settings: String, _ body: () async throws -> Void) async throws {
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         try Data(settings.utf8).write(to: maw.settingsFile)
         try maw.setSession("unlocked")
         try? FileManager.default.removeItem(at: maw.openerRecord)
@@ -55,7 +55,7 @@ struct ShareIntegrationTests {
             try? maw.reinstallDaemon()
         }
         try await body()
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
     }
 
     func text(_ result: DebugBootProcess.Result) -> String {

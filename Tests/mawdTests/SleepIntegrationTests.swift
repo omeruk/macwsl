@@ -280,7 +280,7 @@ struct SleepIntegrationTests {
         try #require(paused, "the machine was not paused: \(probe.transcript)")
 
         let stopping = ContinuousClock.now
-        let terminate = try await maw.run(["--terminate", maw.distribution])
+        let terminate = try await maw.run(["--terminate", maw.distribution, "--force"])
         #expect(terminate.status == 0, "\(terminate.standardError)")
         let line = try #require(
             await probe.result(1, timeout: .seconds(60)), "\(probe.transcript)")
@@ -308,7 +308,7 @@ struct SleepIntegrationTests {
             try #require(start.status == 0, "\(start.standardError)")
             #expect(try await maw.simulateSleep(seconds: 1) == .failure(.notAllowed))
         }
-        let terminate = try await maw.run(["--terminate", maw.distribution])
+        let terminate = try await maw.run(["--terminate", maw.distribution, "--force"])
         try #require(terminate.status == 0, "\(terminate.standardError)")
         let name = try DistroName(maw.distribution)
         #expect(try await maw.simulateSleep(seconds: 1) == .failure(.notRunning(name)))

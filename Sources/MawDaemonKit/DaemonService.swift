@@ -171,8 +171,11 @@
                                 share: share))
                     case .status:
                         reply = .status(await status())
-                    case .shutdown:
-                        log.notice("shutdown requested by process \(processID)")
+                    case .shutdown(let force):
+                        log.notice(
+                            "shutdown\(force ? " with --force" : "") requested by process "
+                                + "\(processID)")
+                        if !force { try await refuseIfBusy(nil) }
                         reply = .shutdownComplete(
                             await registry.shutdown(reason: Self.shutdownReason))
                     case .install(let request):
@@ -241,11 +244,18 @@
                             "process \(processID) switched Rosetta \(enabled ? "on" : "off") for "
                                 + "\(name), from its machine's next start")
                         reply = .rosettaSet(name, enabled: enabled)
-                    case .terminate(let requested):
+                    case .terminate(let requested, let force):
                         let name = try installedName(requested)
                         try refuseDuringRemoval(name)
                         let machine = MachineID.distribution(name)
-                        log.notice("\(machine): terminate requested by process \(processID)")
+                        log.notice(
+                            "\(machine): terminate\(force ? " with --force" : "") requested by "
+                                + "process \(processID)")
+                        if !force {
+                            try await refuseIfBusy([machine])
+                            // A removal may have begun while the question waited.
+                            try refuseDuringRemoval(try installedName(requested))
+                        }
                         reply = .terminated(
                             await registry.terminate(machine, reason: Self.terminateReason))
                     case .watchDistributions(let after):
@@ -757,6 +767,41 @@
                 }
             } catch {
                 log.error("a reply could not be encoded: \(error.description)")
+            }
+        }
+
+        /// Throws `stopRefused` if a machine in `machines`, or any machine with `nil`, is busy or
+        /// its guest cannot say, naming each such distribution, in the order of their names. The
+        /// stop that follows begins in the same request (docs/decisions/0031-stopping-a-busy-guest.md,
+        /// decision 10).
+        private func refuseIfBusy(_ machines: [MachineID]?) async throws(MawError) {
+            let busy = await registry.stopAnswers(for: machines)
+                .compactMap { machine, answer in
+                    Self.reason(answer).map { BusyDistribution(name: machine.name, reason: $0) }
+                }
+                .sorted { $0.name < $1.name }
+            guard busy.isEmpty else {
+                log.notice(
+                    "stop refused: "
+                        + busy.map { "\($0.name): \($0.reason)" }.joined(separator: "; "))
+                throw .stopRefused(busy: busy, everyDistribution: machines == nil)
+            }
+        }
+
+        /// Why `answer` keeps a stop without `--force` from going on, as a clause, or `nil`.
+        static func reason(_ answer: StopAnswer) -> String? {
+            switch answer {
+            case .notBusy:
+                return nil
+            case .busy(let obstacle):
+                return obstacle.description
+            case .unclear(let error), .unanswered(let error):
+                // The error can hold the agent's own text, which the guest chooses.
+                var text = DisplayableText.make(error.description, replacement: "?", byteLimit: 500)
+                if text.hasSuffix(".") { text.removeLast() }
+                // The agent's errors begin with "The"; other text keeps its case.
+                if text.hasPrefix("The ") { text = "the " + text.dropFirst(4) }
+                return "maw could not tell whether it is busy: " + text
             }
         }
 

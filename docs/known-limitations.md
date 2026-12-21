@@ -20,22 +20,27 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
-## WP-00, pull request (b)
+## WP-10: Machines survive the daemon
 
-- **A requested stop, or the daemon's exit, can interrupt a package upgrade.**
-  - **Seen:** An idle stop waits for an upgrade ([0031](decisions/0031-stopping-a-busy-guest.md)),
-    but `maw --terminate`, `maw --shutdown`, `mawd install`, `mawd uninstall`, and any other
-    SIGTERM to the daemon stop a busy distribution, and force it off after 100 seconds. At a
-    logout or shutdown of the Mac, macOS may wait for less than that; this is not measured.
-    `mawd install` and `mawd uninstall` print nothing while they wait, up to 130 seconds.
-  - **Evidence:** `MachineRegistry.terminate` and `shutdown` do not ask for the guest's readiness
-    (`Sources/MawDaemonKit/MachineRegistry.swift`).
+- **The daemon's exit can interrupt a package upgrade.**
+  - **Seen:** `maw --terminate`, `maw --shutdown`, `mawd install`, and `mawd uninstall` refuse to
+    stop a busy distribution unless `--force` is given
+    ([0031](decisions/0031-stopping-a-busy-guest.md), decision 10), but any SIGTERM to the daemon,
+    such as at a logout or a shutdown of the Mac, stops every distribution, busy or not, and forces
+    each off after 100 seconds. So does `mawd install --force` or `mawd uninstall --force` when the
+    running daemon cannot be asked, for example after an interface change, and `mawd install` or
+    `mawd uninstall` for a distribution that a session starts after the daemon's shutdown and before
+    `launchctl bootout`. How long macOS waits for the daemon at a logout or a shutdown is not
+    measured.
+  - **Evidence:** On SIGTERM, `Sources/mawd/Serve.swift` stops the machines with
+    `MachineRegistry.shutdown(reason:forGood:)`, which does not ask the guests; finding M-01 of
+    `prompts/quality-program.md`.
   - **Until it is fixed:** `maw -d <name> -u root -- lslocks -n -o COMMAND,PATH` shows a package
     operation as a line that names `/var/lib/dpkg/lock-frontend` or `/var/lib/dpkg/lock`. `maw
-    --status` warns after a start in which dpkg reported unfinished packages.
-  - **Phase:** WP-00 of `prompts/quality-program.md`, pull request (b), which makes the commands
-    refuse unless `--force` is given. The daemon's own exit, such as at the end of the Mac's
-    session, stays open under finding M-01 until WP-10.
+    --status` warns after a start in which dpkg reported unfinished packages, and `sudo dpkg
+    --configure -a` finishes them.
+  - **Phase:** WP-10 of `prompts/quality-program.md` (M-01), in which the machines outlive the
+    daemon.
 
 ## Phase 12b: Hardening
 
@@ -816,6 +821,19 @@ from `main`.
 
 ## No phase yet
 
+- **A start that hangs inside `VirtualMachine.start()` is not covered by the 210-second limit.**
+  - **Seen:** `mawd install` and `mawd uninstall` wait 210 seconds at most for the running
+    daemon's answer to their shutdown request, a limit above the sum of the code's limits for
+    one machine. `VirtualMachine.start()` has no time limit of its own, so a start that hangs
+    inside Virtualization.framework holds the daemon's shutdown, which waits for every start in
+    progress, beyond the limit. The command then fails with `daemonStopUnanswered` and says that
+    the daemon may still be stopping its distributions; nothing was replaced or removed. No such
+    hang has been seen.
+  - **Evidence:** [Decision record 0031](decisions/0031-stopping-a-busy-guest.md), decision 10;
+    `Sources/MawVirtualization/VirtualMachine.swift`, `start()`; `StopLimits.daemonAnswer` in
+    `Sources/MawXPC/StopLimits.swift`. The owner accepted this entry on pull request #63.
+  - **Phase:** None yet.
+
 - **A server in the guest may not notice an abort that follows the host's end.**
   - **Seen:** The agent passes the host's end on to the server as soon as it has decoded it.
     When the daemon aborts after that, the agent resets its connection to the server, but a
@@ -1098,12 +1116,12 @@ from `main`.
     `MawCore` names a step of `maw` (`LinuxSession.suggestion(for:)`), so each such error has
     two suggestions to keep in step. The same `fix/` branch can give `MawError`'s suggestions
     the context in which they are shown, `maw` or the app, so that `MawCore` holds both.
-  - **Related:** The distributions screen shows maw's own suggestion for every error, as
-    `maw` prints it (`runtimeErrorText`), in its table when the daemon cannot be asked and in
-    the alert of an action that failed. For `clientSignatureRejected` and
-    `daemonVersionMismatch` it therefore names `scripts/sign-dev.sh` and `mawd install` rather
-    than the app's build, and for `launchctlTimedOut` "Run the command again", where the
-    screen's retry is ⌘⇧L or the key of the action. The same `fix/` branch can word these.
+  - **Related:** The distributions screen shows maw's own suggestion for every error, as `maw`
+    prints it (`runtimeErrorText`), in its table when the daemon cannot be asked and in the alert of
+    an action that failed. For `clientSignatureRejected` and `daemonVersionMismatch` it therefore
+    names `scripts/sign-dev.sh` and `mawd install --force` rather than the app's build, and for
+    `launchctlTimedOut` "Run the command again", where the screen's retry is ⌘⇧L or the key of the
+    action. The same `fix/` branch can word these.
 - **Linux tabs show no working directory.**
   - **Seen:** A Linux tab's label and the key hint bar show the distribution's name without
     the working directory that a local tab shows. The app takes a Linux session's directory
@@ -1511,3 +1529,13 @@ Deliberate choices that a decision record explains and that no phase plans to ch
   files built from the checked-out commit, or from an ancestor with the same content at every
   path that the Guest workflow builds from. [Decision record 0016](decisions/0016-input-window.md),
   "Consequences".
+- **A machine whose start is requested after the busy questions is stopped without being
+  asked.** `maw --terminate` and `maw --shutdown` without `--force` ask each running machine
+  whether it is busy and then stop it; a machine that a session starts after the questions,
+  before its stop begins, is stopped after its start without a question, as a forced stop would
+  stop it. The window lies inside one request of the daemon, between the last answer and the
+  stop, and holds no round trip to the client. A machine started after `mawd install`'s or
+  `mawd uninstall`'s shutdown and before `launchctl bootout` is the WP-10 entry "The daemon's
+  exit can interrupt a package upgrade". [Decision record
+  0031](decisions/0031-stopping-a-busy-guest.md), decision 10. The owner accepted this entry on
+  pull request #63.

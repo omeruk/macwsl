@@ -41,6 +41,11 @@ Option 3, as `mawd install` and `mawd uninstall`:
   still there, it fails with `launchAgentNotRemoved`. `mawd uninstall` waits in the same way.
 - `mawd uninstall` asks a running daemon to stop its machines, unloads the agent, and removes
   the plist. The logs are kept.
+- When the daemon runs, `mawd install` and `mawd uninstall` first ask it to stop its machines,
+  before they write a file or call `launchctl`. A refusal because a distribution is busy, or a
+  daemon that cannot be asked, such as one of another interface version, ends the command with
+  nothing changed; `--force` sends a forced stop instead, and leaves a daemon that cannot be
+  asked to the SIGTERM of `bootout` ([0031](0031-stopping-a-busy-guest.md), decision 10).
 - Hidden options (`--label`, `--log-directory`, `--machine-idle-timeout`,
   `--daemon-idle-timeout`) register a second daemon under another label. The integration
   tests use them, so that they never touch the installed daemon.

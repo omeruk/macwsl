@@ -28,7 +28,7 @@ struct DialBackSecurityTests {
     @Test func refusesDialsWithoutTheNonceOfAWaitingSession() async throws {
         // A machine of its own, so that the refusals below are the first that its gate
         // reports, and none is left out by the limit of five reports per ten seconds.
-        #expect(try await maw.run(["--shutdown"]).status == 0)
+        #expect(try await maw.run(["--shutdown", "--force"]).status == 0)
         // In the home directory, which stays when the machine restarts between sessions.
         let script = "/home/\(maw.user)/.maw-test-dial-\(UUID().uuidString).py"
         let installed = try await maw.session(

@@ -123,7 +123,7 @@ struct FigureIntegrationTests {
             defer { watcher.stop() }
             _ = try await watcher.first("the machine running") { $0.state == .running }
             let before = Watcher.now
-            let terminate = try maw.start(["--terminate", maw.distribution])
+            let terminate = try maw.start(["--terminate", maw.distribution, "--force"])
             let stopping = try await watcher.first("the stop", after: before) {
                 $0.state != .running
             }

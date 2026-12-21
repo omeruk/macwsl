@@ -33,7 +33,7 @@ struct InteropIntegrationTests {
     /// systemd-binfmt. A session can begin before systemd-binfmt has run, about 200 ms after the
     /// agent is ready in the first run, so the check waits for it.
     @Test func registersTheEntriesAtBootAndAfterARestart() async throws {
-        _ = try await maw.run(["--terminate", maw.distribution])
+        _ = try await maw.run(["--terminate", maw.distribution, "--force"])
         let check = """
             for i in $(seq 100); do
               test -f /proc/sys/fs/binfmt_misc/maw-macho-universal && break; sleep 0.1
@@ -475,7 +475,7 @@ struct InteropIntegrationTests {
     /// An import with `--set-interop false` refuses Mac programs from its first session.
     @Test func importsWithInteropOff() async throws {
         try await maw.withExportDirectory { directory in
-            _ = try await maw.run(["--terminate", maw.distribution])
+            _ = try await maw.run(["--terminate", maw.distribution, "--force"])
             let file = directory.appending(path: "interop.tar").path(percentEncoded: false)
             let exported = try await maw.run(
                 ["--export", maw.distribution, file], timeout: .seconds(600))
@@ -598,7 +598,7 @@ struct InteropIntegrationTests {
         try #require(await maw.waitForMacProcess(token))
         switch cause {
         case "terminate":
-            _ = try await maw.run(["--terminate", maw.distribution])
+            _ = try await maw.run(["--terminate", maw.distribution, "--force"])
             #expect(await maw.macProcessesEnd(token))
         default:
             try await maw.withInteropOff {

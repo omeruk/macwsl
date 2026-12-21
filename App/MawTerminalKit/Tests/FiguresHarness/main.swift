@@ -42,8 +42,8 @@ final class TimedProvider: DistributionProvider {
         try await base.setDefault(name)
     }
 
-    func stop(_ name: String) async throws(MawError) {
-        try await base.stop(name)
+    func stop(_ name: String, force: Bool) async throws(MawError) {
+        try await base.stop(name, force: force)
     }
 }
 
@@ -149,7 +149,7 @@ struct Harness {
         }
         let terminate = Process()
         terminate.executableURL = URL(filePath: maw)
-        terminate.arguments = ["--terminate", name]
+        terminate.arguments = ["--terminate", name, "--force"]
         terminate.standardOutput = FileHandle.nullDevice
         let start = ContinuousClock.now
         try terminate.run()

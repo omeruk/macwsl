@@ -56,7 +56,7 @@ struct RootFileSystemIntegrationTests {
                         + "(exit status \(status))"),
                 "\(boot)")
         }
-        _ = try await maw.run(["--shutdown"])
+        _ = try await maw.run(["--shutdown", "--force"])
         try await DiskImage.waitUntilUnlocked(disk, timeout: .seconds(10))
         #expect(try Superblock.read(disk).state & Superblock.validState != 0)
         try await maw.remove(name)
@@ -103,7 +103,7 @@ struct RootFileSystemIntegrationTests {
     private func installAndStop(_ name: String) async throws -> URL {
         let install = await (try maw.install(name)).waitForExit(timeout: .seconds(300))
         try #require(install.status == 0, "\(install.output)\(install.standardError)")
-        let stop = try await maw.run(["--shutdown"])
+        let stop = try await maw.run(["--shutdown", "--force"])
         try #require(stop.status == 0, "\(stop.standardError)")
         let disk = maw.paths.diskImage(for: try DistroName(name))
         try await DiskImage.waitUntilUnlocked(disk, timeout: .seconds(10))
