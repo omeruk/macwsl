@@ -20,6 +20,24 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
+## WP-01: Terminal escape sequences follow the daemon's policy
+
+- **The terminal app writes the clipboard and opens links without the daemon's rules.**
+  - **Seen:** A program in a pane, local or Linux, writes the Mac's general clipboard with OSC 52,
+    without a limit of the app's own, whether or not the distribution's interop switch is on or the
+    screen is locked, and without asking. A click on an OSC 8 link, or on a URL or path that
+    SwiftTerm finds in the text, opens it whatever its scheme, and a link without a scheme as a Mac
+    path; an OSC 8 link's visible text can differ from its URL.
+  - **Evidence:** `PaneController.clipboardCopy` and `PaneController.requestOpenLink`
+    (`App/MawTerminalKit/Sources/MawTerminalKit/Window/PaneController.swift`), which call
+    `NSPasteboard.general` and SwiftTerm 1.20.0's `TerminalView.openDefaultLink`; findings G-03
+    and G-04 of `prompts/quality-program.md`. The daemon's rules for `pbcopy` and `xdg-open`
+    are in modules that the app can import since WP-01's first pull request
+    ([0032](decisions/0032-mac-file-checks.md)).
+  - **Until it is fixed:** Do not click a link in a pane whose program you do not trust.
+  - **Phase:** WP-01 of `prompts/quality-program.md`, its second pull request
+    (`fix/terminal-escape-policy`).
+
 ## WP-10: Machines survive the daemon
 
 - **The daemon's exit can interrupt a package upgrade.**
