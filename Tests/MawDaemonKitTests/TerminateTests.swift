@@ -101,12 +101,15 @@ import Testing
     }
 
     /// An error can hold the agent's own text, which the guest chooses: the refusal shows it
-    /// without control characters and with at most 500 bytes of it, for an agent that answered
-    /// with an error (`unclear`) as for one that did not answer (`unanswered`).
+    /// without control or format characters and with at most 500 bytes of it, for an agent that
+    /// answered with an error (`unclear`) as for one that did not answer (`unanswered`).
     @Test(arguments: [true, false])
     func aGuestsTextIsShownSafely(answered: Bool) async throws {
+        // Escape sequences, a line break, and the format characters U+202E, U+2066, and U+200B,
+        // which reorder or hide text, before the marker, which is well within 500 bytes.
         let text =
-            "x\u{1B}]52;c;aGk=\u{07}\u{1B}[2J\nINJECTED" + String(repeating: "a", count: 600)
+            "x\u{1B}]52;c;aGk=\u{07}\u{1B}[2J\n\u{202E}\u{2066}\u{200B}AGENT-MARKER"
+            + String(repeating: "a", count: 600)
         let answer: StopAnswer
         if answered {
             answer = await StopAnswerTests.answer(.error(AgentError(.commandNotFound, text)))
@@ -132,7 +135,11 @@ import Testing
             let prefix = "maw could not tell whether it is busy: "
             #expect(reason.hasPrefix(prefix))
             #expect(reason.dropFirst(prefix.count).utf8.count <= 500)
-            #expect(!reason.unicodeScalars.contains { $0.properties.generalCategory == .control })
+            #expect(reason.contains("AGENT-MARKER"))
+            #expect(
+                !reason.unicodeScalars.contains {
+                    [.control, .format].contains($0.properties.generalCategory)
+                })
         }
         #expect(running.machine.stopCalls == 0)
     }
