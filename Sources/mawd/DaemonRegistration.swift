@@ -65,6 +65,7 @@ struct DaemonRegistration: Sendable {
             stopped = true
         }
         let plist = paths.launchAgentFile(label: label)
+        // If the running daemon has stopped its distributions, a failed write says so.
         do {
             try FileManager.default.createDirectory(
                 at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -72,7 +73,6 @@ struct DaemonRegistration: Sendable {
                 at: agent.logDirectory, withIntermediateDirectories: true)
             try agent.propertyListData().write(to: plist, options: .atomic)
         } catch let error as MawError {
-            // The running daemon has stopped its distributions by now; the error says so.
             guard stopped, case .launchAgentFailed(let reason) = error else { throw error }
             throw .launchAgentFailed(reason: reason + Self.stoppedNote)
         } catch {
