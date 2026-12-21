@@ -20,10 +20,18 @@ public enum StopProgress {
 
     /// Runs `work`, and gives `write` the note and then the time once it takes long.
     public static func reporting<Result: Sendable>(
+        _ note: String, write: @escaping @Sendable (String) -> Void,
+        while work: () async throws -> Result
+    ) async throws -> Result {
+        // A named function, not a default argument: on macOS 26, the closure that this public
+        // function's default argument made aborted the process when it was cancelled.
+        try await reporting(note, sleep: wait, write: write, while: work)
+    }
+
+    /// The same, with `sleep` for each wait in place of `Task.sleep(for:)`.
+    public static func reporting<Result: Sendable>(
         _ note: String,
-        sleep: @escaping @Sendable (Duration) async throws -> Void = {
-            try await Task.sleep(for: $0)
-        },
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
         write: @escaping @Sendable (String) -> Void,
         while work: () async throws -> Result
     ) async throws -> Result {
@@ -41,5 +49,9 @@ public enum StopProgress {
         }
         defer { notes.cancel() }
         return try await work()
+    }
+
+    @Sendable private static func wait(_ duration: Duration) async throws {
+        try await Task.sleep(for: duration)
     }
 }
