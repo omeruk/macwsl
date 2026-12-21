@@ -280,6 +280,14 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
   setting itself
   names the program that a local tab runs as the owner, so a guest that writes
   `settings.json` can already run a program on the Mac, as through `~/Library/LaunchAgents`.
+- **Titles, working directories, and program names that programs report.** A program in a
+  pane, local or Linux, sets the pane's title with OSC 0 or 2 and its working directory with
+  OSC 7, and the question before a tab or the app closes names the foreground program. The app
+  keeps each with its control, format, separator, surrogate, private-use, and unassigned
+  scalars replaced by `?`, and at most 256 bytes, so that it cannot reorder or hide the text of
+  the window's title, the title bar, the pane grid, the key-hint bar, or the question
+  (`TerminalEscapePolicyTests.titleWithRightToLeftOverrideIsFiltered`,
+  `workingDirectoryWithControlCharactersIsFiltered`, `programNameWithFormatCharactersIsFiltered`).
 
 ### The guest agent over vsock
 

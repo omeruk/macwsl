@@ -185,11 +185,11 @@ extension PaneController: TerminalSessionDelegate {
     }
 
     func session(_ session: any TerminalSession, didChangeTitle title: String) {
-        self.title = title
+        self.title = ReportedText.shown(title)
     }
 
     func session(_ session: any TerminalSession, didChangeWorkingDirectory directory: String) {
-        workingDirectory = directory
+        workingDirectory = ReportedText.shown(directory)
     }
 
     func session(_ session: any TerminalSession, didFailWith error: TerminalSessionError) {
