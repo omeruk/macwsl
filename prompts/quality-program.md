@@ -518,8 +518,9 @@ what `docs/daemon.md` says about `mawd install` and `mawd uninstall` belong to (
 ### WP-01: Terminal escape sequences follow the same policy as the daemon
 
 - **Wave:** 0.
-- **Closes:** G-03 (OSC 52), G-04 (OSC 8), G-13 (unfiltered titles). Rubric: R2.3.
-- **Size:** 300–450 lines.
+- **Closes:** G-03 (OSC 52), G-04 (OSC 8), G-13 (unfiltered titles), N-02 (unfiltered texts
+  of the agent's errors). Rubric: R2.3.
+- **Size:** 350–500 lines.
 
 **Why.** `PaneController.clipboardCopy` writes OSC 52 data to `NSPasteboard.general` with no
 check, and `PaneController.requestOpenLink` calls `TerminalView.openDefaultLink`, which opens
@@ -530,7 +531,8 @@ and refused types: `OpenFileCheck` in `Sources/MawDaemonKit/MacOpener.swift`) do
 distribution with `interop = false` can still write the clipboard, and a link whose text reads
 `https://…` can open `file:///…/x.command`. Titles, working directories, and program names reach
 the window title unfiltered (`WindowModel.updateWindowTitle()` and the views named in
-`known-limitations.md`).
+`known-limitations.md`). Some of the agent's error texts also reach the terminal, the app, and
+`mawd.log` unfiltered (N-02, found in PR #63).
 
 **Verify first.** Confirm that SwiftTerm's `openDefaultLink` passes any scheme to
 `NSWorkspace.open` in the pinned SwiftTerm version (1.20.0 at `238849a`). Write the failing
@@ -569,6 +571,17 @@ tests below first.
    screen lock.
 4. Pass titles, working directories, and program names through `DisplayableText.make` with a
    256-byte limit at every place they are shown.
+5. Pass every text of the agent that `GuestAgentClient.map`
+   (`Sources/MawProtocol/GuestAgentClient.swift`) puts into a `MawError` through
+   `DisplayableText`, as it already passes the other codes' messages: the message of
+   `commandNotFound`, `permissionDenied`, `spawnFailed`, and `dialBackFailed`, and the user of
+   `userNotFound` (N-02). Today they reach `maw`'s standard error when a session's command
+   cannot start, the app's error text, a failed dial-back, and the line of an idle stop's
+   postponement in `mawd.log` unchanged. `docs/security.md`, "What the guest says about a
+   stop", states that the message of an agent's error is cut to 500 bytes without control
+   characters before it reaches `mawd.log`, which does not hold for these codes: after the
+   change it holds for every code, and the pull request corrects any part of that section that
+   still differs.
 
 **Tests.** `TerminalEscapePolicyTests`:
 
@@ -583,9 +596,13 @@ tests below first.
 - `implicitPathOutsideTheShareIsRefused`
 - `titleWithRightToLeftOverrideIsFiltered`
 
-**Acceptance.** All tests pass in CI's "Terminal app" job. `docs/security.md` gains an entry
-"Escape sequences in the terminal app" naming these tests. The known-limitations entry on
-titles is removed.
+For item 5, `GuestAgentErrorTextTests.everyAgentTextIsShownSafely`.
+
+**Acceptance.** All tests pass in CI: `TerminalEscapePolicyTests` in the "Terminal app" job,
+`GuestAgentErrorTextTests` with the package's unit tests. `docs/security.md` gains an entry
+"Escape sequences in the terminal app" naming these tests, and its section "What the guest says
+about a stop" holds for every code of the agent's errors. The known-limitations entry on titles
+is removed.
 
 **Owner questions.**
 
@@ -1306,6 +1323,7 @@ merged pull request).
 | U-01 | No distributable package | Medium | WP-15 |
 | P57-1 | Clock offset ignores the round trip; steps correct clocks back | Medium | WP-04 |
 | P57-3 | No clock check with 64 sessions open (with M-07) | Medium | WP-04 |
+| N-02 | The agent's error texts reach the terminal, the app, and `mawd.log` unfiltered | Medium | WP-01 |
 | G-11 | `xdg-open` relies on a deny list | Low | WP-07 |
 | G-12 | Agent port can be taken during a restart | Low | WP-07 |
 | G-13 | Titles and program names unfiltered | Low | WP-01 |
