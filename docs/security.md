@@ -325,6 +325,10 @@ as root without a password. An integration test now checks that a guest process 
   unassigned scalars with U+FFFD (`ForegroundAnswer.displayableName`, through
   `DisplayableText`), so that a name cannot move the cursor, change colors, reorder the text of
   a dialog, or show as an icon of a font's own.
+- The message of each of the agent's errors, and the user that `userNotFound` names, are guest
+  input that `maw`, the app, and `mawd.log` show. `GuestAgentClient.map` replaces their control,
+  format, separator, surrogate, private-use, and unassigned scalars with `?` and keeps at most
+  500 bytes, for every code (`GuestAgentErrorTextTests.everyAgentTextIsShownSafely`).
 - The kernel release in the agent's `info` reply is guest input too. The daemon keeps it for the
   distribution figures only after the same treatment (`ForegroundAnswer.displayableName`, in
   `VirtualMachineHandle.start()`), so that a client shows it as text.
