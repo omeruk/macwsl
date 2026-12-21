@@ -1179,10 +1179,12 @@ both paths are blocked; outbound HTTPS still works.
 - **Wave:** 2.
 - **Closes:** M-02, M-08.
 
-1. Drive the balloon from the `MemAvailable` value that sampling already reads. When the guest
-   has more than 25 % of its memory free for 2 minutes, inflate the balloon by half of the free
-   memory above that 25 %; deflate when free memory falls under 15 %. Before choosing the
-   policy, measure what happens when the guest suddenly needs memory while the balloon is
+1. Drive the balloon from `MemAvailable`. `FigureSampler` reads it only while a client watches
+   the distributions, so the balloon takes a reading of its own while a machine runs, through a
+   reserved connection of WP-04, item 3, which counts as no activity; the plan states its
+   interval and cost. When the guest has more than 25 % of its memory free for 2 minutes,
+   inflate the balloon by half of the free memory above that 25 %; deflate when free memory
+   falls under 15 %. Before choosing the policy, measure what happens when the guest suddenly needs memory while the balloon is
    inflated: whether Virtualization.framework deflates it on its own, and whether the guest's
    OOM killer acts first. Keep a reserve that covers that case. Record the policy in a decision
    record with measurements.
