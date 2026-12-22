@@ -252,14 +252,14 @@ struct DebugBoot: AsyncParsableCommand {
             consoleIO: .init(output: .standardOutput))
         let signals = SignalMonitor()
         let started = ContinuousClock.now
-        let banner = Task { await Self.reportBanner(in: machine.consoleLines, since: started) }
+        let banner = Task { await Self.bannerTime(in: machine.consoleLines, since: started) }
         defer { banner.cancel() }
 
         try await machine.start()
         let ending = await Self.firstEnding(
             of: machine, signals: signals.signals, detach: nil,
             timeout: timeout.map { .seconds($0) })
-        try await finish(machine, after: ending, started: started)
+        try await finish(machine, after: ending, started: started, banner: banner)
     }
 
     /// Connects the terminal to the guest console in raw mode until the guest stops, the user
@@ -281,24 +281,25 @@ struct DebugBoot: AsyncParsableCommand {
             return true
         }
         let started = ContinuousClock.now
-        let banner = Task {
-            await Self.reportBanner(in: machine.consoleLines, since: started, lineEnding: "\r\n")
-        }
+        let banner = Task { await Self.bannerTime(in: machine.consoleLines, since: started) }
         defer { banner.cancel() }
 
         try await machine.start()
         let ending = await Self.firstEnding(
             of: machine, signals: signals.signals, detach: detach, timeout: nil)
-        try await finish(machine, after: ending, started: started) {
+        try await finish(machine, after: ending, started: started, banner: banner) {
             rawMode.restore()
         }
     }
 
     /// Stops the machine if it is still running, reports how the session ended, and turns the
     /// ending into the command's result. `beforeReport` runs once the machine has stopped.
+    /// `banner` yields the banner's time if it is still to be printed. A session that shows the
+    /// console leaves that to this method: a line printed while the guest writes can land
+    /// inside a line of the guest's.
     func finish(
         _ machine: VirtualMachine, after ending: Ending, started: ContinuousClock.Instant,
-        beforeReport: () -> Void = {}
+        banner: Task<Duration?, Never>, beforeReport: () -> Void = {}
     ) async throws {
         var outcome: VirtualMachine.StopOutcome?
         switch ending {
@@ -309,6 +310,8 @@ struct DebugBoot: AsyncParsableCommand {
         }
         await machine.waitUntilStopped()
         beforeReport()
+        // The console's lines have finished, so the task ends, with or without a banner.
+        let bannerTime = await banner.value
 
         if let outcome {
             if mode != .exec {
@@ -317,6 +320,9 @@ struct DebugBoot: AsyncParsableCommand {
                 Self.writeToStandardError("\n")
             }
             report(Self.describe(outcome))
+        }
+        if let bannerTime {
+            Self.writeBannerTime(bannerTime)
         }
         report("vm: stopped after \((ContinuousClock.now - started).milliseconds) ms")
         switch ending {
@@ -455,16 +461,29 @@ struct DebugBoot: AsyncParsableCommand {
         return stream
     }
 
-    /// Prints `boot: banner after <n> ms` when the initramfs banner appears.
-    static func reportBanner(
-        in lines: AsyncStream<String>, since started: ContinuousClock.Instant,
-        lineEnding: String = "\n"
-    ) async {
+    /// The time from `started` to the initramfs banner, or `nil` if `lines` ends without one.
+    static func bannerTime(
+        in lines: AsyncStream<String>, since started: ContinuousClock.Instant
+    ) async -> Duration? {
         for await line in lines where isBanner(line) {
-            let elapsed = (ContinuousClock.now - started).milliseconds
-            writeToStandardError("boot: banner after \(elapsed) ms\(lineEnding)")
-            return
+            return ContinuousClock.now - started
         }
+        return nil
+    }
+
+    /// Prints the banner's time as soon as the initramfs banner appears, for a session that does
+    /// not show the console. Returns `nil`: nothing is left for `finish` to print.
+    static func reportBanner(
+        in lines: AsyncStream<String>, since started: ContinuousClock.Instant
+    ) async -> Duration? {
+        if let elapsed = await bannerTime(in: lines, since: started) {
+            writeBannerTime(elapsed)
+        }
+        return nil
+    }
+
+    private static func writeBannerTime(_ elapsed: Duration) {
+        writeToStandardError("boot: banner after \(elapsed.milliseconds) ms\n")
     }
 
     /// Whether `line` is the initramfs banner: `maw-initramfs <version> kernel=<release>`.

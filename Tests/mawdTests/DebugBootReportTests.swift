@@ -141,7 +141,7 @@ import Testing
         let machine = try machine(log: log, output: .standardOutput)
         let started = ContinuousClock.now
         let task = Task {
-            await DebugBoot.reportBanner(in: machine.consoleLines, since: started)
+            await DebugBoot.bannerTime(in: machine.consoleLines, since: started)
         }
         let console = await machine.console
         console.start()
@@ -152,7 +152,7 @@ import Testing
         console.ingest(Data("\r\nmaw-initramfs: poweroff\r\n".utf8))
         console.closeGuestSide()
         // A signal and the timeout end the command with an error, which is not checked here.
-        try? await command().finish(machine, after: ending, started: started)
+        try? await command().finish(machine, after: ending, started: started, banner: task)
         DebugBoot.writeToStandardError("-- session over\n")
     }
 
@@ -168,7 +168,8 @@ import Testing
         console.ingest(Data("\(banner)\r\n".utf8))
         console.closeGuestSide()
         console.start()
-        try await command.finish(machine, after: .guestStopped(.stopped), started: started)
+        try await command.finish(
+            machine, after: .guestStopped(.stopped), started: started, banner: task)
         DebugBoot.writeToStandardError("finished\n")
         task.cancel()
         _ = await task.value
