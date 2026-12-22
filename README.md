@@ -815,7 +815,8 @@ guest's `init` run a shell on the console. This is useful when the agent itself 
 start.
 
 Each command reports `boot: banner after <n> ms` and, with `--exec` and `--shell`,
-`boot: agent ready after <n> ms`. The guest's console is written to
+`boot: agent ready after <n> ms`. A command that shows the guest's console prints the banner's
+time after the guest's output has ended. The guest's console is written to
 `~/Library/Logs/maw/debug-boot-console.log`, which also records how the virtual machine
 shut down, for example `shutdown: clean after 56 ms via the guest agent`. Run
 `.build/debug/mawd debug-boot --help` for the other options, such as `--cmdline`,
