@@ -100,7 +100,8 @@
         public private(set) var state: State = .stopped
 
         private let queue: DispatchSerialQueue
-        private let console: Console
+        /// The guest's console: its log, its lines, and its output. Internal for tests.
+        let console: Console
         private let stateContinuation: AsyncStream<State>.Continuation
         private var machine: VZVirtualMachine?
         private var delegate: Delegate?
