@@ -229,6 +229,7 @@ import UniformTypeIdentifiers
 
     @Test(arguments: [
         "/tmp/x", "/mnt/macintosh", "/mnt/mac/../etc", "/mnt/mac/./x", "/mnt/mac//x", "relative",
+        "/mnt/mac/../\u{301}outside",
     ])
     func refusesWhatIsNotAPathUnderTheShare(_ path: String) {
         #expect(check.check(guestPath: path) == .failure(OpenRefusal(.notShared)))

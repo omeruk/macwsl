@@ -162,6 +162,14 @@ import Testing
             MacProgramLogLine.executableName(String(repeating: "n", count: 100)).utf8.count <= 64)
     }
 
+    /// A slash and a combining mark after it are one character in Swift; the line still names no
+    /// folder.
+    @Test func namesNoFolderBeforeANameThatBeginsWithACombiningMark() {
+        #expect(
+            MacProgramLogLine.executableName("/Users/alice/secret-project/\u{301}tool")
+                == "\u{301}tool")
+    }
+
     @Test func recordsARefusalByItsCode() {
         #expect(
             MacProgramLogLine.refused(machine: "d", guestUser: 1001, refusal: .switchedOff)
