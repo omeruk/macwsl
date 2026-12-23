@@ -12,29 +12,43 @@ import Testing
         "x\u{1B}]52;c;aGk=\u{07}\u{1B}[2J\n\u{202E}\u{2066}\u{200B}AGENT-MARKER"
         + String(repeating: "a", count: 600)
 
-    static let codes: [AgentError.Code] = [
-        .versionMismatch, .protocolViolation, .commandNotFound, .permissionDenied, .spawnFailed,
-        .shutdownFailed, .busy, .userNotFound, .dialBackFailed, .sampleFailed, .clockFailed,
-        .readinessFailed, .auditFailed,
-    ]
+    /// `hostile` as it may be shown, written out rather than computed with the filter: 33 bytes,
+    /// a question mark for each character that is not shown, and 467 more, 500 in all.
+    static let shown = "x?]52;c;aGk=??[2J????AGENT-MARKER" + String(repeating: "a", count: 467)
 
-    @Test(arguments: codes)
-    func everyAgentTextIsShownSafely(code: AgentError.Code) {
-        let error = AgentError(code, Self.hostile, user: Self.hostile)
-        let mapped = GuestAgentClient.map(.remote(error), during: "exec", command: "sh")
-        let texts = [mapped.errorDescription, mapped.recoverySuggestion].compactMap { $0 }
-        for text in texts {
-            let unsafe = text.unicodeScalars.filter {
-                [.control, .format].contains($0.properties.generalCategory) && $0 != "\n"
-            }
-            #expect(unsafe.isEmpty, "\(code): \(unsafe.map { String($0.value, radix: 16) })")
-            #expect(!text.contains(Self.hostile.prefix(40)), "\(code): the text is unchanged")
+    /// The message for each code. It has no default case, so that a code that is missing here
+    /// does not compile.
+    static func message(for code: AgentError.Code) -> String {
+        switch code {
+        case .versionMismatch:
+            "The guest agent speaks protocol version 2, but this build of maw speaks version 3."
+        case .commandNotFound:
+            "sh: command not found in the guest (\(shown))."
+        case .permissionDenied, .spawnFailed:
+            "sh could not be started in the guest: \(shown)."
+        case .userNotFound:
+            "There is no user named '\(shown)' in Debian."
+        case .dialBackFailed:
+            "The guest agent could not connect to maw for the session: \(shown)."
+        case .protocolViolation, .shutdownFailed, .busy, .sampleFailed, .clockFailed,
+            .readinessFailed, .auditFailed:
+            "The connection to the guest agent failed: exec: \(shown)."
         }
-        // The version numbers are shown, not the message.
-        guard code != .versionMismatch else { return }
-        #expect(texts.joined().contains("AGENT-MARKER"), "\(code): the agent's text is missing")
+    }
+
+    static func mapped(_ code: AgentError.Code, _ text: String) -> MawError {
+        let error = AgentError(code, text, hostVersion: 3, guestVersion: 2, user: text)
+        return GuestAgentClient.map(
+            .remote(error), during: "exec", command: "sh", guestName: "Debian")
+    }
+
+    @Test(arguments: AgentError.Code.allCases)
+    func everyAgentTextIsShownSafely(code: AgentError.Code) {
+        let mapped = Self.mapped(code, Self.hostile)
+        #expect(mapped.errorDescription == Self.message(for: code), "\(code)")
+        // The suggestion holds nothing of the agent's: another text leaves it as it is.
         #expect(
-            !texts.joined().contains(String(repeating: "a", count: 501)),
-            "\(code): the agent's text is not cut to 500 bytes")
+            mapped.recoverySuggestion == Self.mapped(code, "another text").recoverySuggestion,
+            "\(code)")
     }
 }
