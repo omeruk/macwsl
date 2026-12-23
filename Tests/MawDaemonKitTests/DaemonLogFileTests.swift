@@ -53,6 +53,11 @@ import os
             [older, log].map { try? String(contentsOf: $0, encoding: .utf8) }
         }
 
+        /// The names of the directory's files.
+        var names: [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted()
+        }
+
         /// Whether `descriptor` is the file that has the log's name, open for appending.
         func isLog(_ descriptor: Int32) -> Bool {
             var open = stat()
@@ -64,16 +69,19 @@ import os
     }
 
     /// The line that finds the log full is the first of the new file, which takes its place as
-    /// standard output and as standard error. The full one replaces an older one.
+    /// standard output and as standard error. The full one replaces an older one, and nothing
+    /// is left of a rotation that was interrupted.
     @Test func beginsANewFileWhenTheLogIsFull() throws {
         let directory = try LogDirectory()
         try Data("long ago\n".utf8).write(to: directory.older)
+        try Data("left over\n".utf8).write(to: directory.url.appending(path: "mawd.log.new"))
         let file = directory.file(sizeLimit: 10)
         file.write("first\n")
         file.write("second\n")
         #expect(directory.texts == ["long ago\n", "first\nsecond\n"])
         file.write("third\n")
         #expect(directory.texts == ["first\nsecond\n", "third\n"])
+        #expect(directory.names == ["mawd.log", "mawd.log.1"])
         #expect(directory.isLog(directory.standardOutput))
         #expect(directory.isLog(directory.standardError))
         #expect(directory.reports.withLock { $0 } == [])
@@ -101,15 +109,16 @@ import os
         #expect(status.st_mode & 0o7777 == mode)
     }
 
-    /// Ten writers at once, through many files. The step that opens a new file first sets the
-    /// older one aside, so that every line is counted: none is lost, split, or out of order.
+    /// Ten writers at once, through many files. The step that opens a new file sets the older
+    /// one of the time before aside, so that every line is counted: none is lost, split, or out
+    /// of order.
     @Test func keepsEveryLineOfSeveralWriters() async throws {
         let directory = try LogDirectory()
         let fileCount = OSAllocatedUnfairLock(initialState: 0)
         let (older, aside) = (directory.older.path, directory.url.path)
         let file = directory.file(sizeLimit: 4096) { path, mode in
             let number = fileCount.withLock { count in
-                count += 1
+                defer { count += 1 }
                 return count
             }
             _ = rename(older, "\(aside)/\(number)")
@@ -128,12 +137,11 @@ import os
         let count = fileCount.withLock { $0 }
         #expect(count >= 16)
         var text = ""
-        for number in 1...max(count, 1) {
-            let part = try String(contentsOfFile: "\(aside)/\(number)", encoding: .utf8)
-            #expect(part.utf8.count >= 4096 && part.hasSuffix("\n"))
+        for name in (1..<max(count, 1)).map(String.init) + ["mawd.log.1", "mawd.log"] {
+            let part = try String(contentsOfFile: "\(aside)/\(name)", encoding: .utf8)
+            #expect(name == "mawd.log" || part.utf8.count >= 4096 && part.hasSuffix("\n"))
             text += part
         }
-        text += try String(contentsOf: directory.log, encoding: .utf8)
         let lines = text.split(separator: "\n").map(String.init)
         #expect(lines.count == 2000)
         for writer in 0..<10 {
@@ -169,34 +177,69 @@ import os
         #expect(directory.reports.withLock { $0 } == [])
     }
 
-    /// No file may be renamed in the directory: the full log goes on, one report says so, and a
+    /// A folder has the older file's name: the full log goes on, one report says so, and a
     /// later line begins the new file once it can.
     @Test func goesOnWithTheFullLogWhenItCannotBeRenamed() throws {
         let directory = try LogDirectory("1234567890\n")
-        try #require(chmod(directory.url.path, 0o500) == 0)
-        defer { _ = chmod(directory.url.path, 0o700) }
+        try FileManager.default.createDirectory(
+            at: directory.older, withIntermediateDirectories: false)
         let file = directory.file(sizeLimit: 10)
         file.write("first\n")
         file.write("second\n")
         #expect(directory.texts == [nil, "1234567890\nfirst\nsecond\n"])
+        #expect(directory.names == ["mawd.log", "mawd.log.1"])
         #expect(
             directory.reports.withLock { $0 }
-                == ["mawd.log cannot begin a new file: rename: Permission denied"])
-        try #require(chmod(directory.url.path, 0o700) == 0)
+                == ["mawd.log cannot begin a new file: rename: Is a directory"])
+        try FileManager.default.removeItem(at: directory.older)
         file.write("third\n")
         #expect(directory.texts == ["1234567890\nfirst\nsecond\n", "third\n"])
     }
 
-    /// No file can be opened: the full log gets its name back, and the lines go on in it.
+    /// The new file is gone before it can take the log's name: the full log gets its name back.
+    @Test func goesOnWithTheFullLogWhenTheNewOneCannotTakeItsName() throws {
+        let directory = try LogDirectory("1234567890\n")
+        let file = directory.file(sizeLimit: 10) { path, mode in
+            defer { unlink(path) }
+            return DaemonLogFile.openForAppending(path, mode)
+        }
+        file.write("first\n")
+        #expect(directory.texts == [nil, "1234567890\nfirst\n"])
+        #expect(directory.isLog(directory.standardError))
+        #expect(
+            directory.reports.withLock { $0 }
+                == ["mawd.log cannot begin a new file: rename: No such file or directory"])
+    }
+
+    /// Whoever can write in the log directory can put a link in place of the new file. The
+    /// daemon opens only a file that it creates.
+    @Test func followsNoLinkInPlaceOfTheNewFile() throws {
+        let directory = try LogDirectory("1234567890\n")
+        let target = directory.url.appending(path: "target").path
+        let file = directory.file(sizeLimit: 10) { path, mode in
+            _ = symlink(target, path)
+            return DaemonLogFile.openForAppending(path, mode)
+        }
+        file.write("first\n")
+        #expect(directory.texts == [nil, "1234567890\nfirst\n"])
+        #expect(!FileManager.default.fileExists(atPath: target))
+        #expect(
+            directory.reports.withLock { $0 }
+                == ["mawd.log cannot begin a new file: open: File exists"])
+    }
+
+    /// No file can be opened, as without a free descriptor: the lines go on in the full log, and
+    /// the older one stays.
     @Test func goesOnWithTheFullLogWhenNoNewOneCanBeOpened() throws {
         let directory = try LogDirectory("1234567890\n")
+        try Data("long ago\n".utf8).write(to: directory.older)
         let file = directory.file(sizeLimit: 10) { _, _ in
             errno = EMFILE
             return -1
         }
         file.write("first\n")
         file.write("second\n")
-        #expect(directory.texts == [nil, "1234567890\nfirst\nsecond\n"])
+        #expect(directory.texts == ["long ago\n", "1234567890\nfirst\nsecond\n"])
         #expect(directory.isLog(directory.standardError))
         #expect(
             directory.reports.withLock { $0 }
