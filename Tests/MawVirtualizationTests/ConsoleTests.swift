@@ -144,6 +144,48 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
                 atPath: directory.file("test-console.log.2").path(percentEncoded: false)))
     }
 
+    /// Someone has deleted the log while its machine runs: the older one stays, and the next
+    /// output begins a new log.
+    @Test func keepsTheOlderLogWhenTheLogIsGone() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let older = directory.file("test-console.log.1")
+        try Data("long ago\n".utf8).write(to: older)
+        let console = try Console(logURL: log, rotationSize: 100)
+        console.note(String(repeating: "x", count: 120))
+        try FileManager.default.removeItem(at: log)
+        console.note("second")
+        console.closeGuestSide()
+
+        #expect(contents(older) == "long ago\n")
+        #expect(contents(log).contains("second"))
+    }
+
+    /// A folder has the name of the new file, or of the older one: what is there stays, nothing
+    /// is added, and the first output after the folder is gone begins the new log.
+    @Test(arguments: ["test-console.log.new", "test-console.log.1"])
+    func keepsTheLogsWhenNoNewOneCanBegin(_ folder: String) throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let older = directory.file("test-console.log.1")
+        let blocker = directory.file(folder)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: false)
+        if blocker != older { try Data("long ago\n".utf8).write(to: older) }
+        let console = try Console(logURL: log, rotationSize: 100)
+        console.note(String(repeating: "x", count: 120))
+        console.note("second")
+        #expect(contents(log).contains("xxxx") && !contents(log).contains("second"))
+        #expect(blocker == older || contents(older) == "long ago\n")
+        let names = try FileManager.default.contentsOfDirectory(
+            atPath: log.deletingLastPathComponent().path(percentEncoded: false))
+        #expect(Set(names) == Set([log, older, blocker].map(\.lastPathComponent)))
+        try FileManager.default.removeItem(at: blocker)
+        console.note("third")
+        console.closeGuestSide()
+        #expect(contents(older).contains("xxxx"))
+        #expect(contents(log).contains("third") && !contents(log).contains("xxxx"))
+    }
+
     @Test func reportsALogThatCannotBeCreated() throws {
         let directory = try TemporaryDirectory()
         let blocker = directory.file("not-a-directory")
