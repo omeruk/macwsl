@@ -682,8 +682,7 @@ struct InteropIntegrationTests {
                 """)
             #expect(result.status == 0, "\(text(result))")
             try await Task.sleep(for: .seconds(1))
-            let log = try String(
-                contentsOf: maw.logDirectory.appending(path: "mawd.log"), encoding: .utf8)
+            let log = try maw.daemonLog()
             let lines = log.components(separatedBy: "\n").filter { $0.contains(": mac: ") }
             #expect(lines.contains { $0.contains(": mac: env uid ") }, "\(lines.suffix(5))")
             #expect(lines.contains { $0.contains(": mac: echo uid ") }, "\(lines.suffix(5))")

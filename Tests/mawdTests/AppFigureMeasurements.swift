@@ -82,9 +82,7 @@ struct AppFigureMeasurements {
         let pid = try #require(values["pid"]?.first.map { Int32($0) })
         #expect(values["windows-visible"] == [3])
         // The whole log: the harness's process ID appears in no earlier line.
-        let log = try String(
-            contentsOf: maw.logDirectory.appending(path: "mawd.log"), encoding: .utf8)
-        let lines = log.split(separator: "\n").map(String.init)
+        let lines = try maw.daemonLog().split(separator: "\n").map(String.init)
         let started = lines.filter {
             $0.hasSuffix("process \(pid) started watching the distributions")
         }

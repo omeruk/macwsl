@@ -465,15 +465,17 @@ fi
 
 # Every clipboard text, URL, and path that the clipboard and open tests send contains this
 # word, which the test daemon's log must never hold (docs/decisions/0026-clipboard-and-open.md,
-# decision 7). The lines are not printed, since they would repeat what must not be logged.
+# decision 7), nor mawd.log.1, which a full log becomes. The lines are not printed, since they
+# would repeat what must not be logged.
 private_marker="maw-private-"
-if [ -f "$log_directory/mawd.log" ] &&
-    /usr/bin/grep -qF -- "$private_marker" "$log_directory/mawd.log"; then
-    count=$(/usr/bin/grep -cF -- "$private_marker" "$log_directory/mawd.log")
-    echo "integration-test.sh: $count lines of the test daemon's log contain text, a URL," \
-        "or a path that the tests sent." >&2
-    status=1
-fi
+for daemon_log in "$log_directory/mawd.log.1" "$log_directory/mawd.log"; do
+    if [ -f "$daemon_log" ] && /usr/bin/grep -qF -- "$private_marker" "$daemon_log"; then
+        count=$(/usr/bin/grep -cF -- "$private_marker" "$daemon_log")
+        echo "integration-test.sh: $count lines of ${daemon_log##*/} contain text, a URL," \
+            "or a path that the tests sent." >&2
+        status=1
+    fi
+done
 
 # The tests must have used the signed binaries; confirm that nothing relinked them.
 if ! codesign --display --entitlements - "$bin_path/mawd" 2> /dev/null |
