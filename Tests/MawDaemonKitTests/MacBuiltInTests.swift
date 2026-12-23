@@ -437,6 +437,9 @@ enum MacBuiltInTests {
                 try fixture.agent.send(Self.request(.clipboard(.paste)))
                 let paste = try await work.next()
                 await fixture.host.stop()
+                // The channel's task may hold the host a little longer, so it living on tells
+                // nothing.
+                #expect(await fixture.host.selfWhileBusy != nil)
                 return paste
             }
             let paste = try await stopAHost()

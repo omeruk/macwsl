@@ -995,6 +995,8 @@ enum MacProgramHostTests {
             #expect(await host.programCount == 0)
             #expect(try agent.next() == .macRefused(id: 2, refusal: .switchedOff, reason: nil))
             #expect(lines.count(containing: "mac: refused a request of uid 1000: switchedOff") == 1)
+            // No connection is waited for any more, for either.
+            #expect(agent.gate.admit(sourcePort: 1) == .noPendingRequest)
         }
 
         /// The switch is turned off once every stream of a request has arrived, while the

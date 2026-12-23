@@ -1037,7 +1037,7 @@ Since phase 09, a process in a running distribution can start a program on the M
   holds no right but `kill(2)` on the processes whose ID and start time the daemon recorded, and
   it checks the start time in the kernel's process table (`sysctl` `KERN_PROC_PID`) before it
   signals one. After the switch is turned off, every command in Linux still gets its answer: the
-  exit of a program that had ended while its output was unread
+  exit of its program, also when the program's output has not been read
   (`MacProgramHostTests.Load.reportsTheExitWhenInteropIsSwitchedOffWithOutputUnread`,
   `InteropIntegrationTests.endsACommandWithUnreadOutputWhenInteropIsSwitchedOff`), or a refusal
   if its streams had not arrived

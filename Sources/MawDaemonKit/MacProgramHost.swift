@@ -119,7 +119,7 @@
         }
         /// The host itself while it has a program or a request: a machine's stop lets go of the
         /// host, and each of them must still be reported and logged.
-        private var selfWhileBusy: MacProgramHost?
+        private(set) var selfWhileBusy: MacProgramHost?
         private var link: ChannelLink?
         private var channelTask: Task<Void, Never>?
         private var isStopped = false
