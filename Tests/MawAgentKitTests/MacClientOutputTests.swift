@@ -79,7 +79,9 @@ extension InteropServerTests.Load {
             var count = 0
         }
         let starts = Starts()
+        let host = fixture.host
         let startRelay: MacClient.StartRelay = { plain, stream, finished in
+            host.closeCopies()
             let index = starts.lock.withLock {
                 defer { starts.count += 1 }
                 return starts.count

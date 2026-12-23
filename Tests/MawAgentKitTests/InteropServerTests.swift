@@ -36,6 +36,18 @@ enum InteropServerTests {
             /// Dials that fail with ECONNRESET before one connects, as Virtualization.framework
             /// resets some of many dials at once.
             var resets = 0
+            /// Copies of the agent's ends, open until the client has received them. The agent
+            /// closes its own at once: on macOS, the close of any Unix socket can then shut down
+            /// one that still travels and that nothing else holds open. Linux does not do so.
+            var copies: [OwnedDescriptor] = []
+
+            /// For the moment at which the client has its streams.
+            func closeCopies() {
+                lock.withLock {
+                    for copy in copies { copy.close() }
+                    copies = []
+                }
+            }
 
             func releaseDials() {
                 lock.withLock {
@@ -98,7 +110,11 @@ enum InteropServerTests {
                         guard maw_socketpair(&fds) == 0 else {
                             throw .connectFailed(SystemError("socketpair", code: EMFILE))
                         }
-                        host.lock.withLock { host.dialed.append(OwnedDescriptor(fds[1])) }
+                        let copy = OwnedDescriptor(duplicateClosingOnExec(fds[0]))
+                        host.lock.withLock {
+                            host.dialed.append(OwnedDescriptor(fds[1]))
+                            host.copies.append(copy)
+                        }
                         return OwnedDescriptor(fds[0])
                     }, requestTimeout: .milliseconds(300), channelWait: .milliseconds(300),
                     isOff: isOff))
@@ -258,6 +274,7 @@ enum InteropServerTests {
             let dialed = try FrameConnection(try #require(fixture.host.takeDialed()))
             #expect(try dialed.receiveFrame(until: .now + Self.patience).dialBackNonce() == nonce)
             let (streams, descriptors) = try reader.next()
+            fixture.host.closeCopies()
             #expect(streams == .macStreams(count: 1))
             #expect(descriptors.count == 1)
             for descriptor in descriptors { close(descriptor) }
@@ -292,6 +309,7 @@ enum InteropServerTests {
             fixture.host.releaseDials()
             let reader = Reader(client)
             let (first, descriptors) = try reader.next()
+            fixture.host.closeCopies()
             #expect(first == .macStreams(count: 1))
             for descriptor in descriptors { close(descriptor) }
             #expect(try reader.next().0 == .macStarted(id: 0))
@@ -582,11 +600,16 @@ enum InteropServerTests {
             let streams = MacClient.Streams(input: input.0, output: output.1, error: error.1)
             let start = MacStart(
                 program: .named("cat"), arguments: ["cat"], workingDirectory: "/mnt/mac")
+            let host = fixture.host
+            let startRelay: MacClient.StartRelay = { plain, stream, finished in
+                host.closeCopies()
+                return MacClient.startRelay(plain, stream, finished)
+            }
             #expect(
                 startDetachedThread {
                     let code = MacClient.run(
                         start, notices: [], socketPath: fixture.path, streams: streams,
-                        handlesSignals: false)
+                        handlesSignals: false, startRelay: startRelay)
                     outcome.lock.withLock { outcome.status = code }
                 })
             guard
