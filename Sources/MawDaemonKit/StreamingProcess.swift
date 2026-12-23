@@ -113,6 +113,20 @@
     }
 
     extension StreamingProcess {
+        /// Why `program` failed, with what it wrote to its standard error as `ArchiveText`, or
+        /// `nil` if it succeeded.
+        static func failure(of program: String, _ result: Result<Outcome, any Error>) -> String? {
+            switch result {
+            case .failure(let error):
+                "\(program) cannot start: \(error.localizedDescription)"
+            case .success(let outcome) where outcome.status != 0:
+                "\(program) exited with status \(outcome.status): "
+                    + ArchiveText.output(outcome.errors)
+            case .success:
+                nil
+            }
+        }
+
         /// Ends a program that `run` started, from any thread: a cancellation calls `stop()`,
         /// which sends SIGTERM if the program runs, or makes `run` send it as soon as the
         /// program has started.

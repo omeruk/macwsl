@@ -218,19 +218,10 @@
             program: String = "/usr/bin/tar", tar: Result<StreamingProcess.Outcome, any Error>,
             bsdtar status: ExitStatus, bsdtarErrors: String
         ) -> String? {
-            var reasons: [String] = []
-            switch tar {
-            case .failure(let error):
-                reasons.append("\(program) cannot start: \(error.localizedDescription)")
-            case .success(let outcome) where outcome.status != 0:
-                reasons.append(
-                    "\(program) exited with status \(outcome.status): \(outcome.errors)")
-            case .success:
-                break
-            }
-            if status != .exited(code: 0) {
-                reasons.append("bsdtar \(status): \(bsdtarErrors)")
-            }
+            let reasons = [
+                StreamingProcess.failure(of: program, tar),
+                status == .exited(code: 0) ? nil : "bsdtar \(status): \(bsdtarErrors)",
+            ].compactMap { $0 }
             return reasons.isEmpty ? nil : reasons.joined(separator: "; ")
         }
 
@@ -377,7 +368,7 @@
 
         /// The text of the file at `path`, a path that the inspection resolved inside the root.
         public func readFile(_ path: String) async throws(MawError) -> String {
-            let step = "reading \(path)"
+            let step = "reading \(ArchiveText.name(path))"
             let output = BoundedOutput(limit: Self.importFileLimit)
             let status = try await run(
                 ["cat", "--", ProvisioningScript.root + path], input: nil, output: output)
@@ -393,7 +384,8 @@
 
         /// Runs `ProvisioningScript` in its `import` mode, and writes `mawConf` as
         /// `/etc/maw.conf` unless it is `nil`. Returns the path that could not be resolved
-        /// inside the root and the reason, or `nil` when everything was written.
+        /// inside the root and the reason, both as the script printed them, or `nil` when
+        /// everything was written.
         public func configureImport(
             hostname: String, defaultUser: DefaultUserChoice, mawConf: String?
         ) async throws(MawError) -> (path: String, reason: String)? {
@@ -463,8 +455,8 @@
             return try await process.waitForExit()
         }
 
-        /// Runs `argv` as root and throws `provisioningFailed` unless it exits with 0. The
-        /// command's standard output and error are kept for the error message, never logged.
+        /// Runs `argv` as root and throws `provisioningFailed` unless it exits with 0. The end of
+        /// what the command wrote is part of that error, as `ArchiveText`, and so of `mawd.log`.
         private func run(_ step: String, _ argv: [String], input: Data? = nil)
             async throws(MawError)
         {
@@ -498,14 +490,14 @@
             }
         }
 
-        /// The bytes kept, as text.
+        /// The bytes kept, as text that maw parses.
         var text: String {
             String(decoding: bytes.withLock { $0 }, as: UTF8.self)
         }
 
+        /// The bytes kept, for an error message.
         var tail: String {
-            let text = self.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? "no output" : text
+            ArchiveText.tail(of: text)
         }
     }
 
@@ -548,11 +540,8 @@
 
         /// The last 2 KiB, for an error message.
         var tail: String {
-            let text = String(
-                String(decoding: state.withLock { $0.bytes.suffix(2048) }, as: UTF8.self)
-            )
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? "no output" : text
+            ArchiveText.tail(
+                of: String(decoding: state.withLock { $0.bytes.suffix(2048) }, as: UTF8.self))
         }
     }
 #endif
