@@ -51,7 +51,8 @@
                 }
                 return .failure(OpenRefusal(.openFailed, String(cString: strerror(error))))
             }
-            guard MacPath.names(of: resolved, below: realHome) != nil else {
+            // Every file of the Mac is below a home directory that is the root.
+            guard realHome != "/", MacPath.names(of: resolved, below: realHome) != nil else {
                 return .failure(OpenRefusal(.openOutsideHome))
             }
             // A link in a shared folder that leads out of the shared folders.
