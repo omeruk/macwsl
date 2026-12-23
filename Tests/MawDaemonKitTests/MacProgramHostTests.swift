@@ -108,14 +108,15 @@ enum MacProgramHostTests {
             programGuard: MacProgramGuardLink = MacProgramGuardLink(
                 launch: MacProgramGuardTests.inProcessGuard),
             share: MacShareScope? = nil, endGrace: Duration = .milliseconds(500),
-            log: DaemonLog = DaemonLog()
+            log: DaemonLog = DaemonLog(), logWindow: LogWindow = LogWindow()
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
                 environment: MacProgramHost.Environment(
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
-                    programGuard: programGuard, endGrace: endGrace, share: share),
+                    programGuard: programGuard, endGrace: endGrace, share: share,
+                    logWindow: logWindow),
                 log: log)
         }
 
@@ -581,6 +582,51 @@ enum MacProgramHostTests {
                 line.hasSuffix(
                     " mawd: Test: tool?[2J??? did not end; resetting its terminal\n"))
             #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The line about a program that did not end counts toward the limit of the lines about
+        /// Mac programs. Two programs give two such lines and two about their ends: a window of
+        /// one line lets the first through, and the host's stop reports the other three.
+        @Test func countsAProgramThatDidNotEndTowardTheLimitOfTheLog() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let host = Self.host(
+                agent, enabled: enabled, log: events.log,
+                logWindow: LogWindow(limit: 1, interval: .seconds(3600)))
+            await host.start()
+            defer { Task { await host.stop() } }
+            var streams: [OwnedDescriptor] = []
+            for id in UInt32(1)...2 {
+                let program = try EndingWithOutputUnread()
+                var start = program.start
+                start.id = id
+                try agent.send(.macStart(start))
+                guard case .macAccepted(id, let nonces) = try agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+                let stream = try #require(try agent.dial(nonces).first)
+                streams.append(stream)
+                #expect(try agent.next() == .macStarted(id: id))
+                try program.run(through: stream)
+            }
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            for _ in streams {
+                guard case .macExited(_, exit: .code(0)) = try agent.next() else {
+                    Issue.record("expected macExited")
+                    return
+                }
+            }
+            await host.stop()
+            #expect(
+                events.all.map { $0.components(separatedBy: " mawd: ").last } == [
+                    "Test: interop was switched off; ending its Mac programs\n",
+                    "Test: sh did not end; resetting its terminal\n",
+                    "Test: 3 more lines about Mac programs were not logged\n",
+                ], "\(events.all)")
             withExtendedLifetime(streams) {}
         }
 
