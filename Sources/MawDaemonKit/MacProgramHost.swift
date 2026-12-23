@@ -75,6 +75,8 @@
             let start: MacStart
             let executable: String
             let link: ChannelLink
+            /// The streams' connections that the agent has yet to dial; empty once the program's
+            /// start is under way.
             var pending: [DialBackGate.Pending] = []
             var process: MacProgramProcess?
             var terminal: OwnedDescriptor?
@@ -388,22 +390,25 @@
                 for item in pending {
                     connections.append(await gate.connection(for: item))
                 }
-                await self?.connected(start.id, connections.compactMap { $0 }, all: pending.count)
+                await self?.connected(program, connections.compactMap { $0 })
             }
         }
 
-        private func connected(_ id: UInt32, _ connections: [OwnedDescriptor], all: Int) async {
-            guard let program = programs[id] else {
+        private func connected(_ program: Program, _ connections: [OwnedDescriptor]) async {
+            let id = program.start.id
+            guard !program.ended else {
+                // `end` has forgotten it, and the guest may use its number again.
                 for connection in connections { connection.close() }
                 return
             }
-            guard !program.ended, connections.count == all else {
-                // The guest ended first, or a stream's connection did not arrive in time.
+            guard connections.count == program.pending.count else {
+                // A stream's connection did not arrive in time.
                 for connection in connections { connection.close() }
                 programs[id] = nil
-                if !program.ended { refuse(program.start, .unreachable, on: program.link) }
+                refuse(program.start, .unreachable, on: program.link)
                 return
             }
+            program.pending = []
             // The guard's start and its pipe's writes run on a thread of their own.
             let programGuard = environment.programGuard
             guard await runOnDedicatedThread({ () -> Bool in programGuard.ensureRunning() }) else {
@@ -415,7 +420,6 @@
                     on: program.link)
                 return
             }
-            program.pending = []
             let start = program.start
             let streams = start.streams
             // A directory that the machine does not share starts the program in the home
@@ -668,8 +672,13 @@
         /// then SIGKILL after the grace period, and every stream reset.
         private func end(_ id: UInt32, _ program: Program, resetStreams: Bool) {
             program.ended = true
-            for pending in program.pending { environment.gate.cancel(pending) }
-            program.pending = []
+            guard program.pending.isEmpty else {
+                // Nothing has started. After the switch alone, the client still waits.
+                for pending in program.pending { environment.gate.cancel(pending) }
+                programs[id] = nil
+                if !resetStreams { refuse(program.start, .switchedOff, on: program.link) }
+                return
+            }
             // With its streams reset, nothing reads the terminal any more, and the exit must not
             // wait for it. Otherwise the relays go on, and the copy keeps what the program writes
             // as it ends, as on SIGHUP, until they have read it or end themselves.
