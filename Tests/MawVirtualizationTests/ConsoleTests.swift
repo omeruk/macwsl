@@ -186,6 +186,26 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).contains("third") && !contents(log).contains("xxxx"))
     }
 
+    /// Whoever can write in the log directory can put a link in place of a log, or of the new
+    /// file of a rotation. A console writes through neither.
+    @Test func writesThroughNoLink() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let target = directory.file("target")
+        try Data("of someone else\n".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: log, withDestinationURL: target)
+        let console = try Console(logURL: log, rotationSize: 100)
+        try FileManager.default.createSymbolicLink(
+            at: directory.file("test-console.log.new"), withDestinationURL: target)
+        console.note(String(repeating: "x", count: 120))
+        console.note("second")
+        console.closeGuestSide()
+
+        #expect(contents(target) == "of someone else\n")
+        #expect(contents(directory.file("test-console.log.1")).contains("xxxx"))
+        #expect(contents(log).contains("second"))
+    }
+
     @Test func reportsALogThatCannotBeCreated() throws {
         let directory = try TemporaryDirectory()
         let blocker = directory.file("not-a-directory")
