@@ -168,12 +168,17 @@
             reportHeldBackLines()
         }
 
-        /// The distribution's switch was turned off: every program ends, and new requests are
-        /// refused by the policy, which reads the switch.
+        /// The distribution's switch was turned off: every program ends, every clipboard and
+        /// open request is refused unless the clipboard or Launch Services has it already, and
+        /// new requests are refused by the policy, which reads the switch.
         public func switchedOff() {
             // A request that read the switch before it was turned off, and is not among the
             // programs yet, sees the change when it resumes (`begin`).
             switchGeneration += 1
+            for (id, builtIn) in builtIns where !builtIn.isHandedOver {
+                finish(id, builtIn, .refused(.switchedOff, reason: nil))
+                endBuiltIn(builtIn)
+            }
             guard !programs.isEmpty else { return }
             log.notice("\(machine): interop was switched off; ending its Mac programs")
             endAll()
@@ -808,6 +813,9 @@
             var pending: DialBackGate.Pending?
             var relay: ByteRelay?
             var ended = false
+            /// Whether the clipboard or Launch Services has it: it then reports its own outcome,
+            /// also after the switch was turned off.
+            var isHandedOver = false
             let startedAt = ContinuousClock.now
 
             init(start: MacStart, link: ChannelLink, kind: String) {
@@ -881,7 +889,10 @@
             steps.start { [weak self] in await self?.runBuiltIn(start.id, builtIn, services) }
         }
 
+        /// Between its steps, a request looks whether it is still in progress: the switch may
+        /// have been turned off, which refuses it (`switchedOff`).
         private func runBuiltIn(_ id: UInt32, _ builtIn: BuiltIn, _ services: MacServices) async {
+            guard builtIns[id] === builtIn else { return }
             switch builtIn.start.program {
             case .open(let target):
                 await open(id, builtIn, target, services)
@@ -908,13 +919,13 @@
                 case .url(let url):
                     item = .url(url)
                 case .path(let path):
+                    builtIn.kind = "open: file"
                     let check = OpenFileCheck(share: environment.share)
                     let checkFile = steps.checkFile
                     let result = await runOnDedicatedThread { checkFile(check, path) }
                     switch result {
                     case .success(let checked): item = checked
                     case .failure(let refusal):
-                        builtIn.kind = "open: file"
                         finish(id, builtIn, .refused(refusal.refusal, reason: refusal.reason))
                         return
                     }
@@ -930,6 +941,8 @@
                 return
             }
             builtIn.kind = Self.logKind(builtIn.start.program, item: item)
+            guard builtIns[id] === builtIn else { return }
+            builtIn.isHandedOver = true
             let failure = await Self.open(
                 item, with: services.opener, deadline: services.openDeadline)
             if let failure {
@@ -1071,6 +1084,8 @@
                 finish(id, builtIn, .refused(refusal, reason: nil))
                 return
             }
+            guard builtIns[id] === builtIn else { return }
+            builtIn.isHandedOver = true
             if let (refusal, reason) = await services.clipboard.copy(bytes) {
                 finish(id, builtIn, .refused(refusal, reason: reason))
                 return
