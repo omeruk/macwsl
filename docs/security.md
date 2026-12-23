@@ -1003,8 +1003,9 @@ Since phase 09, a process in a running distribution can start a program on the M
   Arguments, environment values, the working directory, the executable's full path, and the
   streams' bytes are never logged; a unit test and an integration test check the log for each
   of them. After interop is switched off, a second line about a program in a terminal that did
-  not end names the executable in the same way
-  (`MacProgramHostTests.Load.namesAProgramThatDidNotEndWithoutItsPath`).
+  not end names the executable in the same way and counts toward the same limit
+  (`MacProgramHostTests.Load.namesAProgramThatDidNotEndWithoutItsPath`,
+  `countsAProgramThatDidNotEndTowardTheLimitOfTheLog`).
 
 ### The clipboard and opening, from Linux
 
