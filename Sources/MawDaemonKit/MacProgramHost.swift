@@ -105,6 +105,7 @@
         private let machine: MachineID
         private let environment: Environment
         private let log: DaemonLog
+        private let steps: BuiltInSteps
         private var policy: InteropPolicy
         private var logWindow: LogWindow
         /// Counts the switch's turns off; see `switchedOff()`.
@@ -126,9 +127,17 @@
         static let channelOpenTimeout = Duration.seconds(10)
 
         public init(machine: MachineID, environment: Environment, log: DaemonLog) {
+            self.init(machine, environment: environment, log: log)
+        }
+
+        init(
+            _ machine: MachineID, environment: Environment, log: DaemonLog,
+            steps: BuiltInSteps = BuiltInSteps()
+        ) {
             self.machine = machine
             self.environment = environment
             self.log = log
+            self.steps = steps
             policy = InteropPolicy(limits: environment.limits)
             logWindow = environment.logWindow
         }
@@ -808,6 +817,21 @@
             }
         }
 
+        /// The steps of a clipboard or open request that take time; the tests hold them.
+        struct BuiltInSteps: Sendable {
+            /// Carries the request out on a task of its own.
+            var start: @Sendable (@escaping @Sendable () async -> Void) -> Void = { work in
+                Task { await work() }
+            }
+            /// Both run on a thread of their own.
+            var checkFile: @Sendable (OpenFileCheck, String) -> Result<OpenItem, OpenRefusal> = {
+                $0.check(guestPath: $1)
+            }
+            var readText: @Sendable (Int32) -> (bytes: [UInt8], exceeded: Bool) = {
+                MacProgramHost.readAll($0, limit: ClipboardText.maximumSize)
+            }
+        }
+
         enum BuiltInOutcome: Equatable {
             case done
             case refused(MacRefusal, reason: String?)
@@ -854,7 +878,7 @@
                 }
             }
             builtIns[start.id] = builtIn
-            Task { [weak self] in await self?.runBuiltIn(start.id, builtIn, services) }
+            steps.start { [weak self] in await self?.runBuiltIn(start.id, builtIn, services) }
         }
 
         private func runBuiltIn(_ id: UInt32, _ builtIn: BuiltIn, _ services: MacServices) async {
@@ -885,7 +909,8 @@
                     item = .url(url)
                 case .path(let path):
                     let check = OpenFileCheck(share: environment.share)
-                    let result = await runOnDedicatedThread { check.check(guestPath: path) }
+                    let checkFile = steps.checkFile
+                    let result = await runOnDedicatedThread { checkFile(check, path) }
                     switch result {
                     case .success(let checked): item = checked
                     case .failure(let refusal):
@@ -1022,9 +1047,8 @@
             let descriptor = ours.rawValue
             // Nothing goes back to the guest: that direction ends at once.
             _ = shutdown(descriptor, SHUT_WR)
-            let (bytes, exceeded) = await runOnDedicatedThread {
-                Self.readAll(descriptor, limit: ClipboardText.maximumSize)
-            }
+            let readText = steps.readText
+            let (bytes, exceeded) = await runOnDedicatedThread { readText(descriptor) }
             if exceeded { builtIn.relay?.abort() }
             let ending = await Self.ending(endings)
             ours.close()
