@@ -870,7 +870,10 @@ docs/daemon.md).
   - **Frames**: a `dnsQuery` carries a 4-byte tag and 1 to 65,535 bytes; any other size, or any
     other frame on the channel, closes it.
   - **Logs**: the daemon never logs a name, an address, or a type; it counts the answers by
-    kind, once a minute.
+    kind, once a minute. When the channel ends, it writes at most two lines, why it closed the
+    channel and how the channel ended, and it opens the next channel only after one second. An
+    agent that ends every channel at once thus causes at most 20 lines per 10 seconds, the same
+    rate as the limit for the lines about ports and about Mac programs.
 - **The channel** is a connection that the agent dialed through port 19800, as the forwarding
   channel is; a guest process cannot open it. Guest root can replace the agent and send
   queries within the limits above, which any guest process can do through the agent's server.
