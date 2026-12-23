@@ -578,13 +578,13 @@
                 // connection carries the terminal's input, whose end the client sends only after
                 // `macExited`, so the relay's own end would come only after the output grace.
                 let counted = OSAllocatedUnfairLock(initialState: false)
-                let outputEnded: @Sendable () -> Void = { [weak self] in
+                let outputEnded: @Sendable () -> Void = { [weak self, weak program] in
                     let first = counted.withLock { counted in
                         defer { counted = true }
                         return !counted
                     }
-                    guard first else { return }
-                    Task { await self?.outputEnded(id) }
+                    guard first, let program else { return }
+                    Task { await self?.outputEnded(id, program) }
                 }
                 // A terminal's relay that has ended, as when the guest's connection is lost, reads
                 // no more: the terminal hangs up, so that no exit waits for output.
@@ -613,32 +613,34 @@
                 end(id, program, resetStreams: true)
             }
             let stopped: @Sendable () -> Void = { [weak self] in
-                Task { await self?.stopped(id) }
+                Task { await self?.stopped(id, program) }
             }
             Task { [weak self] in
                 let exit = await runOnDedicatedThread { () -> MacProgramExit in
                     process.waitForExit(stopped: stopped)
                 }
-                await self?.exited(id, exit)
+                await self?.exited(id, program, exit)
             }
         }
 
         // MARK: A program's end
+        //
+        // What is told late may concern a program that is forgotten, whose number another has.
 
         /// The program stopped, as by Ctrl-Z: the client stops too, as a Linux program would.
-        private func stopped(_ id: UInt32) {
-            guard let program = programs[id], program.exit == nil else { return }
+        private func stopped(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program, program.exit == nil else { return }
             program.link.send(.control(.macStopped(id: id)))
         }
 
-        private func outputEnded(_ id: UInt32) {
-            guard let program = programs[id] else { return }
+        private func outputEnded(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program else { return }
             program.openOutputs -= 1
             if program.openOutputs <= 0, program.exit != nil { report(id, program) }
         }
 
-        private func exited(_ id: UInt32, _ exit: MacProgramExit) {
-            guard let program = programs[id] else { return }
+        private func exited(_ id: UInt32, _ program: Program, _ exit: MacProgramExit) {
+            guard programs[id] === program else { return }
             program.exit = exit
             // The relay has read the last output, or the monitor's exit would not have come. The
             // exit has revoked the terminal already; the copy's number is closed here.
@@ -650,12 +652,12 @@
             let grace = environment.outputGrace
             Task { [weak self] in
                 try? await Task.sleep(for: grace)
-                await self?.reportIfPending(id)
+                await self?.reportIfPending(id, program)
             }
         }
 
-        private func reportIfPending(_ id: UInt32) {
-            guard let program = programs[id] else { return }
+        private func reportIfPending(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program else { return }
             report(id, program)
         }
 
