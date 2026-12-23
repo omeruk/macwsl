@@ -1090,10 +1090,14 @@ the boundary until phase 13.
 
 Each of these files has a limit of 10 MiB (`MawPaths.logSizeLimit`). A file that has reached it is
 renamed to `<file>.1`, such as `mawd.log.1`, which replaces an older one, and a new file begins,
-so that a log and its older file together take little more than 20 MiB. The new file is created
-first, as `<file>.new`: if that fails, both files stay as they are. A console's log is checked
-when its machine starts and before each output is written (`Console.LogFile`); output that comes
-while no new file can begin is not logged.
+so that a log and its older file together take little more than 20 MiB. A `mawd.log` that an
+earlier build let grow beyond that keeps its size as `mawd.log.1` until the next new file begins.
+The new file is created first, as `<file>.new`: if that fails, both files stay as they are.
+
+A console's log is checked when its machine starts and before each output is written (`LogFile` in
+`Sources/MawVirtualization/Console.swift`); output that comes while no new file can begin is not
+logged. A symbolic link in place of a console's log is set aside as `<file>.1`, so that no output
+goes to its target.
 
 The daemon does this for `mawd.log` itself (`DaemonLogFile`), because launchd opens the file only
 when it starts the daemon, and never looks at its size:

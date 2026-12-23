@@ -669,11 +669,13 @@ as untrusted input:
   add lines to `mawd.log`.** A log that has reached 10 MiB becomes `<log>.1`, such as
   `mawd.log.1`, in place of an older one, and a new file begins (docs/daemon.md, "Log files"). The
   daemon renames only the file that is both its standard error and the `mawd.log` of its log
-  directory. It creates the new one with the same mode, and follows no link in its place, which
-  whoever can write in the log directory could put there (`DaemonLogFileTests`:
-  `leavesALogThatIsNotItsStandardError`, `keepsTheModeOfTheLog`,
-  `followsNoLinkInPlaceOfTheNewFile`). A line that cannot be written,
-  as on a full disk, does not end the daemon, which every running distribution needs
+  directory, and creates the new one with the same mode (`DaemonLogFileTests`:
+  `leavesALogThatIsNotItsStandardError`, `keepsTheModeOfTheLog`). Whoever can write in the log
+  directory, as a guest with a writable share of it, could put a symbolic link there: the daemon
+  follows none in place of a new file (`followsNoLinkInPlaceOfTheNewFile`) or of a console's log
+  (`ConsoleTests.writesThroughNoLink`, `refusesALinkThatCannotBeSetAside`). The `mawd.log` that is
+  there when the daemon starts is opened by launchd, not by the daemon. A line that cannot be
+  written, as on a full disk, does not end the daemon, which every running distribution needs
   (`dropsALineThatCannotBeWritten`). `maw --unregister` deletes a distribution's older logs with
   the others (`deletesTheLogsOfTheRemovedDistributionOnly`).
 - An installation never writes into an existing entry of `distros/`. It refuses a name under
@@ -1041,14 +1043,19 @@ Since phase 09, a process in a running distribution can start a program on the M
   (`MacProgramHostTests.Load.reportsTheExitWhenInteropIsSwitchedOffWithOutputUnread`,
   `InteropIntegrationTests.endsACommandWithUnreadOutputWhenInteropIsSwitchedOff`), or a refusal
   if its streams had not arrived
-  (`refusesAnAcceptedRequestWithoutStreamsWhenInteropIsSwitchedOff`).
+  (`refusesAnAcceptedRequestWithoutStreamsWhenInteropIsSwitchedOff`). A program whose start was
+  under way starts and is ended at once
+  (`endsAProgramWhoseStartIsUnderWayWhenInteropIsSwitchedOff`). The daemon forgets a program, and
+  lets its machine stop for idleness, only once it has been reaped
+  (`countsAProgramUntilItIsReaped`).
 - **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
   10 seconds: the executable's name, the last component of its path with control and format
   characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.
   Arguments, environment values, the working directory, the executable's full path, and the
   streams' bytes are never logged; a unit test and an integration test check the log for each
   of them. The line is written when the exit is reported, also after the machine has stopped
-  (`logsAProgramThatEndsAfterItsMachineStopped`), as is the count of the lines beyond the limit
+  (`logsAProgramThatEndsAfterItsMachineStopped`; for a clipboard or open request,
+  `logsARequestThatEndsAfterItsMachineStopped`), as is the count of the lines beyond the limit
   (`countsTheLinesHeldBackAfterTheMachinesStop`); a program that has not ended when the daemon
   itself exits gets none. After interop is switched off, a second line about a program in a
   terminal that did not end names the executable in the same way and counts toward the same
