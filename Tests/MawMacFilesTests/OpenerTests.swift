@@ -237,6 +237,18 @@ import UniformTypeIdentifiers
                 == .success(.file(real(folder + "/plan.txt"), isDirectory: false)))
     }
 
+    /// The home directory leads to the root directory, which has every file of the Mac below it:
+    /// nothing is opened.
+    @Test func refusesEveryFileWhenTheHomeDirectoryIsTheRoot() throws {
+        let link = home.appending(path: "root")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/")
+        let root = OpenFileCheck(share: MacShareScope(home: link.path))
+        for path in ["/mnt/mac/private/etc/hosts", "/mnt/mac"] {
+            #expect(
+                root.check(guestPath: path) == .failure(OpenRefusal(.openOutsideHome)), "\(path)")
+        }
+    }
+
     @Test func resolvesALinkInsideTheHomeDirectory() throws {
         try write("target.txt")
         try FileManager.default.createSymbolicLink(
