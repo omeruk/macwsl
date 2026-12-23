@@ -50,8 +50,9 @@ struct IntegrationTests {
         #expect(result.status == 0, "\(result.output)")
         #expect(result.lines.contains(where: Self.isBanner), "\(result.output)")
         #expect(
-            result.lines.contains { $0.hasPrefix("boot: banner after ") && $0.hasSuffix(" ms") })
-        #expect(result.lines.contains("maw-initramfs: poweroff"))
+            result.lines.contains { $0.hasPrefix("boot: banner after ") && $0.hasSuffix(" ms") },
+            "\(result.output)")
+        #expect(result.lines.contains("maw-initramfs: poweroff"), "\(result.output)")
         let stoppedAfter = try #require(
             result.milliseconds(after: "debug-boot: vm: stopped after "))
         #expect(stoppedAfter < 10_000, "The VM took \(stoppedAfter) ms to stop.")
@@ -68,6 +69,8 @@ struct IntegrationTests {
         #expect(result.status == 128 + SIGTERM, "\(result.output)")
         let outcome = try #require(result.lines.first { $0.hasPrefix("debug-boot: shutdown: ") })
         #expect(outcome.contains("shutdown: clean") || outcome.contains("shutdown: forced"))
+        #expect(
+            result.lines.contains(where: DebugBootReportTests.isBannersTime), "\(result.output)")
 
         // The console log records how the virtual machine was shut down.
         let logPath = try #require(
@@ -180,6 +183,10 @@ struct IntegrationTests {
         session.type([0x1D])
         let status = await session.waitForExit(timeout: .seconds(30))
         #expect(status == 0, "\(session.output)")
+        #expect(await session.waitForOutput(containing: "debug-boot: vm: stopped after "))
+        #expect(
+            DebugBootProcess.lines(of: session.output)
+                .contains(where: DebugBootReportTests.isBannersTime), "\(session.output)")
         #expect(session.terminalIsRestored, "The terminal attributes differ after the session.")
     }
 

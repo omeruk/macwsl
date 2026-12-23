@@ -26,7 +26,7 @@ extension DebugBoot {
 
         try await machine.start()
         if let ending = await waitForAgent(on: machine, started: started, router: router) {
-            try await finish(machine, after: ending, started: started)
+            try await finish(machine, after: ending, started: started, banner: banner)
             return
         }
 
@@ -48,10 +48,11 @@ extension DebugBoot {
             }
         } catch {
             // The command did not start. Report it as a shell would, after the shutdown.
-            try await finish(machine, after: .processExited(.failure(error)), started: started)
+            try await finish(
+                machine, after: .processExited(.failure(error)), started: started, banner: banner)
             return
         }
-        try await finish(machine, after: ending, started: started)
+        try await finish(machine, after: ending, started: started, banner: banner)
     }
 
     /// Runs the request `count` times in a row and reports the round-trip times.
@@ -126,7 +127,7 @@ extension DebugBoot {
 
         try await machine.start()
         if let ending = await waitForAgent(on: machine, started: started, router: router) {
-            try await finish(machine, after: ending, started: started)
+            try await finish(machine, after: ending, started: started, banner: banner)
             return
         }
         banner.cancel()
@@ -144,7 +145,9 @@ extension DebugBoot {
             process = try await machine.sessionClient(connectTimeout: .seconds(5))
                 .exec(request, output: Self.writeOutput)
         } catch {
-            try await finish(machine, after: .processExited(.failure(error)), started: started) {
+            try await finish(
+                machine, after: .processExited(.failure(error)), started: started, banner: banner
+            ) {
                 rawMode.restore()
             }
             return
@@ -163,7 +166,7 @@ extension DebugBoot {
 
         let ending = await Self.firstEnding(
             of: machine, signals: router.unrouted, detach: detach, timeout: nil, process: process)
-        try await finish(machine, after: ending, started: started) {
+        try await finish(machine, after: ending, started: started, banner: banner) {
             rawMode.restore()
         }
     }
