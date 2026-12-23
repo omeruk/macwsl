@@ -544,6 +544,40 @@ enum MacBuiltInTests {
             #expect(fixture.clipboard.lock.withLock { fixture.clipboard.reads } == 0)
         }
 
+        /// Interop is switched off while a request waits for the main thread, on which the
+        /// clipboard is used: it is neither written nor read.
+        @Test(arguments: [ClipboardOperation.copy, .paste])
+        func leavesTheClipboardAloneWhenInteropIsSwitchedOffBeforeItsTurn(
+            _ operation: ClipboardOperation
+        ) async throws {
+            let work = HeldWork()
+            let waiting = HeldStep()
+            defer { waiting.release() }
+            let fixture = Fixture(steps: work.steps)
+            fixture.clipboard.lock.withLock { fixture.clipboard.waiting = waiting }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(operation)))
+            let request = try await work.start()
+            var stream: OwnedDescriptor?
+            if operation == .copy {
+                guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+                stream = try fixture.agent.dial(nonces).first
+                try Self.send(Array("typed".utf8), to: try #require(stream))
+            }
+            await waiting.reached()
+            await fixture.switchOff()
+            waiting.release()
+            await request.value
+            try fixture.expectSwitchedOff("clipboard: \(operation.rawValue)")
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.reads } == 0)
+            withExtendedLifetime(stream) {}
+        }
+
         /// Interop is switched off while a paste reads the clipboard: its text is not offered.
         @Test func offersNoTextAfterInteropIsSwitchedOff() async throws {
             let work = HeldWork()
