@@ -40,15 +40,22 @@ public struct MacPath: Equatable, Sendable {
     /// `/mnt/mac` or is not already normalized. Unlike `macPath(forLinux:)`, nothing is
     /// resolved: an empty component, `.`, `..`, a trailing slash, or a NUL byte refuses the
     /// path, so that the Mac path is always the home directory or a path textually under it.
-    /// Names keep their bytes; no Unicode normalization is applied.
+    /// Names keep their bytes; no Unicode normalization is applied. They end at the byte `/`, as
+    /// for the kernel: as a character, a slash includes the combining marks after it.
     public func macPath(forGuestPath linuxPath: String) -> String? {
-        guard !linuxPath.utf8.contains(0), linuxPath.hasPrefix("/"),
-            !linuxPath.hasSuffix("/") || linuxPath == "/",
-            !linuxPath.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-                .contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
-            let rest = Self.remainder(of: linuxPath, under: MacShare.linuxPath)
+        let path = linuxPath.utf8
+        let share = MacShare.linuxPath.utf8
+        let slash = UInt8(ascii: "/")
+        guard !path.contains(0), path.starts(with: share) else { return nil }
+        let rest = path.dropFirst(share.count)
+        guard !rest.isEmpty else { return home }
+        guard rest.first == slash,
+            !rest.dropFirst().split(separator: slash, omittingEmptySubsequences: false)
+                .contains(where: {
+                    $0.isEmpty || $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8)
+                })
         else { return nil }
-        return home + rest
+        return home + String(Substring(rest))
     }
 
     /// What follows `prefix` in `path`, both normalized: `""` for the prefix itself, `/<rest>`

@@ -94,9 +94,12 @@ public struct InteropPolicy: Sendable {
 /// are never part of it.
 public enum MacProgramLogLine {
     /// The last component of `path`, with control and format characters replaced, at most 64
-    /// bytes.
+    /// bytes. It is split at the byte `/`: as a character, a slash includes the combining marks
+    /// after it.
     public static func executableName(_ path: String) -> String {
-        let last = path.split(separator: "/").last.map(String.init) ?? path
+        let last =
+            path.utf8.split(separator: UInt8(ascii: "/")).last.map { String(Substring($0)) }
+            ?? path
         return DisplayableText.make(last, replacement: "?", byteLimit: 64)
     }
 
