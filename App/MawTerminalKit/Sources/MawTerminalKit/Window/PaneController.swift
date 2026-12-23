@@ -189,7 +189,7 @@ extension PaneController: TerminalSessionDelegate {
     }
 
     func session(_ session: any TerminalSession, didChangeWorkingDirectory directory: String) {
-        workingDirectory = ReportedText.shown(directory)
+        workingDirectory = ReportedText.shownDirectory(directory)
     }
 
     func session(_ session: any TerminalSession, didFailWith error: TerminalSessionError) {

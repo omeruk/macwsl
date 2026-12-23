@@ -290,7 +290,9 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
   `workingDirectoryWithControlCharactersIsFiltered`, `programNameWithFormatCharactersIsFiltered`).
   The rule costs ordinary text two things: the joiners U+200C and U+200D are format characters
   too, so an emoji sequence or a Persian or Indic name shows a `?` where they were, and a longer
-  text is cut at 256 bytes, between two scalars, without a mark.
+  text is cut between two scalars, without a mark. A title or a name keeps its first 256 bytes;
+  a directory keeps its last 256, because the tab shows a directory's last folders
+  (`aLongDirectoryKeepsTheFolderThatTheTabNames`).
 
 ### The guest agent over vsock
 
