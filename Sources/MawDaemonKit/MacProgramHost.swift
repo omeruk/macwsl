@@ -40,6 +40,8 @@
             public var services: MacServices?
             /// Counts the running programs and requests, which keep the machine running.
             public var activity: MachineActivity?
+            /// The limit of the log's lines about programs and requests (`note`).
+            public var logWindow: LogWindow
 
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
@@ -48,8 +50,9 @@
                 reopenDelay: Duration = .seconds(1), outputGrace: Duration = .milliseconds(250),
                 endGrace: Duration = .seconds(2), limits: InteropPolicy.Limits = .init(),
                 services: MacServices? = nil, activity: MachineActivity? = nil,
-                share: MacShareScope? = nil
+                share: MacShareScope? = nil, logWindow: LogWindow = LogWindow()
             ) {
+                self.logWindow = logWindow
                 self.share = share ?? MacShareScope(home: home)
                 self.activity = activity
                 self.services = services
@@ -100,7 +103,7 @@
         private let environment: Environment
         private let log: DaemonLog
         private var policy: InteropPolicy
-        private var logWindow = LogWindow()
+        private var logWindow: LogWindow
         /// Counts the switch's turns off; see `switchedOff()`.
         private var switchGeneration = 0
         private var programs: [UInt32: Program] = [:] {
@@ -121,6 +124,7 @@
             self.environment = environment
             self.log = log
             policy = InteropPolicy(limits: environment.limits)
+            logWindow = environment.logWindow
         }
 
         /// The programs that run or start now, built-in requests included; for tests.
