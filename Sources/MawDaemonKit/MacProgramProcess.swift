@@ -114,12 +114,12 @@ public final class MacProgramProcess: @unchecked Sendable {
         startTime = (seconds, microseconds)
     }
 
-    /// The path that `program` names: itself if it contains `/`, otherwise the first match in
-    /// `MacEnvironment.path`, as `execvp` searches. A name that only matches files that are
-    /// not executable fails with `EACCES`, and one that matches nothing with `ENOENT`.
+    /// The path that `program` names: itself if it contains the byte `/`, otherwise the first
+    /// match in `MacEnvironment.path`, as `execvp` searches. A name that only matches files that
+    /// are not executable fails with `EACCES`, and one that matches nothing with `ENOENT`.
     public static func resolve(_ program: String) throws(MacProgramSpawnError) -> String {
         guard !program.isEmpty else { throw MacProgramSpawnError(code: ENOENT) }
-        if program.contains("/") { return program }
+        if program.utf8.contains(UInt8(ascii: "/")) { return program }
         var denied = false
         for directory in MacEnvironment.path.split(separator: ":") {
             let candidate = "\(directory)/\(program)"

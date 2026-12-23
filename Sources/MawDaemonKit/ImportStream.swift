@@ -82,13 +82,14 @@
         static let paddingWarning = "trailing garbage ignored"
 
         /// `outcome` with status 0 if gzip's only complaint is `paddingWarning`. Status 2 alone
-        /// is not enough: a truncated xz stream ends with it as well.
+        /// is not enough: a truncated xz stream ends with it as well. Neither is a text that is
+        /// not whole, which may hide another complaint.
         static func acceptingPadding(_ outcome: StreamingProcess.Outcome)
             -> StreamingProcess
             .Outcome
         {
             let lines = outcome.errors.split(whereSeparator: \.isNewline)
-            guard outcome.status == 2, !lines.isEmpty,
+            guard outcome.status == 2, outcome.errorsAreWhole, !lines.isEmpty,
                 lines.allSatisfy({ $0.hasSuffix(paddingWarning) })
             else { return outcome }
             return StreamingProcess.Outcome(status: 0, errors: outcome.errors)

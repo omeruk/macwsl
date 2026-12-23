@@ -15,8 +15,11 @@
         struct Outcome: Equatable {
             /// The exit status, or 128 plus the signal that ended it.
             var status: Int32
-            /// The end of what it wrote to standard error.
+            /// The end of what it wrote to standard error, from a whole character on: at most
+            /// `ArchiveText.outputLimit` bytes, with U+FFFD for each that is not UTF-8.
             var errors: String
+            /// Whether `errors` is all that it wrote, unchanged but for the blanks around it.
+            var errorsAreWhole = true
         }
 
         /// Runs `path` with `arguments` and calls `consume` with each chunk of its standard
@@ -105,10 +108,26 @@
             var status: Int32 = 0
             while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
             let exitStatus = status & 0x7F == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F)
-            let errors = (try? String(contentsOf: errorFile, encoding: .utf8)) ?? ""
-            return Outcome(
-                status: exitStatus,
-                errors: String(errors.trimmingCharacters(in: .whitespacesAndNewlines).suffix(2048)))
+            let (errors, areWhole) = Self.end(of: errorFile)
+            return Outcome(status: exitStatus, errors: errors, errorsAreWhole: areWhole)
+        }
+
+        /// The end of the text in `file`, and whether it is all of it (`Outcome`).
+        private static func end(of file: URL) -> (text: String, isWhole: Bool) {
+            let limit = ArchiveText.outputLimit
+            guard let handle = try? FileHandle(forReadingFrom: file),
+                let size = try? handle.seekToEnd()
+            else { return ("", false) }
+            defer { try? handle.close() }
+            let isCut = size > limit
+            try? handle.seek(toOffset: isCut ? size - UInt64(limit) : 0)
+            var bytes = (try? handle.read(upToCount: limit)) ?? Data()
+            if isCut { bytes = Data(bytes.drop { $0 & 0xC0 == 0x80 }) }
+            var text = String(decoding: bytes, as: UTF8.self)
+            let isWhole = !isCut && text.utf8.elementsEqual(bytes)
+            // What is left of the first character may follow the rest of it, as an accent does.
+            if isCut { text = String(text.dropFirst()) }
+            return (text.trimmingCharacters(in: .whitespacesAndNewlines), isWhole)
         }
     }
 
