@@ -897,7 +897,7 @@
             case .open(let target):
                 await open(id, builtIn, target, services)
             case .clipboard(.paste):
-                switch await services.clipboard.paste() {
+                switch await services.clipboard.paste(mayBegin: { true }) {
                 case .refused(let refusal, let reason):
                     finish(id, builtIn, .refused(refusal, reason: reason))
                 case .text(let bytes):
@@ -1086,7 +1086,7 @@
             }
             guard builtIns[id] === builtIn else { return }
             builtIn.isHandedOver = true
-            if let (refusal, reason) = await services.clipboard.copy(bytes) {
+            if let (refusal, reason) = await services.clipboard.copy(bytes, mayBegin: { true }) {
                 finish(id, builtIn, .refused(refusal, reason: reason))
                 return
             }

@@ -23,12 +23,20 @@ enum MacBuiltInTests {
             var copies: [[UInt8]] = []
             var pasted: ClipboardPaste = .text([])
             var copyRefusal: (MacRefusal, reason: String?)?
-            /// The clipboard's reads, and the steps in which a test holds a call.
+            /// The clipboard's reads, and the steps in which a test holds a call: while it waits
+            /// for its turn, as for the main thread, and once the clipboard has it.
             var reads = 0
+            var waiting: HeldStep?
             var copying: HeldStep?
             var pasting: HeldStep?
 
-            func copy(_ bytes: [UInt8]) async -> (MacRefusal, reason: String?)? {
+            func copy(_ bytes: [UInt8], mayBegin: @escaping @Sendable () -> Bool) async
+                -> (MacRefusal, reason: String?)?
+            {
+                if let step = lock.withLock({ waiting }) {
+                    await runOnDedicatedThread { step.pass() }
+                }
+                guard mayBegin() else { return (.switchedOff, nil) }
                 if let step = lock.withLock({ copying }) {
                     await runOnDedicatedThread { step.pass() }
                 }
@@ -43,7 +51,11 @@ enum MacBuiltInTests {
             /// While set, a paste waits until the test releases it.
             var heldPaste: AsyncStream<Void>?
 
-            func paste() async -> ClipboardPaste {
+            func paste(mayBegin: @escaping @Sendable () -> Bool) async -> ClipboardPaste {
+                if let step = lock.withLock({ waiting }) {
+                    await runOnDedicatedThread { step.pass() }
+                }
+                guard mayBegin() else { return .refused(.switchedOff, reason: nil) }
                 lock.withLock { reads += 1 }
                 if let step = lock.withLock({ pasting }) {
                     await runOnDedicatedThread { step.pass() }

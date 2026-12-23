@@ -12,11 +12,14 @@
 
     /// The Mac's clipboard for `pbcopy` and `pbpaste`
     /// (docs/decisions/0026-clipboard-and-open.md, decision 3). Tests give one of their own.
+    /// Both functions ask `mayBegin` right before they touch the clipboard, once the main thread
+    /// is free. If it answers `false`, they leave the clipboard alone, and nobody uses the result.
     public protocol MacClipboard: Sendable {
         /// Replaces the clipboard with `bytes`, which are valid UTF-8 within the limit; the
         /// refusal and its reason otherwise.
-        func copy(_ bytes: [UInt8]) async -> (MacRefusal, reason: String?)?
-        func paste() async -> ClipboardPaste
+        func copy(_ bytes: [UInt8], mayBegin: @escaping @Sendable () -> Bool) async
+            -> (MacRefusal, reason: String?)?
+        func paste(mayBegin: @escaping @Sendable () -> Bool) async -> ClipboardPaste
     }
 
     /// What `pbpaste` decides from the clipboard's content, apart from how it is read: a pure
@@ -86,10 +89,13 @@
             "macOS denies maw access to the clipboard; see System Settings, Privacy & Security, "
             + "Paste from Other Apps"
 
-        public func copy(_ bytes: [UInt8]) async -> (MacRefusal, reason: String?)? {
+        public func copy(_ bytes: [UInt8], mayBegin: @escaping @Sendable () -> Bool) async
+            -> (MacRefusal, reason: String?)?
+        {
             if let refusal = ClipboardRules.copyRefusal(bytes) { return (refusal, nil) }
             let text = String(decoding: bytes, as: UTF8.self)
             return await MainActor.run { () -> (MacRefusal, reason: String?)? in
+                guard mayBegin() else { return (.switchedOff, nil) }
                 let pasteboard = pasteboard()
                 if denied(pasteboard) { return (.clipboardUnavailable, Self.deniedReason) }
                 pasteboard.clearContents()
@@ -100,8 +106,9 @@
             }
         }
 
-        public func paste() async -> ClipboardPaste {
+        public func paste(mayBegin: @escaping @Sendable () -> Bool) async -> ClipboardPaste {
             await MainActor.run {
+                guard mayBegin() else { return .refused(.switchedOff, reason: nil) }
                 let pasteboard = pasteboard()
                 if denied(pasteboard) {
                     return .refused(.clipboardUnavailable, reason: Self.deniedReason)
