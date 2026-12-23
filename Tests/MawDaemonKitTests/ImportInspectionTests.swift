@@ -177,6 +177,18 @@ enum ImportInspectionTests {
                         reason: "a name on its way contains a line break or a tab"))
         }
 
+        /// A file's name may end with a carriage return, which makes one character with the line
+        /// feed after it: the next line is still read as a line of its own.
+        @Test func readsTheLineAfterANameThatEndsWithACarriageReturn() async throws {
+            let fake = try FakeRoot.ubuntu()
+            try fake.file("etc/users\r", "root:x:0:0:root:/root:/bin/bash\n")
+            try FileManager.default.removeItem(at: fake.url("etc/passwd"))
+            try fake.link("etc/passwd", to: "users\r")
+            let report = try await inspect(fake)
+            #expect(refusal(report) == nil)
+            #expect(report.files[.passwd] == "/etc/users\r")
+        }
+
         /// The output's lines, read without the script.
         @Test func readsTheReport() {
             let report = ImportInspection.Report(

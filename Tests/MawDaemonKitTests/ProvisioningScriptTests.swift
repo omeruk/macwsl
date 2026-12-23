@@ -100,6 +100,15 @@ import Testing
         #expect(line?.reason == "it loops")
         #expect(ProvisioningScript.unresolvablePath(in: "no such line\n") == nil)
     }
+
+    /// The line before may end with a carriage return, which makes one character with the line
+    /// feed after it.
+    @Test func readsTheLineOfAPathAfterALineThatEndsWithACarriageReturn() {
+        let output = "something\r\nmaw-unresolvable\t/etc/netplan/50-maw.yaml\tit loops\n"
+        let line = ProvisioningScript.unresolvablePath(in: output)
+        #expect(line?.path == "/etc/netplan/50-maw.yaml")
+        #expect(line?.reason == "it loops")
+    }
 }
 
 /// The resolver that every script uses, `ProvisioningScript.functions`, run against roots in
