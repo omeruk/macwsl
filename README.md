@@ -584,7 +584,10 @@ uninstall --force` removes it anyway; `mawd install --force` replaces it in the 
 
 Logs are in `~/Library/Logs/maw`: `mawd.log` for the daemon, `<distribution>.log` for each
 distribution's console, including how each shutdown went, `install/<distribution>.log` for
-its installation or import, and `export/<distribution>.log` for its last export. [`docs/daemon.md`](docs/daemon.md) describes the daemon in detail.
+its installation or import, and `export/<distribution>.log` for its last export. Each has a
+limit: a log that has reached 10 MiB gets the ending `.1`, as in `mawd.log.1`, in place of an
+older one, and a new file begins. [`docs/daemon.md`](docs/daemon.md) describes the daemon in
+detail.
 
 ### Settings
 

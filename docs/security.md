@@ -665,6 +665,15 @@ as untrusted input:
   logs, the provisioning machines' in `~/Library/Logs/maw/install/` included, contain what the
   guest prints on its console: the kernel log, systemd's status messages, and the agent's log,
   which records commands' process IDs but not their arguments or input.
+- **Each log has a limit, because a guest decides how much its console prints, and its requests
+  add lines to `mawd.log`.** A log that has reached 10 MiB becomes `<log>.1`, such as
+  `mawd.log.1`, in place of an older one, and a new file begins (docs/daemon.md, "Log files"). The
+  daemon renames only the file that is both its standard error and the `mawd.log` of its log
+  directory, and gives the new one the same mode (`DaemonLogFileTests`:
+  `leavesALogThatIsNotItsStandardError`, `keepsTheModeOfTheLog`). A line that cannot be written,
+  as on a full disk, does not end the daemon, which every running distribution needs
+  (`dropsALineThatCannotBeWritten`). `maw --unregister` deletes a distribution's older logs with
+  the others (`deletesTheLogsOfTheRemovedDistributionOnly`).
 - An installation never writes into an existing entry of `distros/`. It refuses a name under
   which anything is left there, in any case, such as a directory with a disk image but no
   `distro.json` after a partial manual removal, and leaves that entry as it is. It builds the
