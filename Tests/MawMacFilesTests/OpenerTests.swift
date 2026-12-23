@@ -207,6 +207,36 @@ import UniformTypeIdentifiers
         #expect(path.hasSuffix(".txt"))
     }
 
+    /// A name that begins with a combining mark, which makes one character of it and the slash
+    /// before it, is opened directly in the home directory and in a shared folder.
+    @Test func opensANameThatBeginsWithACombiningMark() throws {
+        let name = "\u{301}b.txt"
+        try #require(mkdir(real("src"), 0o755) == 0)
+        for path in [name, "src/" + name] {
+            try #require(FileManager.default.createFile(atPath: real(path), contents: nil))
+            #expect(
+                check.check(guestPath: "/mnt/mac/" + path)
+                    == .success(.file(real(path), isDirectory: false)))
+        }
+        let folders = OpenFileCheck(share: MacShareScope(home: home.path, folders: ["src"]))
+        #expect(
+            folders.check(guestPath: "/mnt/mac/src/" + name)
+                == .success(.file(real("src/" + name), isDirectory: false)))
+    }
+
+    /// The disk holds a shared folder's name with its letters decomposed: its files are opened.
+    @Test func opensAFileInASharedFolderWithDecomposedLetters() throws {
+        let folder = "Bu\u{308}cher"
+        try #require(mkdir(real(folder), 0o755) == 0)
+        try #require(
+            FileManager.default.createFile(atPath: real(folder + "/plan.txt"), contents: nil))
+        let folders = OpenFileCheck(
+            share: MacShareScope(home: home.path, folders: ["B\u{FC}cher"]))
+        #expect(
+            folders.check(guestPath: "/mnt/mac/\(folder)/plan.txt")
+                == .success(.file(real(folder + "/plan.txt"), isDirectory: false)))
+    }
+
     @Test func resolvesALinkInsideTheHomeDirectory() throws {
         try write("target.txt")
         try FileManager.default.createSymbolicLink(

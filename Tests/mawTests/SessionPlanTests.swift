@@ -74,6 +74,14 @@ import Testing
         #expect(throws: MawError.self) { try given.directory(under: unmounted) }
     }
 
+    /// A folder inside a shared one is shared, also when its name begins with a combining mark,
+    /// which makes one character of it and the slash before it.
+    @Test func keepsASharedDirectoryWhoseNameBeginsWithACombiningMark() throws {
+        let shared = MacShareState(mode: .folders, folders: ["Projects"])
+        let given = try plan("--cd", "/Users/alice/Projects/\u{301}app")
+        #expect(try given.directory(under: shared) == ("/mnt/mac/Projects/\u{301}app", nil))
+    }
+
     @Test func runsACommandThroughTheUsersShell() throws {
         #expect(try plan("uname", "-a").program == .shellCommand("uname -a"))
         #expect(try plan("--", "uname", "-a").program == .shellCommand("uname -a"))

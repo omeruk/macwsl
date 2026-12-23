@@ -34,4 +34,39 @@ import Testing
         #expect(scope.contains(realPath: "/Users/ayse/src", realHome: "/Users/ayse"))
         #expect(!scope.contains(realPath: "/Users/ayse", realHome: "/Users/ayse"))
     }
+
+    /// A name ends at the byte `/`, also before a combining mark, which makes one character of
+    /// the two: in a shared folder, as a shared folder, and directly in the home directory.
+    @Test func containsANameThatBeginsWithACombiningMark() {
+        let folders = MacShareScope(home: "/Users/ayse", folders: ["src", "\u{301}x"])
+        for name in ["src/\u{301}b", "\u{301}x", "\u{301}x/b"] {
+            #expect(
+                folders.macPath(forGuestPath: "/mnt/mac/" + name)
+                    == .success("/Users/ayse/" + name), "\(name.unicodeScalars)")
+        }
+        let whole = MacShareScope(home: "/Users/ayse")
+        #expect(whole.contains(realPath: "/Users/ayse/\u{301}b", realHome: "/Users/ayse"))
+    }
+
+    /// `~/.mawconfig` has a folder's name as its owner typed it, and the disk may hold the same
+    /// name with its letters decomposed: both are the shared folder.
+    @Test func containsASharedFolderWithDecomposedLetters() {
+        let scope = MacShareScope(home: "/Users/ayse", folders: ["B\u{FC}cher"])
+        for name in ["B\u{FC}cher", "Bu\u{308}cher"] {
+            let path = "/Users/ayse/" + name
+            #expect(scope.contains(realPath: path, realHome: "/Users/ayse"))
+            #expect(scope.contains(realPath: path + "/a", realHome: "/Users/ayse"))
+        }
+    }
+
+    /// A folder whose name only begins like a shared one is not shared, also when the rest
+    /// begins with a combining mark.
+    @Test func leavesOutAFolderWhoseNameOnlyBeginsLikeASharedOne() {
+        let scope = MacShareScope(home: "/Users/ayse", folders: ["Bu"])
+        for name in ["Buch", "Bu\u{308}cher", "Bu\u{308}"] {
+            let path = "/Users/ayse/" + name
+            #expect(!scope.contains(realPath: path, realHome: "/Users/ayse"))
+            #expect(!scope.contains(realPath: path + "/a", realHome: "/Users/ayse"))
+        }
+    }
 }
