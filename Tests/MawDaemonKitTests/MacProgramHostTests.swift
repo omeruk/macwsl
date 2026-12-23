@@ -107,7 +107,8 @@ enum MacProgramHostTests {
             _ agent: FakeAgent, enabled: Switch = Switch(),
             programGuard: MacProgramGuardLink = MacProgramGuardLink(
                 launch: MacProgramGuardTests.inProcessGuard),
-            share: MacShareScope? = nil, endGrace: Duration = .milliseconds(500)
+            share: MacShareScope? = nil, endGrace: Duration = .milliseconds(500),
+            log: DaemonLog = DaemonLog()
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
@@ -115,7 +116,7 @@ enum MacProgramHostTests {
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
                     programGuard: programGuard, endGrace: endGrace, share: share),
-                log: DaemonLog())
+                log: log)
         }
 
         /// A program that no delay within a run can end by itself: `/bin/sleep` for an hour, twice
@@ -536,6 +537,50 @@ enum MacProgramHostTests {
             #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
             let elapsed = ContinuousClock.now - switched
             #expect(elapsed < .seconds(5), "macExited \(elapsed) after the switch")
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The line about a program that did not end names it as the line for a program's end does:
+        /// by the last component of its path, with control and format characters replaced. The
+        /// guest gives the name, or a path from which the daemon makes the full Mac path.
+        @Test(arguments: [false, true])
+        func namesAProgramThatDidNotEndWithoutItsPath(isShared: Bool) async throws {
+            let home = FileManager.default.temporaryDirectory
+                .appending(path: "maw-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: home) }
+            let name = "tool\u{1B}[2J\u{07}\n\u{202E}"
+            let path = home.path(percentEncoded: false) + name
+            try FileManager.default.createSymbolicLink(
+                atPath: path, withDestinationPath: "/bin/sh")
+
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let host = Self.host(
+                agent, enabled: enabled,
+                share: MacShareScope(home: home.path(percentEncoded: false)), log: events.log)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = try EndingWithOutputUnread()
+            var start = program.start
+            start.program = isShared ? .shared("/mnt/mac/" + name) : .named(path)
+            try agent.send(.macStart(start))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            try program.run(through: streams[0])
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+
+            let line = try await events.first { $0.contains("did not end; ") }
+            #expect(
+                line.hasSuffix(
+                    " mawd: Test: tool?[2J??? did not end; resetting its terminal\n"))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
             withExtendedLifetime(streams) {}
         }
 

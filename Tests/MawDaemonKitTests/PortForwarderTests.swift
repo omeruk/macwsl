@@ -106,6 +106,14 @@ import os
             }
         }
 
+        /// Sends a control frame with `json` as it is, whether or not it can be decoded.
+        func send(json: String) {
+            lock.withLock {
+                channel?.enqueue(Frame(type: .control, payload: Array(json.utf8)))
+                try? channel?.flush(until: .now + PortForwarderTests.patience)
+            }
+        }
+
         func report(_ listeners: [GuestListener]) {
             send(.listeners(listeners))
         }
@@ -168,6 +176,7 @@ import os
     static func forwarder(
         _ agent: FakeAgent, machine: String = "test", registry: ForwardedPortRegistry = .init(),
         changes: Changes = Changes(), maximumConnections: Int = 256, maximumPorts: Int = 128,
+        log: DaemonLog = DaemonLog(),
         bind: (@Sendable (UInt16) -> Result<LoopbackListeners, LoopbackListeners.Failure>)? = nil
     ) async throws -> PortForwarder {
         var environment = PortForwarder.Environment(
@@ -176,7 +185,7 @@ import os
         if let bind { environment.bind = bind }
         let forwarder = PortForwarder(
             machine: .distribution(try DistroName(machine)), environment: environment,
-            registry: registry, log: DaemonLog(),
+            registry: registry, log: log,
             changed: { changes.count.withLock { $0 += 1 } })
         await forwarder.start()
         #expect(await agent.waitForChannel())
@@ -351,6 +360,38 @@ import os
         #expect(forwarder.forwarding.forwarded.isEmpty)
         #expect(!Self.isListening(port))
         await forwarder.stop()
+    }
+
+    /// The line that says why the channel closes repeats what could not be decoded: the name of
+    /// an unknown message, or an unknown code or address. Guest root chooses that text, here an
+    /// escape sequence, a line of its own, and a right-to-left override in a frame of almost the
+    /// largest size, so the log must show it as one short line of plain text.
+    @Test(arguments: [
+        #"{"TEXT":{}}"#, #"{"error":{"code":"TEXT","message":""}}"#,
+        #"{"listeners":{"listeners":[{"port":8080,"address":"TEXT"}]}}"#,
+    ])
+    func logsAMessageThatItCannotDecodeAsPlainText(_ message: String) async throws {
+        let agent = FakeAgent()
+        let events = StopEvents()
+        let forwarder = try await Self.forwarder(agent, log: events.log)
+        let text =
+            #"\u001b[2J\u0007\nmawd: forged\u202e"#
+            + String(repeating: "a", count: AgentProtocol.maximumPayloadSize - 1_000)
+        agent.send(json: message.replacing("TEXT", with: text))
+
+        let line = try await events.first { $0.contains("closing the forwarding channel: ") }
+        await forwarder.stop()
+        // The log ends each of its lines with a line feed.
+        let reason = line.split(separator: "closing the forwarding channel: ")[1].dropLast()
+        let unsafe = reason.unicodeScalars.filter {
+            [.control, .format].contains($0.properties.generalCategory)
+        }
+        #expect(unsafe.isEmpty, "\(unsafe.map { String($0.value, radix: 16) })")
+        // Only the size and the result go into a failure's message: the text can be 1 MiB long.
+        let size = reason.utf8.count
+        #expect(size <= 500)
+        let repeatsTheText = reason.contains("[2J??mawd: forged?a")
+        #expect(repeatsTheText)
     }
 
     @Test func reportsAnotherBindError() async throws {
