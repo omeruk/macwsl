@@ -110,7 +110,8 @@ enum MacProgramHostTests {
             _ agent: FakeAgent, enabled: Switch = Switch(),
             programGuard: MacProgramGuardLink = MacProgramGuardLink(
                 launch: MacProgramGuardTests.inProcessGuard),
-            share: MacShareScope? = nil, endGrace: Duration = .milliseconds(500),
+            share: MacShareScope? = nil, outputGrace: Duration = .milliseconds(250),
+            endGrace: Duration = .milliseconds(500),
             log: DaemonLog = DaemonLog(), logWindow: LogWindow = LogWindow(),
             activity: MachineActivity? = nil
         ) -> MacProgramHost {
@@ -119,8 +120,8 @@ enum MacProgramHostTests {
                 environment: MacProgramHost.Environment(
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
-                    programGuard: programGuard, endGrace: endGrace, activity: activity,
-                    share: share, logWindow: logWindow),
+                    programGuard: programGuard, outputGrace: outputGrace, endGrace: endGrace,
+                    activity: activity, share: share, logWindow: logWindow),
                 log: log)
         }
 
@@ -643,6 +644,50 @@ enum MacProgramHostTests {
             for await isBusy in activity.changes where !isBusy { break }
             #expect(await host.programCount == 0)
             withExtendedLifetime(streams) {}
+        }
+
+        /// Another agent may use a number again once its program is forgotten. That program's
+        /// output, which the agent reads only then, must not count for the second one, whose exit
+        /// waits for its own output, here to the end of the grace.
+        @Test func countsNoOutputOfAnEarlierProgramWithTheSameNumber() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let grace = Duration.seconds(1)
+            let host = Self.host(agent, outputGrace: grace, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            // Each leaves output that waits for its reader, as in the test before.
+            func start(_ script: String) throws -> [OwnedDescriptor] {
+                let pipe = try ProgramPipe()
+                let output = "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; "
+                try agent.send(
+                    .macStart(Self.start(["/bin/sh", "-c", output + script, pipe.path])))
+                guard case .macAccepted(1, let nonces) = try agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return []
+                }
+                let streams = try agent.dial(nonces)
+                #expect(try agent.next() == .macStarted(id: 1))
+                try #require(pipe.wait(for: "written", within: Self.patience))
+                return streams
+            }
+            let first = try start("exit 3")
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(3)))
+            for await isBusy in activity.changes where !isBusy { break }
+            let second = try start("exec " + program.arguments.joined(separator: " "))
+            // Its input, its output, and its error output.
+            try #require(first.count == 3 && second.count == 3)
+            #expect(try Self.readOutput(first[1]) { _ in false }.bytes.count == 40_000)
+            let ended = ContinuousClock.now
+            program.end()
+            guard case .macExited(1, .signal) = try agent.next() else {
+                Issue.record("expected the second program's exit")
+                return
+            }
+            #expect(ContinuousClock.now - ended >= grace)
+            withExtendedLifetime(second) {}
         }
 
         /// The lines of programs that end after their machine's stop count toward the log's
