@@ -285,6 +285,70 @@ import UniformTypeIdentifiers
         #expect(check.check(guestPath: "/mnt/mac/" + name) == .failure(OpenRefusal(kind: .bundle)))
     }
 
+    /// A folder that is no package is refused by its extension, as a file is.
+    @Test func refusesAFolderWithTheExtensionOfARefusedType() throws {
+        try FileManager.default.createDirectory(
+            at: home.appending(path: "x.cer"), withIntermediateDirectories: true)
+        #expect(
+            check.check(guestPath: "/mnt/mac/x.cer") == .failure(OpenRefusal(kind: .certificate)))
+    }
+
+    /// The Finder's flag makes any folder a package, whatever its name. Foundation says so twice,
+    /// as the folder's package attribute and as its content type.
+    @Test func refusesAFolderWithThePackageFlag() throws {
+        var folder = home.appending(path: "Papers", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(
+            check.check(guestPath: "/mnt/mac/Papers")
+                == .success(.file(real("Papers"), isDirectory: true)))
+        var values = URLResourceValues()
+        values.isPackage = true
+        try folder.setResourceValues(values)
+        #expect(
+            check.check(guestPath: "/mnt/mac/Papers") == .failure(OpenRefusal(kind: .bundle)))
+        let attributes = OpenFileCheck.attributes(
+            of: real("Papers"), descriptor: -1, mode: S_IFDIR | 0o755)
+        #expect(attributes.isPackage)
+        #expect(attributes.contentType?("com.apple.package") == true)
+    }
+
+    /// A Finder alias opens another location. Only its content type names it, which also counts
+    /// when its name has the extension of a document.
+    @Test(arguments: ["Alias", "notes.txt", "photo.png"])
+    func refusesAFinderAliasFile(_ name: String) throws {
+        try write("target.txt")
+        let bookmark = try home.appending(path: "target.txt").bookmarkData(
+            options: .suitableForBookmarkFile)
+        try URL.writeBookmarkData(bookmark, to: home.appending(path: name))
+        #expect(
+            check.check(guestPath: "/mnt/mac/" + name)
+                == .failure(OpenRefusal(kind: .locationFile)))
+    }
+
+    /// The file that was checked is no longer at its path when the check ends, with nothing or
+    /// another file in its place.
+    @Test(arguments: [false, true])
+    func refusesAFileThatMovesDuringTheCheck(anotherTakesItsPlace: Bool) throws {
+        try write("note.txt")
+        try write("other.txt")
+        let home = self.home
+        let moving = OpenFileCheck(MacShareScope(home: home.path)) { path, descriptor, mode in
+            let attributes = OpenFileCheck.attributes(
+                of: path, descriptor: descriptor, mode: mode)
+            #expect(rename(path, home.appending(path: "moved.txt").path) == 0)
+            if anotherTakesItsPlace {
+                #expect(rename(home.appending(path: "other.txt").path, path) == 0)
+            }
+            return attributes
+        }
+        #expect(
+            moving.check(guestPath: "/mnt/mac/note.txt")
+                == .failure(OpenRefusal(.openFailed, "the file was moved while it was checked")))
+        #expect(
+            check.check(guestPath: "/mnt/mac/moved.txt")
+                == .success(.file(real("moved.txt"), isDirectory: false)))
+    }
+
     /// A Keynote document saved as one file is opened.
     @Test func opensAKeynoteDocumentFile() throws {
         try write("Talk.key", Array("PK\u{3}\u{4}".utf8))

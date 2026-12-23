@@ -13,13 +13,24 @@
     public struct OpenFileCheck: Sendable {
         /// What the machine shares (docs/decisions/0029-settings.md, decision 13).
         public let share: MacShareScope
+        private let inspect: Inspection
+
+        /// Reads the attributes of the open file at a path, from its descriptor and its mode.
+        typealias Inspection = @Sendable (String, Int32, mode_t) -> OpenFileAttributes
 
         public init(share: MacShareScope) {
-            self.share = share
+            self.init(share)
         }
 
         public init(home: String) {
-            self.init(share: MacShareScope(home: home))
+            self.init(MacShareScope(home: home))
+        }
+
+        /// `inspect` is the step before the check that the file is still where it was opened; the
+        /// tests move the file in it.
+        init(_ share: MacShareScope, inspect: @escaping Inspection = Self.attributes) {
+            self.share = share
+            self.inspect = inspect
         }
 
         /// The item to open, or why not.
@@ -58,8 +69,7 @@
             guard fstat(descriptor, &status) == 0 else {
                 return .failure(OpenRefusal(.openFailed, String(cString: strerror(errno))))
             }
-            let attributes = Self.attributes(
-                of: resolved, descriptor: descriptor, mode: status.st_mode)
+            let attributes = inspect(resolved, descriptor, status.st_mode)
             if let kind = OpenFileRules.refusal(for: attributes) {
                 return .failure(OpenRefusal(kind: kind))
             }
