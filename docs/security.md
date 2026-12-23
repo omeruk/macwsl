@@ -919,9 +919,9 @@ Since phase 09, a process in a running distribution can start a program on the M
   `binfmt_misc` entries or the agent's socket. A switch inside the distribution, which phase 12
   adds, does not hold against guest root, and neither does the switch on the Mac, `maw --manage
   <name> --set-interop false`. It works on a stopped distribution, ends every running Mac
-  program of the distribution, and makes the daemon refuse later requests, so it expresses the
-  owner's choice and stops guest processes that leave `distro.json` alone; but guest root and
-  the default user can write that file through `/mnt/mac` (phase 12 in
+  program of the distribution, and makes the daemon refuse its requests in progress and later
+  ones, so it expresses the owner's choice and stops guest processes that leave `distro.json`
+  alone; but guest root and the default user can write that file through `/mnt/mac` (phase 12 in
   [known-limitations.md](known-limitations.md)).
 - **What a request cannot do**, whoever sends it:
   - choose the Mac user: every program runs as the daemon's user;
@@ -1025,15 +1025,23 @@ Since phase 09, a process in a running distribution can start a program on the M
   `/dev/null` as its standard output and error, and no other descriptor of the daemon's; it
   holds no right but `kill(2)` on the processes whose ID and start time the daemon recorded, and
   it checks the start time in the kernel's process table (`sysctl` `KERN_PROC_PID`) before it
-  signals one.
+  signals one. After the switch is turned off, every command in Linux still gets its answer: the
+  exit of a program that had ended while its output was unread
+  (`MacProgramHostTests.Load.reportsTheExitWhenInteropIsSwitchedOffWithOutputUnread`,
+  `InteropIntegrationTests.endsACommandWithUnreadOutputWhenInteropIsSwitchedOff`), or a refusal
+  if its streams had not arrived
+  (`refusesAnAcceptedRequestWithoutStreamsWhenInteropIsSwitchedOff`).
 - **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
   10 seconds: the executable's name, the last component of its path with control and format
   characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.
   Arguments, environment values, the working directory, the executable's full path, and the
   streams' bytes are never logged; a unit test and an integration test check the log for each
-  of them. After interop is switched off, a second line about a program in a terminal that did
-  not end names the executable in the same way and counts toward the same limit
-  (`MacProgramHostTests.Load.namesAProgramThatDidNotEndWithoutItsPath`,
+  of them. The line is written when the exit is reported, also after the machine has stopped
+  (`logsAProgramThatEndsAfterItsMachineStopped`), as is the count of the lines beyond the limit
+  (`countsTheLinesHeldBackAfterTheMachinesStop`); a program that has not ended when the daemon
+  itself exits gets none. After interop is switched off, a second line about a program in a
+  terminal that did not end names the executable in the same way and counts toward the same
+  limit (`MacProgramHostTests.Load.namesAProgramThatDidNotEndWithoutItsPath`,
   `countsAProgramThatDidNotEndTowardTheLimitOfTheLog`).
 
 ### The clipboard and opening, from Linux
@@ -1086,6 +1094,15 @@ started.
   5 seconds or more, `mawd.log` says so. When the screen locks with a sleep, these requests are
   refused until the unlock, as phase 12 measured for paste; fast user switching, and a copy or
   open request across a sleep on its own, were not measured.
+- **Switching interop off** also refuses the clipboard and open requests in progress and ends
+  their streams (`MacBuiltInTests.Load`). From then on, such a request does not write the
+  clipboard (`refusesACopyThatWaitsForItsTextWhenInteropIsSwitchedOff`,
+  `copiesNothingAfterInteropIsSwitchedOff`), does not read it
+  (`readsNoClipboardAfterInteropIsSwitchedOff`), sends no more of its text to Linux
+  (`offersNoTextAfterInteropIsSwitchedOff`, `sendsNoMoreTextAfterInteropIsSwitchedOff`), and
+  opens nothing (`opensNothingAfterInteropIsSwitchedOff`). A copy that the clipboard has already,
+  and an item that Launch Services has already, still report their own outcome
+  (`reportsTheOutcomeOfWhatWasHandedOverBeforeTheSwitchOff`).
 - **The opener reads a file as `mawd`.** To find a Mach-O header, the daemon reads the first
   bytes of the file it is asked to open, with the privacy permissions that the owner gave
   `mawd`, as `/mnt/mac` does.

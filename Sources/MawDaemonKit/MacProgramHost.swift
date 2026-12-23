@@ -1136,8 +1136,8 @@
             if !builtIn.ended { builtIn.link.send(.control(message)) }
         }
 
-        /// The guest's end, the channel's, or the machine's stop: nothing more is reported,
-        /// and the stream is reset.
+        /// The guest's end, the channel's, the machine's stop, or the switch's turn off once
+        /// the request has been refused: nothing more is reported, and the stream is reset.
         fileprivate func endBuiltIn(_ builtIn: BuiltIn) {
             builtIn.ended = true
             if let pending = builtIn.pending { environment.gate.cancel(pending) }

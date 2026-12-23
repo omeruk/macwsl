@@ -415,10 +415,11 @@ MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are
   maw --manage Ubuntu-24.04 --set-interop true
   ```
 
-  Switching off ends the distribution's running Mac programs and refuses later ones. It is
-  your choice, not a boundary: the distribution's root and default user can switch it on again
-  by writing its `distro.json` through `/mnt/mac`. So `maw --import <name> <file> --set-interop
-  false` does not make an archive safe; importing an archive is running its programs as you.
+  Switching off ends the distribution's running Mac programs, refuses a `pbcopy`, `pbpaste`, or
+  `xdg-open` that is still in progress, and refuses later requests. It is your choice, not a
+  boundary: the distribution's root and default user can switch it on again by writing its
+  `distro.json` through `/mnt/mac`. So `maw --import <name> <file> --set-interop false` does not
+  make an archive safe; importing an archive is running its programs as you.
 - [docs/decisions/0025-mac-commands.md](docs/decisions/0025-mac-commands.md) describes the design,
   and [docs/security.md](docs/security.md), "Mac programs from Linux", what it allows.
 

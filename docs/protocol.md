@@ -425,7 +425,10 @@ client        agent                                        host
    are the same binary; its frames are this protocol's.
 2. **Requests.** The agent gives each request an `id` of its own, sets `caller` (`root` or
    `defaultUser`) and `user` (the guest user ID), and sends it on the channel. The host answers
-   with `macAccepted`, one nonce per stream, or `macRefused`.
+   with `macAccepted`, one nonce per stream, or `macRefused`. It may also refuse a request that it
+   has accepted, before `macStarted` or, for a clipboard or open request, at any time before its
+   end: with `switchedOff`, for example, when interop is switched off meanwhile. The client ends
+   on a refusal, whatever its streams still carry.
 3. **Streams.** `MacStart.streams` lists the connections: in terminal mode `terminal`, and
    `error` unless standard error is the terminal too; in pipe mode `input`, `output`, and
    `error` unless `sharedOutput`. For each nonce, in that order, the agent dials 19802 as for

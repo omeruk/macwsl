@@ -344,7 +344,12 @@ belong to pull request B and are recorded in decision record 0026.
     - **The machine's stop**, however it stops, the agent's restart, and the end of the
       channel: the same, for every Mac program of that machine. The stop does not wait for the
       2 seconds.
-    - **The switch turned off:** the same, for every Mac program of that distribution.
+    - **The switch turned off:** the same, for every Mac program of that distribution. Unlike
+      after the ends above, the clients still wait for an answer. A program that has exited but
+      whose output the guest has not read is reaped at once, and its exit is still reported. A
+      request that was accepted but whose streams have not arrived is refused with `switchedOff`,
+      as are the clipboard and open requests in progress ([0026](0026-clipboard-and-open.md),
+      decision 2).
     - **The daemon's exit, clean or a crash.** Before the first Mac program of its run, the
       daemon starts a guard, `mawd guard-mac-programs`, the same signed binary, in a session of
       its own, with a pipe as its standard input and `/dev/null` as its standard output and
@@ -363,9 +368,10 @@ belong to pull request B and are recorded in decision record 0026.
     decision 1; the schema version stays 2). Since phase 12, absent means `interop` in
     `~/.mawconfig`, `true` by default, and `--set-interop true` stores `true`, so that the
     distribution keeps it whatever the file says ([0029](0029-settings.md), decisions 5 and 6).
-    It works on a stopped distribution without starting its machine. A change applies at once to new requests, ends every running Mac
-    program of that distribution, and needs no restart. `maw --list --verbose` shows an
-    `INTEROP` column.
+    It works on a stopped distribution without starting its machine. A change applies at once to
+    new requests and needs no restart; turning the switch off also ends every running Mac program
+    of that distribution and refuses its requests in progress (decision 12). `maw --list
+    --verbose` shows an `INTEROP` column.
 
     An import starts the new distribution itself, right after registering it, so a switch
     afterwards would come after the archive's programs had run with interop on. `maw --import
@@ -376,14 +382,17 @@ belong to pull request B and are recorded in decision record 0026.
     default user, can turn interop on again by writing `distro.json` through `/mnt/mac`
     (security model, item 1).
 
-14. **Logging.** At the end of each Mac program, `mawd.log` records one line, such as
+14. **Logging.** When the exit of a Mac program is reported (decision 12), `mawd.log` records one
+    line, such as
     `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`: the last component of
     the executable's path with control and format characters replaced, the guest user ID, the
     Mac process ID, the duration, and the exit code or the signal's name; a user that the agent
     did not name is `unknown`, never taken for root. A refusal records its code and the guest
     user ID. At most 20 lines per distribution per 10 seconds; beyond them, the count, logged
-    when the window ends. Arguments, the environment, the working directory, the executable's full path,
-    and the streams' bytes are never logged.
+    when the window ends. Both are also written after the machine has stopped. A program that has
+    not ended when the daemon itself exits gets no line; the guard ends it. Arguments, the
+    environment, the working directory, the executable's full path, and the streams' bytes are
+    never logged.
 
 15. **The protocol and the interface.** The guest protocol becomes version 11: the request
     `interop`, the messages on its channel, and port 19802 ([docs/protocol.md](../protocol.md),

@@ -229,17 +229,20 @@ their security in docs/security.md, "Mac programs from Linux").
   arrived it makes the program's pipes or pseudo-terminal, starts it
   (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, with a
   monitor that leads the session, on a thread of its own), records it with the guard, and
-  relays each stream with `ByteRelay` (`host` role); a
-  program that the guard cannot record is killed and refused. A request that read the switch just
-  before it was turned off is refused. It reports the exit once the
-  program's output has ended, that is once each output stream's `streamEnd` is written, or
-  250 ms after the exit. A stop is reported as `macStopped`.
+  relays each stream with `ByteRelay` (`host` role); a program that the guard cannot record is
+  killed and refused. A request that read the switch just before it was turned off is refused,
+  and so is an accepted one whose connections have not all arrived by then, because its client
+  still waits for an answer. The host reports the exit once the program's output has ended, that
+  is once each output stream's `streamEnd` is written, or 250 ms after the exit. A stop is
+  reported as `macStopped`.
 - **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
   then the program is reaped; it stays a zombie until then, so that its group's ID cannot be
   reused. The same happens when the guest process ends (`macEnd`), when the switch is turned
-  off, and when the machine stops. In terminal mode, the terminal hangs up when its relay
-  ends, as when the connection to the guest is lost, and the relay is reset if a program that
-  the switch ended has not ended after the grace and 250 ms more (decision record 0025).
+  off, and when the machine stops. The host forgets a program only once it has been reaped and
+  its exit has been reported, whichever comes last, and lives on until then after the machine's
+  stop. In terminal mode, the terminal hangs up when its relay ends, as when the connection to
+  the guest is lost, and the relay is reset if a program that the switch ended has not ended
+  after the grace and 250 ms more (decision record 0025).
 - **The guard.** Before the first Mac program of its run, the daemon starts
   `mawd guard-mac-programs` (`MacProgramGuard`), the same executable, in a session of its own,
   with a pipe from the daemon as its standard input and `/dev/null` as its standard output and
@@ -251,7 +254,9 @@ their security in docs/security.md, "Mac programs from Linux").
 - **The log.** One line per Mac program in `mawd.log`, such as
   `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`, and one per refusal with its
   code, at most 20 per distribution per 10 seconds, then the count, which is also logged when the
-  window ends and when the machine stops (decision record 0025, decision 14).
+  window ends and when the machine stops (decision record 0025, decision 14). A program's line is
+  written when its exit is reported, also after its machine has stopped. A program that has not
+  ended when the daemon itself exits gets none; the guard ends it.
 - **The clipboard and open.** The host carries out `pbcopy`, `pbpaste`, and `xdg-open` itself,
   with no Mac process ([decision record 0026](decisions/0026-clipboard-and-open.md)), through
   `MacServices`, which the daemon creates once and shares with every machine: the clipboard
@@ -263,8 +268,12 @@ their security in docs/security.md, "Mac programs from Linux").
   accepts, a copy reads its one stream through a socket pair and a `ByteRelay` to its end, at
   most 16 MiB, and checks the session again before it writes, and an open checks its target
   (`OpenTarget`, `OpenFileCheck`) and answers once the opener returns, or after 10 seconds
-  (`MacServices.openTimeout`). The log has one line per request, such as
-  `Ubuntu-24.04: clipboard: copy uid 1000 ran 3 ms, done`, within the same window.
+  (`MacServices.openTimeout`). When the switch is turned off, each request in progress is refused
+  with `switchedOff` and its stream ends; it then neither reads nor writes the clipboard, opens
+  nothing, and sends no more text, but a copy that the clipboard has already, or an item that
+  Launch Services has already, still reports its own outcome. The log has one line per request,
+  written when it ends, such as `Ubuntu-24.04: clipboard: copy uid 1000 ran 3 ms, done`, within
+  the same window.
 
 ### Rosetta
 
@@ -663,7 +672,7 @@ there is no negotiation.
 | `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. From interface version 12, `checkInstall`, `install`, and `import` fail with `invalidSettings` while the settings have errors. |
 | `cancel` | `cancelled(wasRunning:)` | Cancels this connection's installation, export, or import, and replies once its traces are removed; the operation's own reply is then `failure(installationCancelled)`, `failure(exportCancelled)`, or `failure(importCancelled)`. An installation or an import that has already registered the distribution finishes instead, and `wasRunning` is false; so is it for one that had already ended, successfully or not. The daemon sends the installation's own reply before this one, but in `maw` the two replies resume different tasks, which run in either order. When `wasRunning` is false, `maw` therefore waits up to 500 ms for the installation's reply and reports what it says: installed, or the failure. Without the reply, it reports that whether the distribution was installed is not known (`installationOutcomeUnknown`). |
 | `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` (`stopped`, `starting`, `running`, or `stopping`) and the switches in effect from its next start, for Mac programs (`interop`) and, from interface version 12, for Rosetta (`rosetta`): its own, or the settings' where it has none (maw's defaults while the settings file has errors, which `invalidSettings`, from interface version 12, then names), whether the switches hold (`switches`, from interface version 13), what a running one's `/etc/maw.conf` turned off (`offInGuest`, from interface version 14), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
-| `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`), atomically; from interface version 12, `true` is stored as well, so that it holds whatever the settings say. It starts no machine; turning it off ends the distribution's running Mac programs. The reply carries the stored spelling. Interface version 10. |
+| `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`), atomically; from interface version 12, `true` is stored as well, so that it holds whatever the settings say. It starts no machine; turning it off ends the distribution's running Mac programs and refuses its requests in progress. The reply carries the stored spelling. Interface version 10. |
 | `setRosetta(DistroName, enabled:)` | `rosettaSet(DistroName, enabled:)` | The same for Rosetta (`rosetta` in `distro.json`), from the machine's next start. Interface version 12. |
 | `setDefault(DistroName)` | `defaultSet(DistroName)` | Resolves the name (see "Machines") and records the stored spelling in `state.json`, which is written atomically. The reply carries the stored spelling. It starts no machine. |
 | `terminate(DistroName, force:)` | `terminated(TerminateSummary)` | Resolves the name and stops that one machine (see "Terminating one distribution"); without `force`, from interface version 17, only if it is not busy. The reply comes once the machine has stopped. `TerminateSummary` holds whether this request stopped the machine and how many sessions ended. |
