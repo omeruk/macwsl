@@ -1,9 +1,9 @@
 import MawProtocol
 
 /// What a program in a pane reports about itself, as the app shows it: titles and working
-/// directories from escape sequences, and the name of the foreground program. Each is plain
-/// text of at most 256 bytes, so that it cannot reorder or hide the text around it
-/// (docs/security.md).
+/// directories from escape sequences, and the name of the foreground program. Each is at most
+/// 256 bytes of text without control and format characters. Its right-to-left letters and
+/// combining marks stay and can still affect how the text around it is shown (docs/security.md).
 enum ReportedText {
     static let byteLimit = 256
 

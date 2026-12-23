@@ -284,10 +284,14 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
   pane, local or Linux, sets the pane's title with OSC 0 or 2 and its working directory with
   OSC 7, and the question before a tab or the app closes names the foreground program. The app
   keeps each with its control, format, separator, surrogate, private-use, and unassigned
-  scalars replaced by `?`, and at most 256 bytes, so that it cannot reorder or hide the text of
-  the window's title, the title bar, the pane grid, the key-hint bar, or the question
+  scalars replaced by `?`, and at most 256 bytes, so that the window's title, the title bar, the
+  pane grid, the key-hint bar, and the question show no escape sequence, line break, or
+  character that overrides the direction of text
   (`TerminalEscapePolicyTests.titleWithRightToLeftOverrideIsFiltered`,
   `workingDirectoryWithControlCharactersIsFiltered`, `programNameWithFormatCharactersIsFiltered`).
+  Right-to-left letters and combining marks are ordinary text and stay, and nothing sets the
+  text apart from what stands around it. Such a text can therefore still change the order in
+  which its line is shown, and many marks on one letter make it higher than the line.
   The rule costs ordinary text two things: the joiners U+200C and U+200D are format characters
   too, so an emoji sequence or a Persian or Indic name shows a `?` where they were, and a longer
   text is cut between two scalars, without a mark. A title or a name keeps its first 256 bytes;
@@ -336,8 +340,9 @@ as root without a password. An integration test now checks that a guest process 
   before closing a Linux tab, is guest input as well. The host keeps at most 64 bytes of whole
   Unicode scalars and replaces control, format, separator, surrogate, private-use, and
   unassigned scalars with U+FFFD (`ForegroundAnswer.displayableName`, through
-  `DisplayableText`), so that a name cannot move the cursor, change colors, reorder the text of
-  a dialog, or show as an icon of a font's own.
+  `DisplayableText`), so that a name cannot move the cursor, change colors, override the
+  direction of a dialog's text, or show as an icon of a font's own. Its right-to-left letters
+  and combining marks stay, as in the titles that programs report.
 - The message of each of the agent's errors, and the user that `userNotFound` names, are guest
   input that `maw`, the app, and `mawd.log` show. `GuestAgentClient.map` replaces their control,
   format, separator, surrogate, private-use, and unassigned scalars with `?` and keeps at most
