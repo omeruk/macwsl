@@ -38,8 +38,8 @@ the guest agent is built. The rules are of two kinds:
    that names an identifier the type conforms to, exactly as the check did with `UTType`; a set
    of identifiers from `UTType.supertypes` would only approximate `conforms(to:)`.
 3. **The inspection moves to a new macOS-only module, `MawMacFiles`**, which `MawDaemonKit`
-   imports now and the terminal app imports with WP-01's second pull request. Like the other
-   macOS-only modules, its files are wrapped in `#if os(macOS)`. No existing module fits:
+   imports now and the terminal app imports with WP-01's second pull request. As in most files of
+   the other macOS-only modules, its code is wrapped in `#if os(macOS)`. No existing module fits:
    `MawXPC` holds the daemon interface's messages; `MawClient` is the client side of that
    interface, and `MawDaemonKit` does not depend on it; `MawTerminalIO` handles a terminal's raw
    mode and signals; `MawVirtualization` would link Virtualization.framework into the app.
@@ -55,4 +55,7 @@ the guest agent is built. The rules are of two kinds:
   read them only after the execute bits and the Mach-O header had not refused the file. The
   result is the same; a refused executable costs these reads too.
 - The terminal app can apply the daemon's rules by importing `MawCore`, `MawProtocol`, and
-  `MawMacFiles`, with nothing copied.
+  `MawMacFiles`. For a link in a Linux pane, whose path is under `/mnt/mac`, nothing is copied:
+  `OpenFileCheck.check(guestPath:)` is public. A link in a local pane names a Mac path, and no
+  public function checks one yet. WP-01's second pull request is the first to need such a
+  function, and adds it.
