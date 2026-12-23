@@ -113,6 +113,15 @@ import Testing
         #expect(try plan("--cd", "/Users/alice/x").fallsBackToHome == false)
     }
 
+    /// A folder directly in the home directory whose name begins with a combining mark, which
+    /// makes one character of it and the slash before it.
+    @Test func translatesANameThatBeginsWithACombiningMark() throws {
+        let folder = "/Users/alice/\u{301}app"
+        #expect(try plan("--cd", folder).workingDirectory == "/mnt/mac/\u{301}app")
+        let session = try plan("-e", "pwd", mac: .fixed(current: folder))
+        #expect(session.workingDirectory == "/mnt/mac/\u{301}app" && session.notice == nil)
+    }
+
     @Test func resolvesARelativePathAgainstTheCurrentDirectory() throws {
         #expect(
             try plan("--cd", "src", "-e", "pwd").workingDirectory == "/mnt/mac/Projects/app/src")
