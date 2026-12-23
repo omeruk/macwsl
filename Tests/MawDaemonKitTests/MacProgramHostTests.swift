@@ -965,6 +965,70 @@ enum MacProgramHostTests {
             #expect(try agent.next() == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
         }
 
+        /// The switch is turned off after a request was accepted and before the agent has
+        /// dialed its streams: nothing has started, and the client in Linux still waits, so the
+        /// request is refused. Nobody waits after the guest's end: such a request is forgotten.
+        @Test func refusesAnAcceptedRequestWithoutStreamsWhenInteropIsSwitchedOff() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let lines = LogLines()
+            let host = Self.host(agent, enabled: enabled, log: lines.log)
+            await host.start()
+            defer { Task { await host.stop() } }
+            for id in UInt32(1)...2 {
+                try agent.send(.macStart(Self.start(["/usr/bin/true"], id: id)))
+                guard case .macAccepted(id, _) = try agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+            }
+            try agent.send(.macEnd(id: 1))
+            // The end has been handled once a later request is answered.
+            var refused = Self.start(["/usr/bin/true"], id: 3)
+            refused.caller = nil
+            try agent.send(.macStart(refused))
+            #expect(
+                try agent.next() == .macRefused(id: 3, refusal: .userNotAllowed, reason: nil))
+            #expect(await host.programCount == 1)
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            #expect(await host.programCount == 0)
+            #expect(try agent.next() == .macRefused(id: 2, refusal: .switchedOff, reason: nil))
+            #expect(lines.count(containing: "mac: refused a request of uid 1000: switchedOff") == 1)
+        }
+
+        /// The switch is turned off once every stream of a request has arrived, while the
+        /// daemon starts its guard for the program: the program still starts, is ended at once,
+        /// and its end is reported.
+        @Test func endsAProgramWhoseStartIsUnderWayWhenInteropIsSwitchedOff() async throws {
+            let start = HeldStep()
+            defer { start.release() }
+            let programGuard = MacProgramGuardLink(launch: {
+                start.pass()
+                return MacProgramGuardTests.inProcessGuard()
+            })
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let host = Self.host(agent, enabled: enabled, programGuard: programGuard)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            try agent.send(.macStart(Self.start(program.arguments)))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            await start.reached()
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            start.release()
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            withExtendedLifetime(streams) {}
+        }
+
         /// A guard that cannot record the program: the program is ended and refused, since it
         /// would otherwise outlive a crash of the daemon.
         @Test func refusesAndEndsAProgramThatTheGuardCannotRecord() async throws {
