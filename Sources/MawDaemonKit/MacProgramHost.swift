@@ -69,8 +69,8 @@
             }
         }
 
-        /// One request, from `macStart` until its program has been reaped and its streams
-        /// have ended.
+        /// One request, from `macStart` until its program has been reaped and its exit has been
+        /// reported.
         private final class Program: @unchecked Sendable {
             let start: MacStart
             let executable: String
@@ -90,6 +90,7 @@
             var exit: MacProgramExit?
             var reported = false
             var ended = false
+            var isBeingReaped = false
             var reaped = false
 
             init(start: MacStart, executable: String, link: ChannelLink) {
@@ -107,12 +108,15 @@
         /// Counts the switch's turns off; see `switchedOff()`.
         private var switchGeneration = 0
         private var programs: [UInt32: Program] = [:] {
-            didSet { environment.activity?.add(programs.count - oldValue.count) }
+            didSet { countChanged(by: programs.count - oldValue.count) }
         }
         /// The clipboard and open requests in progress.
         private var builtIns: [UInt32: BuiltIn] = [:] {
-            didSet { environment.activity?.add(builtIns.count - oldValue.count) }
+            didSet { countChanged(by: builtIns.count - oldValue.count) }
         }
+        /// The host itself while it has a program or a request: a machine's stop lets go of the
+        /// host, and each of them must still be reported and logged.
+        private var selfWhileBusy: MacProgramHost?
         private var link: ChannelLink?
         private var channelTask: Task<Void, Never>?
         private var isStopped = false
@@ -125,6 +129,11 @@
             self.log = log
             policy = InteropPolicy(limits: environment.limits)
             logWindow = environment.logWindow
+        }
+
+        private func countChanged(by delta: Int) {
+            environment.activity?.add(delta)
+            selfWhileBusy = programs.isEmpty && builtIns.isEmpty ? nil : self
         }
 
         /// The programs that run or start now, built-in requests included; for tests.
@@ -652,6 +661,7 @@
                     guestUser: program.start.user, pid: process.pid,
                     duration: .now - program.startedAt, exit: exit))
             reap(id, program, process)
+            forgetIfDone(id, program)
         }
 
         /// The guest process ended, the machine stops, or the switch was turned off: SIGHUP,
@@ -696,8 +706,8 @@
         }
 
         private func reap(_ id: UInt32, _ program: Program, _ process: MacProgramProcess) {
-            guard !program.reaped else { return }
-            program.reaped = true
+            guard !program.isBeingReaped else { return }
+            program.isBeingReaped = true
             let grace = environment.endGrace
             let programGuard = environment.programGuard
             Task { [weak self] in
@@ -713,7 +723,15 @@
             // guest has read the rest, and must not be cut short. Standard input has no reader
             // any longer: its relay is reset.
             for entry in program.relays where !entry.isOutput { entry.relay.abort() }
-            if programs[id] === program { programs[id] = nil }
+            program.reaped = true
+            forgetIfDone(id, program)
+        }
+
+        /// Takes a program off the list once it has been reaped and its exit has been reported,
+        /// whichever comes last: the report looks the program up there.
+        private func forgetIfDone(_ id: UInt32, _ program: Program) {
+            guard program.reaped, program.reported, programs[id] === program else { return }
+            programs[id] = nil
         }
 
         private func note(_ line: String) {
@@ -722,12 +740,12 @@
                 log.notice(admitted)
             }
             // The count of the lines held back is logged when the window ends, even if no
-            // later line comes to carry it.
+            // later line comes to carry it and the machine has stopped.
             if !heldBack, logWindow.holdsBackLines {
                 let interval = logWindow.interval
-                Task { [weak self] in
+                Task {
                     try? await Task.sleep(for: interval)
-                    await self?.reportHeldBackLines()
+                    reportHeldBackLines()
                 }
             }
         }
