@@ -169,6 +169,13 @@
             self.url = url
             self.rotatedURL = MawPaths.olderLogFile(of: url)
             self.rotationSize = rotationSize
+            // Whoever can write in the directory can put a link here: it is set aside as a full
+            // log is, so that no console writes through it.
+            let path = url.path(percentEncoded: false)
+            var status = stat()
+            if lstat(path, &status) == 0, status.st_mode & S_IFMT == S_IFLNK {
+                rename(path, rotatedURL.path(percentEncoded: false))
+            }
             (handle, size) = try Self.open(url)
             if size >= rotationSize {
                 try rotate()
@@ -199,9 +206,11 @@
         /// under a name of its own: without it, both files stay as they are, and the next
         /// output tries again.
         private mutating func rotate() throws(MawError) {
-            let begun = url.appendingPathExtension("new")
-            let new = try Self.open(begun)
             let path = url.path(percentEncoded: false)
+            let begun = url.appendingPathExtension("new")
+            // A rotation that was interrupted has left one, or someone a link.
+            unlink(begun.path(percentEncoded: false))
+            let new = try Self.open(begun)
             // A log that someone has deleted has left its name.
             guard
                 rename(path, rotatedURL.path(percentEncoded: false)) == 0 || errno == ENOENT,
@@ -216,24 +225,20 @@
             isAtLineStart = true
         }
 
+        /// Opens the file at its end, and creates it and its directory if needed; never a link.
         private static func open(_ url: URL) throws(MawError) -> (FileHandle, UInt64) {
-            let fileManager = FileManager.default
+            let path = url.path(percentEncoded: false)
             do {
-                try fileManager.createDirectory(
+                try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if !fileManager.fileExists(atPath: url.path(percentEncoded: false)) {
-                    guard
-                        fileManager.createFile(
-                            atPath: url.path(percentEncoded: false), contents: nil)
-                    else {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
-                }
-                let handle = try FileHandle(forWritingTo: url)
+                let descriptor = Darwin.open(
+                    path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)
+                guard descriptor >= 0 else { throw SystemError("open") }
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 return (handle, try handle.seekToEnd())
             } catch {
-                throw .consoleLogFailed(
-                    path: url.path(percentEncoded: false), reason: error.localizedDescription)
+                let reason = (error as? SystemError)?.description ?? error.localizedDescription
+                throw .consoleLogFailed(path: path, reason: reason)
             }
         }
 

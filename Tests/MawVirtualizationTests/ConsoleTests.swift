@@ -206,6 +206,26 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).contains("second"))
     }
 
+    /// A folder has the older file's name, so that a link in place of the log cannot be set
+    /// aside: the log is refused, and what the link leads to stays as it is.
+    @Test func refusesALinkThatCannotBeSetAside() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let target = directory.file("target")
+        try Data("of someone else\n".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: log, withDestinationURL: target)
+        try FileManager.default.createDirectory(
+            at: directory.file("test-console.log.1"), withIntermediateDirectories: false)
+        #expect(
+            throws: MawError.consoleLogFailed(
+                path: log.path(percentEncoded: false),
+                reason: "open: Too many levels of symbolic links")
+        ) {
+            try Console(logURL: log).note("first")
+        }
+        #expect(contents(target) == "of someone else\n")
+    }
+
     @Test func reportsALogThatCannotBeCreated() throws {
         let directory = try TemporaryDirectory()
         let blocker = directory.file("not-a-directory")
