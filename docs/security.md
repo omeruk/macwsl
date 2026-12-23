@@ -731,6 +731,10 @@ forwarding channel, and the daemon binds nothing on the Mac for it
     else closes the channel. They choose only which port to bind, never an address. The daemon
     forwards at most 128 ports per distribution and logs at most 20 lines about ports per
     machine per 10 seconds.
+  - **A message that cannot be decoded** closes the channel too. The line of `mawd.log` that
+    says why repeats part of the message, such as an unknown name, code, or address: with `?`
+    for each control, format, separator, surrogate, private-use, and unassigned scalar, and cut
+    to 500 bytes (`PortForwarderTests.logsAMessageThatItCannotDecodeAsPlainText`).
   - **Connection bytes** travel as a framed byte stream (docs/protocol.md, "Framed byte
     streams"). The daemon parses only the five-byte header of each frame from the guest, in
     place, without copying or interpreting the payload: a `streamData` frame of 1 to
