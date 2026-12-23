@@ -123,8 +123,11 @@
 
         static func currentPath(_ descriptor: Int32) -> String? {
             var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-            guard fcntl(descriptor, F_GETPATH, &buffer) == 0 else { return nil }
-            return buffer.withUnsafeBufferPointer { String(validatingCString: $0.baseAddress!) }
+            return buffer.withUnsafeMutableBufferPointer { bytes in
+                guard let path = bytes.baseAddress, fcntl(descriptor, F_GETPATH, path) == 0
+                else { return nil }
+                return String(validatingCString: path)
+            }
         }
     }
 

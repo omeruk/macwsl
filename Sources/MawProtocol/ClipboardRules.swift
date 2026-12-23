@@ -21,9 +21,11 @@ public enum ClipboardRules {
         var decoded = String(decoding: bytes, as: UTF8.self)
         return decoded.withUTF8 { utf8 in
             guard utf8.count == bytes.count else { return false }
-            guard let decodedBytes = utf8.baseAddress else { return true }
-            return bytes.withUnsafeBytes {
-                memcmp(decodedBytes, $0.baseAddress!, bytes.count) == 0
+            return bytes.withUnsafeBytes { original in
+                // The buffer of an empty text need not have an address.
+                guard let decodedBytes = utf8.baseAddress, let originalBytes = original.baseAddress
+                else { return bytes.isEmpty }
+                return memcmp(decodedBytes, originalBytes, bytes.count) == 0
             }
         }
     }
