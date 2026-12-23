@@ -22,18 +22,34 @@
         /// sessions and a login shell does not wait for it to start.
         static let lingers = true
 
+        /// Opens a connection to the agent of the machine that `boot` started; `nil` before it.
+        typealias Connect =
+            @Sendable (VirtualMachineHandle?) async throws(MawError) -> OwnedDescriptor
+
         private let kernelDirectory: URL
         private let consoleLog: URL
         private let log: DaemonLog
+        private let connect: Connect
         private let handle = OSAllocatedUnfairLock<VirtualMachineHandle?>(initialState: nil)
         /// Ends the extraction's `/usr/bin/tar` when the machine is discarded, also while it
         /// waits for its input.
         private let extraction = StreamingProcess.Stopper()
 
-        public init(kernelDirectory: URL, consoleLog: URL, log: DaemonLog = DaemonLog()) {
+        public convenience init(
+            kernelDirectory: URL, consoleLog: URL, log: DaemonLog = DaemonLog()
+        ) {
+            self.init(
+                kernelDirectory: kernelDirectory, consoleLog: consoleLog, log: log,
+                connect: Self.openConnection)
+        }
+
+        init(
+            kernelDirectory: URL, consoleLog: URL, log: DaemonLog, connect: @escaping Connect
+        ) {
             self.kernelDirectory = kernelDirectory
             self.consoleLog = consoleLog
             self.log = log
+            self.connect = connect
         }
 
         /// Starts the machine. Its console log starts afresh: the previous attempt's is removed
@@ -417,15 +433,21 @@
 
         // MARK: Commands
 
-        private func client() throws(MawError) -> GuestAgentClient {
-            guard let machine = handle.withLock({ $0 }) else {
+        private func client() -> GuestAgentClient {
+            GuestAgentClient(guestName: "the provisioning machine") {
+                [connect, handle] () throws(MawError) in
+                try await connect(handle.withLock { $0 })
+            }
+        }
+
+        private static func openConnection(
+            to machine: VirtualMachineHandle?
+        ) async throws(MawError) -> OwnedDescriptor {
+            guard let machine else {
                 throw .provisioningFailed(
                     step: "provisioning", reason: "the provisioning machine is not running")
             }
-            return GuestAgentClient(guestName: "the provisioning machine") {
-                () throws(MawError) in
-                try await machine.openSessionConnection()
-            }
+            return try await machine.openSessionConnection()
         }
 
         /// Runs `argv` as root with `input` on its standard input, collects its standard output
