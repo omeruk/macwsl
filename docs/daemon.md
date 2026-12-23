@@ -874,7 +874,8 @@ sends SIGTERM to `/usr/bin/gzip`, also while it waits on an idle pipe, and remov
 directory. A truncated or corrupt archive fails the extraction with the messages of gzip and
 bsdtar.
 The daemon closes its copy of the descriptor before it replies, and it records the archive's
-path but never opens it; `mawd.log` shows it with control characters escaped.
+path but never opens it; `mawd.log` shows its first 500 bytes, with control characters escaped
+and format characters as `?`.
 
 ### The session lease
 

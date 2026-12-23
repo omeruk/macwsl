@@ -120,9 +120,9 @@ code signing requirement
   The daemon accepts the descriptor only if it is open for reading, refuses a terminal, and
   closes its copy before it replies. It never opens a path for an import: the request names the
   archive's path only so that `distro.json` can record it, as an absolute path of at most 1,024
-  bytes or `standard input`, and `mawd.log` shows it with control characters escaped. The new
-  name passes the installation's checks, and an import never writes into an existing entry of
-  `distros/`.
+  bytes or `standard input`, and `mawd.log` shows its first 500 bytes, with control characters
+  escaped and format characters as `?`. The new name passes the installation's checks, and an
+  import never writes into an existing entry of `distros/`.
 - **The simulated sleep (interface version 15).** A test daemon registered with the hidden
   `--allow-simulated-sleep` carries out `simulateSleep`, which pauses one of its running
   machines for at most 600 seconds and then resumes it
@@ -542,6 +542,22 @@ provisioning machine by `bsdtar`, as root, with `--numeric-owner`, into the new 
   `chroot`: `dpkg-divert`, if the archive has it, to divert the message of the day. They run as
   root inside the provisioning machine, which has no access to the Mac's files and no other
   disk; during the configuration, at worst they damage the new distribution.
+- **What an archive holds, and what programs print, reaches the terminal, the app, and `mawd.log`
+  as text only.** The errors of an installation, an import, and an export name files and links
+  of the archive or the distribution, and quote the programs that maw runs for them, some of
+  which are the archive's own. No control or format character and no line break from there gets
+  through: `ArchiveText` replaces them with `?`. A name, a path, or the reason why a path cannot
+  be resolved keeps its first 500 bytes. A program's output keeps its last 2 KiB, with its lines
+  joined by `; `. maw applies the rule where such a text goes into an error or a line of the
+  log, because it parses some of these texts itself (`ArchiveTextTests`). Right-to-left letters
+  and combining marks stay, as in the titles that programs report.
+- **Each record of `mawd.log` is one line.** `DaemonLog.line`, which forms every record, writes
+  each line break inside a message as a space, those of maw's own wording included; the terminal
+  and the app keep the latter. The filter alone would not be enough: the archive's `dpkg-divert`
+  can print the line with which maw's script names a path that cannot be resolved, with a reason
+  of its choice, and the error puts that reason at the start of a line, where it could look like
+  a record with a time and `mawd:` (`aRecordOfTheLogIsOneLine`,
+  `ImportConfigurationTests.Load.aReasonFromTheArchiveIsNoRecordOfTheLog`).
 - **The import's first start, and every later start, boots the archive's programs with the
   share of the home directory mounted.** The import ends by starting the new distribution, so
   that its first session is warm; from then on, the archive's units, generators, and login
