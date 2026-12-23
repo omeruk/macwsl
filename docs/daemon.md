@@ -787,7 +787,8 @@ distribution's machine, and the import reports that start as failed.
    `removalFailed`, and nothing is changed;
 3. if the distribution was the default, records the first installed distribution as the
    default in `state.json`, or none if nothing is left;
-4. deletes `<name>.log`, `install/<name>.log`, and `export/<name>.log` in the log directory;
+4. deletes `<name>.log`, `install/<name>.log`, and `export/<name>.log` in the log directory,
+   each with its older file, such as `<name>.log.1`;
 5. deletes the renamed directory, and publishes a snapshot to the watchers.
 
 Nothing after the rename is undone or interrupted. A

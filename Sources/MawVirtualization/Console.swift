@@ -166,7 +166,7 @@
 
         init(url: URL, rotationSize: UInt64) throws(MawError) {
             self.url = url
-            self.rotatedURL = url.appendingPathExtension("1")
+            self.rotatedURL = MawPaths.olderLogFile(of: url)
             self.rotationSize = rotationSize
             (handle, size) = try Self.open(url)
             if size >= rotationSize {
