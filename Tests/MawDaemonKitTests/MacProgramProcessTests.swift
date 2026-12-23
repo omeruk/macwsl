@@ -166,6 +166,12 @@ func awaitExit(
         #expect(!MacProgramSpawnError(code: EACCES).isNotFound)
     }
 
+    /// A program with a slash is a path, as for `execvp`, also when a combining mark follows the
+    /// slash and makes one character of the two.
+    @Test func takesAProgramWithASlashBeforeACombiningMarkAsAPath() throws {
+        #expect(try MacProgramProcess.resolve("bin/\u{301}tool") == "bin/\u{301}tool")
+    }
+
     @Test func refusesAFileThatIsNotExecutable() {
         let pipes = Pipes()
         defer {

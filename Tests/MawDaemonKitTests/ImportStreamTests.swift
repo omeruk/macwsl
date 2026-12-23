@@ -134,6 +134,24 @@ import os
         #expect(ImportStream.acceptingPadding(both) == both)
     }
 
+    /// The warning about the padding is not accepted when the text may hide another complaint:
+    /// it is not valid UTF-8, or only its end was kept. In the last case the other complaint is
+    /// among the text's last 2,048 characters, but not among its last 2,048 bytes.
+    @Test(arguments: [
+        "gzip: caf\\351: trailing garbage ignored\\n",
+        "gzip: something else\\n"
+            + String(repeating: "gzip: trailing garbage ignored\\n", count: 99),
+        "gzip: something else\\n"
+            + String(
+                repeating: "gzip: \u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}"
+                    + ": trailing garbage ignored\\n", count: 44),
+    ])
+    func acceptsNoWarningBesideWhatIsNotShown(_ errors: String) async throws {
+        let (outcome, _) = try await StreamingProcessTests.run(
+            "/bin/sh", ["-c", "printf \"$0\" >&2; exit 2", errors])
+        #expect(ImportStream.acceptingPadding(outcome).status == 2)
+    }
+
     /// A truncated compressed archive forwards what was decompressed, and the decompressor's
     /// status reports the failure.
     @Test func reportsATruncatedCompressedArchive() async throws {
