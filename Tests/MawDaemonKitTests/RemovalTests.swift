@@ -106,19 +106,22 @@ extension DaemonServiceTests {
         #expect(try distros.recordedDefault() == "Gamma")
     }
 
-    /// The distribution's three logs go, and every other log stays, the daemon's own and
-    /// other distributions' included.
+    /// The distribution's three logs go, each with the older file that a rotation has left
+    /// beside it, and every other log stays, the daemon's own and other distributions' included.
     @Test func deletesTheLogsOfTheRemovedDistributionOnly() async throws {
         let distros = try TemporaryStore()
         try distros.install("Copy")
         try distros.install("Copy-2")
         let logs = distros.home.appending(path: "logs", directoryHint: .isDirectory)
-        let removed = MawPaths.distributionLogFiles(for: Self.name("Copy"), in: logs)
-        let kept =
-            MawPaths.distributionLogFiles(for: Self.name("Copy-2"), in: logs) + [
-                logs.appending(path: "mawd.log"), logs.appending(path: "initramfs.log"),
-                logs.appending(path: "install-Copy.log"),
-            ]
+        let removed = [
+            "Copy.log", "install/Copy.log", "export/Copy.log", "Copy.log.1",
+            "install/Copy.log.1", "export/Copy.log.1",
+        ].map { logs.appending(path: $0) }
+        let kept = [
+            "Copy-2.log", "install/Copy-2.log", "export/Copy-2.log", "Copy-2.log.1",
+            "install/Copy-2.log.1", "export/Copy-2.log.1", "mawd.log", "mawd.log.1",
+            "initramfs.log", "initramfs.log.1", "install-Copy.log",
+        ].map { logs.appending(path: $0) }
         for file in removed + kept {
             try FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
