@@ -1090,8 +1090,10 @@ the boundary until phase 13.
 
 Each of these files has a limit of 10 MiB (`MawPaths.logSizeLimit`). A file that has reached it is
 renamed to `<file>.1`, such as `mawd.log.1`, which replaces an older one, and a new file begins,
-so that a log and its older file together take little more than 20 MiB. A console's log is checked
-when its machine starts and before each output is written (`Console.LogFile`).
+so that a log and its older file together take little more than 20 MiB. The new file is created
+first, as `<file>.new`: if that fails, both files stay as they are. A console's log is checked
+when its machine starts and before each output is written (`Console.LogFile`); output that comes
+while no new file can begin is not logged.
 
 The daemon does this for `mawd.log` itself (`DaemonLogFile`), because launchd opens the file only
 when it starts the daemon, and never looks at its size:
@@ -1099,14 +1101,12 @@ when it starts the daemon, and never looks at its size:
 - It checks the size at its start and before each line, and renames the file only if its standard
   error is the `mawd.log` of its own log directory, by device and inode, so never when it runs in
   a terminal.
-- It first creates the new file as `mawd.log.new`, open for appending and with the mode of the old
-  one, then renames both, and puts the new one in place of its standard output and standard error.
-  One lock covers the check, the renames, and the write, so that no line is lost, split, or out of
-  order.
-- If the new file cannot be created, or the full one cannot be renamed, the daemon goes on with the
-  full one under its old name, and the older one stays. A line that cannot be written, as on a full
-  disk, is dropped, and the daemon goes on. It says so once for each of the two in the unified log,
-  which has every line as well.
+- It creates the new file for appending, with the mode of the old one, and puts it in place of its
+  standard output and standard error. One lock covers the check, the renames, and the write, so
+  that no line is lost, split, or out of order.
+- If no new file can begin, the daemon goes on with the full one under its old name. A line that
+  cannot be written, as on a full disk, is dropped, and the daemon goes on. It says so once for
+  each of the two in the unified log, which has every line as well.
 
 The daemon also logs to the unified log, subsystem `dev.maw`, categories `daemon` and `xpc`:
 

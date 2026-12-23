@@ -2,6 +2,7 @@
     import Darwin
     import Foundation
     import MawCore
+    import MawProtocol
     import os
 
     /// The guest's console: the host side of the virtio console (hvc0).
@@ -194,18 +195,24 @@
             }
         }
 
+        /// Makes the full log the older one, and begins a new one. The new one is opened first,
+        /// under a name of its own: without it, both files stay as they are, and the next
+        /// output tries again.
         private mutating func rotate() throws(MawError) {
-            try? handle.close()
-            let fileManager = FileManager.default
-            do {
-                if fileManager.fileExists(atPath: rotatedURL.path(percentEncoded: false)) {
-                    try fileManager.removeItem(at: rotatedURL)
-                }
-                try fileManager.moveItem(at: url, to: rotatedURL)
-            } catch {
-                throw failure(error)
+            let begun = url.appendingPathExtension("new")
+            let new = try Self.open(begun)
+            let path = url.path(percentEncoded: false)
+            // A log that someone has deleted has left its name.
+            guard
+                rename(path, rotatedURL.path(percentEncoded: false)) == 0 || errno == ENOENT,
+                rename(begun.path(percentEncoded: false), path) == 0
+            else {
+                let reason = SystemError("rename").description
+                unlink(begun.path(percentEncoded: false))
+                throw .consoleLogFailed(path: path, reason: reason)
             }
-            (handle, size) = try Self.open(url)
+            try? handle.close()
+            (handle, size) = new
             isAtLineStart = true
         }
 
