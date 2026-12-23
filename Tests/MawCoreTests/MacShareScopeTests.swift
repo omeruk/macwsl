@@ -59,6 +59,14 @@ import Testing
         }
     }
 
+    /// An empty name, which `~/.mawconfig` cannot give, shares nothing.
+    @Test func sharesNothingForAnEmptyName() {
+        let scope = MacShareScope(home: "/Users/ayse", folders: [""])
+        for path in ["/Users/ayse", "/Users/ayse/a"] {
+            #expect(!scope.contains(realPath: path, realHome: "/Users/ayse"))
+        }
+    }
+
     /// A folder whose name only begins like a shared one is not shared, also when the rest
     /// begins with a combining mark.
     @Test func leavesOutAFolderWhoseNameOnlyBeginsLikeASharedOne() {

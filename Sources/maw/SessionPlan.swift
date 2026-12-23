@@ -83,9 +83,8 @@ struct SessionPlan: Equatable, Sendable {
         case .off:
             reason = "the Mac share is off (macShare = off in ~/.mawconfig)"
         case .folders:
-            let rest = directory.dropFirst(MacShare.linuxPath.count + 1)
-            if let first = rest.split(separator: "/").first,
-                share.folders.contains(String(first))
+            if let folder = MacPath.names(of: directory, below: MacShare.linuxPath)?.first,
+                share.folders.contains(String(folder))
             {
                 return (directory, nil)
             }

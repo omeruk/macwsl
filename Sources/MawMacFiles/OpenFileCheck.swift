@@ -51,7 +51,7 @@
                 }
                 return .failure(OpenRefusal(.openFailed, String(cString: strerror(error))))
             }
-            guard resolved == realHome || resolved.hasPrefix(realHome + "/") else {
+            guard MacPath.names(of: resolved, below: realHome) != nil else {
                 return .failure(OpenRefusal(.openOutsideHome))
             }
             // A link in a shared folder that leads out of the shared folders.

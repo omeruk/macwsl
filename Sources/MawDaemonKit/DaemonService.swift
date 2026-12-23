@@ -693,7 +693,7 @@
                 let mawd = Bundle.main.executableURL?.resolvingSymlinksInPath().path
                 let risky = file.settings.macShareFolders.compactMap { name -> RiskyFolder? in
                     let folder = home.appending(path: name).path
-                    if mawd?.hasPrefix(folder + "/") == true {
+                    if let mawd, MacPath.names(of: mawd, below: folder) != nil {
                         return RiskyFolder(folder: name, holds: "the folder of mawd")
                     }
                     return name == "Library"

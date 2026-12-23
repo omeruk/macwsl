@@ -55,6 +55,17 @@ public struct MacPath: Equatable, Sendable {
         return home + String(Substring(rest))
     }
 
+    /// The names of `path` below `directory`, both absolute and normalized, or `nil` if it is
+    /// not under it. A name ends at the byte `/`, as for the kernel: as a character, a slash
+    /// includes the combining marks after it. Names are compared as strings: the Mac's disk may
+    /// hold the same name with its letters decomposed.
+    public static func names(of path: String, below directory: String) -> ArraySlice<Substring>? {
+        let slash = UInt8(ascii: "/")
+        let all = path.utf8.split(separator: slash).map { Substring($0) }
+        let start = directory.utf8.split(separator: slash).map { Substring($0) }
+        return all.starts(with: start) ? all.dropFirst(start.count) : nil
+    }
+
     /// What follows `prefix` in `path`, both normalized: `""` for the prefix itself, `/<rest>`
     /// for a path under it, and `nil` otherwise.
     static func remainder(of path: String, under prefix: String) -> String? {

@@ -38,8 +38,10 @@ public struct MacShareScope: Equatable, Sendable {
     /// Whether `realPath`, resolved, lies in what is shared, with `realHome` the home
     /// directory resolved: under `folders`, in one of the folders, never the home itself.
     public func contains(realPath: String, realHome: String) -> Bool {
-        guard home != nil else { return false }
-        let roots = folders.map { $0.map { realHome + "/" + $0 } } ?? [realHome]
-        return roots.contains { realPath == $0 || realPath.hasPrefix($0 + "/") }
+        guard home != nil, let names = MacPath.names(of: realPath, below: realHome) else {
+            return false
+        }
+        guard let folders else { return true }
+        return names.first.map { folders.contains(String($0)) } ?? false
     }
 }
