@@ -35,13 +35,10 @@ public struct MacPath: Equatable, Sendable {
         return home + rest
     }
 
-    /// The Mac path of `linuxPath` for a request from the guest, such as a Mac program's
-    /// working directory (docs/decisions/0025-mac-commands.md), or `nil` if it is not under
-    /// `/mnt/mac` or is not already normalized. Unlike `macPath(forLinux:)`, nothing is
-    /// resolved: an empty component, `.`, `..`, a trailing slash, or a NUL byte refuses the
-    /// path, so that the Mac path is always the home directory or a path textually under it.
-    /// Names keep their bytes; no Unicode normalization is applied. They end at the byte `/`, as
-    /// for the kernel: as a character, a slash includes the combining marks after it.
+    /// The Mac path of `linuxPath`, a path in a request from the guest
+    /// (docs/decisions/0025-mac-commands.md), or `nil` if it is not under `/mnt/mac` or has an
+    /// empty name, `.`, `..`, a trailing slash, or a NUL byte: nothing is resolved. Names keep
+    /// their bytes and end at the byte `/`, as for the kernel.
     public func macPath(forGuestPath linuxPath: String) -> String? {
         let path = linuxPath.utf8
         let share = MacShare.linuxPath.utf8
