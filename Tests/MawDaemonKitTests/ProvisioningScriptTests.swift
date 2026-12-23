@@ -101,6 +101,14 @@ import Testing
         #expect(ProvisioningScript.unresolvablePath(in: "no such line\n") == nil)
     }
 
+    @Test func splitsTheOutputOfAScriptAtLineFeedsOnly() {
+        #expect(
+            ProvisioningScript.lines(of: "a\r\n\u{301}b\n\nc\rd") == [
+                "a\r", "\u{301}b", "", "c\rd",
+            ])
+        #expect(ProvisioningScript.lines(of: "a\n") == ["a", ""])
+    }
+
     /// The line before may end with a carriage return, which makes one character with the line
     /// feed after it.
     @Test func readsTheLineOfAPathAfterALineThatEndsWithACarriageReturn() {

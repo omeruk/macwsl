@@ -138,7 +138,7 @@
             /// Reads the script's output. Lines it does not know are ignored; a path that the
             /// output does not name reads as missing.
             init(parsing output: String) {
-                for line in output.split(separator: "\n") {
+                for line in ProvisioningScript.lines(of: output) {
                     let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
                         .map(String.init)
                     switch fields.first {

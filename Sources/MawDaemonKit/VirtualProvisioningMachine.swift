@@ -273,7 +273,7 @@
             _ = try await process.waitForExit()
             // Only the exact marker line counts, as at a start (RootFileSystemCheckScanner).
             var scanner = RootFileSystemCheckScanner()
-            for line in output.text.split(separator: "\n", omittingEmptySubsequences: false) {
+            for line in ProvisioningScript.lines(of: output.text) {
                 scanner.read(String(line))
             }
             guard let check = scanner.check else {
