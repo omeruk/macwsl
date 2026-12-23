@@ -1002,7 +1002,9 @@ Since phase 09, a process in a running distribution can start a program on the M
   characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.
   Arguments, environment values, the working directory, the executable's full path, and the
   streams' bytes are never logged; a unit test and an integration test check the log for each
-  of them.
+  of them. After interop is switched off, a second line about a program in a terminal that did
+  not end names the executable in the same way
+  (`MacProgramHostTests.Load.namesAProgramThatDidNotEndWithoutItsPath`).
 
 ### The clipboard and opening, from Linux
 

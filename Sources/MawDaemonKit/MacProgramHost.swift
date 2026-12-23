@@ -677,7 +677,8 @@
 
         private func resetIfStillRunning(_ id: UInt32, _ program: Program) {
             guard programs[id] === program, program.exit == nil else { return }
-            log.notice("\(machine): \(program.executable) did not end; resetting its terminal")
+            let name = MacProgramLogLine.executableName(program.executable)
+            log.notice("\(machine): \(name) did not end; resetting its terminal")
             for entry in program.relays { entry.relay.abort() }
         }
 
