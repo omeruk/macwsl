@@ -497,6 +497,41 @@ struct InteropIntegrationTests {
 
     // MARK: The end of a Mac program
 
+    /// Interop is switched off while a Mac program's output waits for its reader, as in
+    /// `mac yes | less`: the program ends, and once the reader has taken the rest, the command
+    /// in Linux ends too, with the status of a program that SIGHUP ended.
+    @Test func endsACommandWithUnreadOutputWhenInteropIsSwitchedOff() async throws {
+        // An argument that no other process on the Mac has; `cat` never gets that far.
+        let token = "maw-unread-\(MawIntegration.runToken())"
+        let argument = "/nonexistent/\(token)"
+        // The reader takes nothing until the test writes to the FIFO, and then everything. Not
+        // in /tmp, which a distribution that has just booted may still empty.
+        let gate = "/var/tmp/\(token)"
+        let session = try maw.start([
+            "-d", maw.distribution, "-e", "sh", "-c",
+            """
+            mkfifo \(gate)
+            { mac /bin/cat /dev/zero \(argument); echo "status=$?" >&2; } | {
+              read -r go < \(gate); cat > /dev/null; echo "read to the end"
+            }
+            rm -f \(gate)
+            """,
+        ])
+        defer { session.signal(SIGTERM) }
+        let isRunning = {
+            !MawIntegration.macProcesses(withArgument: argument, executable: "/bin/cat").isEmpty
+        }
+        try #require(await maw.eventually(within: .seconds(30)) { isRunning() })
+        try await maw.withInteropOff {
+            #expect(await maw.eventually(within: .seconds(10)) { !isRunning() })
+            let opened = try await maw.guestShell("echo go > \(gate)")
+            #expect(opened.status == 0, "\(text(opened))")
+            let result = await session.waitForExit(timeout: .seconds(30))
+            #expect(lines(result) == ["read to the end"], "\(text(result))")
+            #expect(result.standardError.contains("status=129"), "\(text(result))")
+        }
+    }
+
     /// A guest process asks the agent's socket for `/bin/sleep` itself and waits for the
     /// program's start; once the host has seen the program, it sends a frame header that cannot
     /// be decoded and 1,000 bytes: the agent closes the connection, the Mac program ends, and

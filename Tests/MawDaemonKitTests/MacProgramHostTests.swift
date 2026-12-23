@@ -91,6 +91,9 @@ enum MacProgramHostTests {
             var on = true
             /// While true, a read returns only once released, with the value it read first.
             var holdsReads = false
+            /// Ended with the switch, which its host holds, and so with the host.
+            var released: AsyncStream<Void>.Continuation?
+            deinit { released?.finish() }
             var reads = 0
             var isOn: Bool {
                 lock.withLock {
@@ -108,15 +111,16 @@ enum MacProgramHostTests {
             programGuard: MacProgramGuardLink = MacProgramGuardLink(
                 launch: MacProgramGuardTests.inProcessGuard),
             share: MacShareScope? = nil, endGrace: Duration = .milliseconds(500),
-            log: DaemonLog = DaemonLog(), logWindow: LogWindow = LogWindow()
+            log: DaemonLog = DaemonLog(), logWindow: LogWindow = LogWindow(),
+            activity: MachineActivity? = nil
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
                 environment: MacProgramHost.Environment(
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
-                    programGuard: programGuard, endGrace: endGrace, share: share,
-                    logWindow: logWindow),
+                    programGuard: programGuard, endGrace: endGrace, activity: activity,
+                    share: share, logWindow: logWindow),
                 log: log)
         }
 
@@ -539,6 +543,123 @@ enum MacProgramHostTests {
             let elapsed = ContinuousClock.now - switched
             #expect(elapsed < .seconds(5), "macExited \(elapsed) after the switch")
             withExtendedLifetime(streams) {}
+        }
+
+        /// Interop is switched off while a program's output waits for its reader, as in
+        /// `mac yes | less`. The program is reaped before the grace for its output has passed;
+        /// its exit is still reported and logged, because the client in Linux waits for it.
+        @Test func reportsTheExitWhenInteropIsSwitchedOffWithOutputUnread() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let host = Self.host(agent, enabled: enabled, log: events.log)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            let pipe = try ProgramPipe()
+            // More than the stream's sockets hold, and less than they and the pipe hold together.
+            let script =
+                "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; exec "
+                + program.arguments.joined(separator: " ")
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            try #require(
+                pipe.wait(for: "written", within: Self.patience),
+                "the program did not write its output")
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            let line = try await events.first { $0.contains(": mac: sh uid 1000 pid ") }
+            #expect(line.hasSuffix(", signal HUP\n"), "\(line)")
+            withExtendedLifetime(streams) {}
+        }
+
+        /// Stops a host while `program` runs, and lets go of it, as a machine's stop does. The
+        /// stream ends once the host is gone.
+        private static func stopAHost(
+            whileRunning program: LastingProgram, log: DaemonLog,
+            logWindow: LogWindow = LogWindow()
+        ) async throws -> AsyncStream<Void> {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let (released, continuation) = AsyncStream.makeStream(of: Void.self)
+            enabled.released = continuation
+            let host = host(agent, enabled: enabled, log: log, logWindow: logWindow)
+            await host.start()
+            try agent.send(.macStart(start(program.arguments)))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return released
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            await host.stop()
+            withExtendedLifetime(streams) {}
+            return released
+        }
+
+        /// A machine's stop ends its programs and lets go of the host at once. Each program's
+        /// line still reaches the log, once the program has ended; then the host is gone.
+        @Test func logsAProgramThatEndsAfterItsMachineStopped() async throws {
+            let events = StopEvents()
+            let program = LastingProgram()
+            defer { program.end() }
+            let released = try await Self.stopAHost(whileRunning: program, log: events.log)
+            let line = try await events.first { $0.contains(": mac: sleep uid 1000 pid ") }
+            #expect(line.hasSuffix(", signal HUP\n"), "\(line)")
+            for await _ in released {}
+        }
+
+        /// A program counts toward the limit, and keeps its machine running, until it has been
+        /// reaped, after its exit has been reported: here a child that ignores the SIGHUP which
+        /// follows the exit.
+        @Test func countsAProgramUntilItIsReaped() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, endGrace: .seconds(3600), activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let child = LastingProgram()
+            defer { child.end() }
+            let script =
+                "trap '' HUP; " + child.arguments.joined(separator: " ")
+                + " < /dev/null > /dev/null 2>&1 &"
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            #expect(await host.programCount == 1)
+            child.end()
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(await host.programCount == 0)
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The lines of programs that end after their machine's stop count toward the log's
+        /// limit, and the count of those held back is logged when the window ends, long after
+        /// the stop let go of the host. A window without room holds back every line.
+        @Test func countsTheLinesHeldBackAfterTheMachinesStop() async throws {
+            let events = StopEvents()
+            let program = LastingProgram()
+            defer { program.end() }
+            let released = try await Self.stopAHost(
+                whileRunning: program, log: events.log,
+                logWindow: LogWindow(limit: 0, interval: .seconds(1)))
+            let line = try await events.first { $0.contains("were not logged") }
+            #expect(
+                line.hasSuffix("Test: 1 more lines about Mac programs were not logged\n"),
+                "\(line)")
+            for await _ in released {}
         }
 
         /// The line about a program that did not end names it as the line for a program's end does:
