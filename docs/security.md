@@ -669,8 +669,10 @@ as untrusted input:
   add lines to `mawd.log`.** A log that has reached 10 MiB becomes `<log>.1`, such as
   `mawd.log.1`, in place of an older one, and a new file begins (docs/daemon.md, "Log files"). The
   daemon renames only the file that is both its standard error and the `mawd.log` of its log
-  directory, and gives the new one the same mode (`DaemonLogFileTests`:
-  `leavesALogThatIsNotItsStandardError`, `keepsTheModeOfTheLog`). A line that cannot be written,
+  directory. It creates the new one with the same mode, and follows no link in its place, which
+  whoever can write in the log directory could put there (`DaemonLogFileTests`:
+  `leavesALogThatIsNotItsStandardError`, `keepsTheModeOfTheLog`,
+  `followsNoLinkInPlaceOfTheNewFile`). A line that cannot be written,
   as on a full disk, does not end the daemon, which every running distribution needs
   (`dropsALineThatCannotBeWritten`). `maw --unregister` deletes a distribution's older logs with
   the others (`deletesTheLogsOfTheRemovedDistributionOnly`).

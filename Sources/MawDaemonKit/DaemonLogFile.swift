@@ -33,8 +33,9 @@
                 standardError: STDERR_FILENO)
         }
 
+        /// Opens a file only if it creates it, so that a link in its place is not followed.
         static let openForAppending: @Sendable (_ path: String, _ mode: mode_t) -> Int32 = {
-            open($0, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, $1)
+            open($0, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, $1)
         }
 
         /// `openNew` opens the new file, and `report` tells the unified log of a failure.
@@ -74,33 +75,39 @@
         /// full file keeps its name, and the next line tries again.
         private func rotateIfFull(_ reported: inout Reported) {
             let path = file.path(percentEncoded: false)
-            let older = MawPaths.olderLogFile(of: file).path(percentEncoded: false)
             var current = stat()
             var named = stat()
             guard fstat(standardError, &current) == 0,
                 UInt64(clamping: current.st_size) >= sizeLimit, lstat(path, &named) == 0,
-                named.st_dev == current.st_dev, named.st_ino == current.st_ino
+                named.st_dev == current.st_dev, named.st_ino == current.st_ino,
+                let failure = rotate(path, mode: current.st_mode & 0o7777)
             else { return }
-            var failure: SystemError?
-            if rename(path, older) != 0 {
-                failure = SystemError("rename")
-            } else if let problem = begin(path, mode: current.st_mode & 0o7777) {
-                failure = problem
-                _ = rename(older, path)
-            }
-            guard let failure else { return }
             if !reported.rotation { report("mawd.log cannot begin a new file: \(failure)") }
             reported.rotation = true
         }
 
-        /// Opens the new file at `path`, and puts it in place of standard output and error.
-        private func begin(_ path: String, mode: mode_t) -> SystemError? {
-            let new = openNew(path, mode)
+        /// Makes the full file the older one, and puts a new file in its place, also as standard
+        /// output and error. The new one is opened first, under a name of its own: without it,
+        /// both files stay as they are.
+        private func rotate(_ path: String, mode: mode_t) -> SystemError? {
+            let older = MawPaths.olderLogFile(of: file).path(percentEncoded: false)
+            let begun = path + ".new"
+            // A rotation that was interrupted has left one.
+            unlink(begun)
+            let new = openNew(begun, mode)
             guard new >= 0 else { return SystemError("open") }
             defer { close(new) }
             // `open` leaves out what the process's umask forbids.
             _ = fchmod(new, mode)
-            guard dup2(new, standardError) >= 0 else { return SystemError("dup2") }
+            func failed(_ operation: String, restoring: Bool) -> SystemError {
+                let failure = SystemError(operation)
+                unlink(begun)
+                if restoring { _ = rename(older, path) }
+                return failure
+            }
+            guard rename(path, older) == 0 else { return failed("rename", restoring: false) }
+            guard rename(begun, path) == 0 else { return failed("rename", restoring: true) }
+            guard dup2(new, standardError) >= 0 else { return failed("dup2", restoring: true) }
             _ = dup2(new, standardOutput)
             return nil
         }
