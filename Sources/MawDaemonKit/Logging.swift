@@ -9,8 +9,8 @@
     /// The daemon's log: every line goes to the unified log (subsystem `dev.maw`, category
     /// `daemon`) and, when the executable provides a sink, to `~/Library/Logs/maw/mawd.log`.
     ///
-    /// The library never writes to standard error itself; `mawd serve` passes a sink that does,
-    /// and launchd sends standard error to the log file.
+    /// The sink of `mawd serve` is `DaemonLogFile`, which writes to standard error; launchd sends
+    /// that to the log file.
     public struct DaemonLog: Sendable {
         public typealias Sink = @Sendable (String) -> Void
 

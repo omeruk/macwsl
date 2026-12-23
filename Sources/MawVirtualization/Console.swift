@@ -27,7 +27,7 @@
     ///
     /// If an `input` handle is given, a second thread copies it to the guest.
     final class Console: Sendable {
-        static let defaultRotationSize: UInt64 = 10 << 20
+        static let defaultRotationSize = MawPaths.logSizeLimit
         static let defaultLineBufferLimit = 1_000
         static let maximumLineLength = 64 << 10
 

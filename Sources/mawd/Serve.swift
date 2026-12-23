@@ -166,7 +166,8 @@ struct Serve: AsyncParsableCommand {
     func run() async throws {
         // A client that disappears must not take the daemon with it.
         signal(SIGPIPE, SIG_IGN)
-        let log = DaemonLog { line in FileHandle.standardError.write(Data(line.utf8)) }
+        let logFile = DaemonLogFile(in: settings.logDirectoryURL)
+        let log = DaemonLog { logFile.write($0) }
         let label = settings.label
         let daemonLabel = try DaemonLabel(label)
         let paths = MawPaths()

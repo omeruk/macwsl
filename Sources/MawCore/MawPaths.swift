@@ -134,7 +134,10 @@ public struct MawPaths: Sendable, Equatable {
             .appending(path: "\(name.rawValue).log", directoryHint: .notDirectory)
     }
 
-    /// `<log>.1`, which a console log becomes, in place of an older one, once it is full.
+    /// The size at which a log is full: the daemon's, or a machine's console log.
+    public static let logSizeLimit: UInt64 = 10 << 20
+
+    /// `<log>.1`, which a full log becomes, in place of an older one.
     public static func olderLogFile(of log: URL) -> URL {
         log.appendingPathExtension("1")
     }
@@ -164,7 +167,12 @@ public struct MawPaths: Sendable, Equatable {
 
     /// `~/Library/Logs/maw/mawd.log`, where launchd sends the daemon's output.
     public var daemonLogFile: URL {
-        logsDirectory.appending(path: "\(Self.daemonLogName).log", directoryHint: .notDirectory)
+        Self.daemonLogFile(in: logsDirectory)
+    }
+
+    /// `<log directory>/mawd.log`.
+    public static func daemonLogFile(in logDirectory: URL) -> URL {
+        logDirectory.appending(path: "\(daemonLogName).log", directoryHint: .notDirectory)
     }
 
     /// `~/Library/LaunchAgents/<label>.plist`, the daemon's LaunchAgent.
