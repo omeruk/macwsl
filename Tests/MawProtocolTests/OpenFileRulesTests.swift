@@ -10,37 +10,39 @@ import Testing
         { identifiers.contains($0) }
     }
 
+    /// The decision on a file of `kind` with only the attributes that a test names.
+    static func refusal(
+        _ kind: OpenFileAttributes.Kind, isExecutable: Bool = false, isMachO: Bool = false,
+        isPackage: Bool = false, pathExtension: String = "",
+        extensionTypes: [(String) -> Bool] = [], contentType: ((String) -> Bool)? = nil
+    ) -> OpenRefusedKind? {
+        OpenFileRules.refusal(
+            for: OpenFileAttributes(
+                kind: kind, isExecutable: isExecutable, isMachO: isMachO, isPackage: isPackage,
+                pathExtension: pathExtension, extensionTypes: extensionTypes,
+                contentType: contentType))
+    }
+
     @Test func decidesInTheOrderOfTheChecks() {
-        func refusal(_ file: OpenFileAttributes) -> OpenRefusedKind? {
-            OpenFileRules.refusal(for: file)
-        }
-        #expect(refusal(OpenFileAttributes(kind: .other, isPackage: true)) == .special)
-        #expect(refusal(OpenFileAttributes(kind: .regular, isExecutable: true)) == .executable)
-        #expect(refusal(OpenFileAttributes(kind: .regular, isMachO: true)) == .executable)
+        #expect(Self.refusal(.other, isPackage: true) == .special)
+        #expect(Self.refusal(.regular, isExecutable: true) == .executable)
+        #expect(Self.refusal(.regular, isMachO: true) == .executable)
         // Execute bits and headers concern regular files; a folder's are its search permission.
-        #expect(refusal(OpenFileAttributes(kind: .directory, isExecutable: true)) == nil)
-        #expect(refusal(OpenFileAttributes(kind: .directory, isPackage: true)) == .bundle)
+        #expect(Self.refusal(.directory, isExecutable: true) == nil)
+        #expect(Self.refusal(.directory, isPackage: true) == .bundle)
         #expect(
-            refusal(
-                OpenFileAttributes(
-                    kind: .regular, pathExtension: "P7B", contentType: Self.type("public.font")))
+            Self.refusal(.regular, pathExtension: "P7B", contentType: Self.type("public.font"))
                 == .certificate)
         #expect(
-            refusal(
-                OpenFileAttributes(
-                    kind: .regular, pathExtension: "dmg",
-                    extensionTypes: [Self.type("com.apple.disk-image")],
-                    contentType: Self.type("public.font")))
+            Self.refusal(
+                .regular, pathExtension: "dmg", extensionTypes: [Self.type("com.apple.disk-image")],
+                contentType: Self.type("public.font"))
                 == .diskImage)
+        #expect(Self.refusal(.regular, contentType: Self.type("public.font")) == .font)
         #expect(
-            refusal(OpenFileAttributes(kind: .regular, contentType: Self.type("public.font")))
-                == .font)
-        #expect(
-            refusal(
-                OpenFileAttributes(
-                    kind: .regular, pathExtension: "pdf",
-                    extensionTypes: [Self.type("com.adobe.pdf")],
-                    contentType: Self.type("com.adobe.pdf")))
+            Self.refusal(
+                .regular, pathExtension: "pdf", extensionTypes: [Self.type("com.adobe.pdf")],
+                contentType: Self.type("com.adobe.pdf"))
                 == nil)
     }
 

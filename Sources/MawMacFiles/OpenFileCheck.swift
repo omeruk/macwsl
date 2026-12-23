@@ -58,30 +58,32 @@
             guard fstat(descriptor, &status) == 0 else {
                 return .failure(OpenRefusal(.openFailed, String(cString: strerror(errno))))
             }
-            let isDirectory: Bool
-            switch status.st_mode & S_IFMT {
-            case S_IFDIR: isDirectory = true
-            case S_IFREG: isDirectory = false
-            default: return .failure(OpenRefusal(kind: .special))
-            }
-            if let kind = OpenFileRules.refusal(
-                for: Self.attributes(
-                    of: resolved, descriptor: descriptor, mode: status.st_mode,
-                    isDirectory: isDirectory))
-            {
+            let attributes = Self.attributes(
+                of: resolved, descriptor: descriptor, mode: status.st_mode)
+            if let kind = OpenFileRules.refusal(for: attributes) {
                 return .failure(OpenRefusal(kind: kind))
             }
             // The open file must still be at the path that was checked.
             guard Self.currentPath(descriptor) == resolved else {
                 return .failure(OpenRefusal(.openFailed, "the file was moved while it was checked"))
             }
-            return .success(.file(resolved, isDirectory: isDirectory))
+            return .success(.file(resolved, isDirectory: attributes.kind == .directory))
         }
 
-        /// What the refused-type decision needs of the open file at `path`.
+        /// What the refused-type decision needs of the open file at `path`. The decision refuses
+        /// what is neither a regular file nor a folder by its kind alone, so nothing is read of it.
         static func attributes(
-            of path: String, descriptor: Int32, mode: mode_t, isDirectory: Bool
+            of path: String, descriptor: Int32, mode: mode_t
         ) -> OpenFileAttributes {
+            let isDirectory: Bool
+            switch mode & S_IFMT {
+            case S_IFDIR: isDirectory = true
+            case S_IFREG: isDirectory = false
+            default:
+                return OpenFileAttributes(
+                    kind: .other, isExecutable: false, isMachO: false, isPackage: false,
+                    pathExtension: "", extensionTypes: [], contentType: nil)
+            }
             let url = URL(fileURLWithPath: path, isDirectory: isDirectory)
             var isMachO = false
             if !isDirectory {

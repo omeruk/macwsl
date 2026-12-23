@@ -154,10 +154,10 @@ public struct OpenFileAttributes {
     /// The file's own content type, when it could be read.
     public var contentType: ((String) -> Bool)?
 
+    /// No argument has a default: a check that leaves one out does not compile.
     public init(
-        kind: Kind, isExecutable: Bool = false, isMachO: Bool = false, isPackage: Bool = false,
-        pathExtension: String = "", extensionTypes: [(String) -> Bool] = [],
-        contentType: ((String) -> Bool)? = nil
+        kind: Kind, isExecutable: Bool, isMachO: Bool, isPackage: Bool, pathExtension: String,
+        extensionTypes: [(String) -> Bool], contentType: ((String) -> Bool)?
     ) {
         self.kind = kind
         self.isExecutable = isExecutable
