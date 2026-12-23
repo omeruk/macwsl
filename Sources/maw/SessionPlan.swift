@@ -220,10 +220,16 @@ enum WorkingDirectory {
     static func linuxPath(of path: String, mac: MacDirectories) -> String? {
         let resolvedHome = mac.resolve(mac.home) ?? mac.home
         let resolvedPath = mac.resolve(path) ?? path
-        if let translated = MacPath(home: resolvedHome)?.linuxPath(forMac: resolvedPath) {
-            return translated
-        }
-        return MacPath(home: mac.home)?.linuxPath(forMac: path)
+        return linuxPath(of: resolvedPath, home: resolvedHome)
+            ?? linuxPath(of: path, home: mac.home)
+    }
+
+    /// As `MacPath.linuxPath(forMac:)`, but by names that end at the byte `/`.
+    private static func linuxPath(of path: String, home: String) -> String? {
+        guard path.hasPrefix("/"), let home = MacPath(home: home)?.home,
+            let names = MacPath.names(of: MacPath.normalized(path), below: home)
+        else { return nil }
+        return ([MacShare.linuxPath] + names.map(String.init)).joined(separator: "/")
     }
 
     static func unreadableNotice(_ error: Int32) -> String {
