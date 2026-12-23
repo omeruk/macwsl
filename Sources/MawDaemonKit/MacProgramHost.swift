@@ -175,7 +175,7 @@
             // A request that read the switch before it was turned off, and is not among the
             // programs yet, sees the change when it resumes (`begin`).
             switchGeneration += 1
-            for (id, builtIn) in builtIns where !builtIn.isHandedOver {
+            for (id, builtIn) in builtIns where builtIn.withdraw() {
                 finish(id, builtIn, .refused(.switchedOff, reason: nil))
                 endBuiltIn(builtIn)
             }
@@ -813,15 +813,35 @@
             var pending: DialBackGate.Pending?
             var relay: ByteRelay?
             var ended = false
-            /// Whether the clipboard or Launch Services has it: it then reports its own outcome,
-            /// also after the switch was turned off.
-            var isHandedOver = false
             let startedAt = ContinuousClock.now
+
+            private enum Turn { case waits, handedOver, withdrawn }
+            /// Locked, because the clipboard takes a request on the main thread.
+            private let turn = OSAllocatedUnfairLock(initialState: Turn.waits)
 
             init(start: MacStart, link: ChannelLink, kind: String) {
                 self.start = start
                 self.link = link
                 self.kind = kind
+            }
+
+            var isWithdrawn: Bool { turn.withLock { $0 == .withdrawn } }
+
+            /// The clipboard or Launch Services takes the request, which then reports its own
+            /// outcome, also after the switch was turned off. `false` if it was withdrawn first.
+            func handOver() -> Bool {
+                turn.withLock { turn in
+                    if turn == .waits { turn = .handedOver }
+                    return turn == .handedOver
+                }
+            }
+
+            /// The switch was turned off. `false` if the request was handed over first.
+            func withdraw() -> Bool {
+                turn.withLock { turn in
+                    if turn == .waits { turn = .withdrawn }
+                    return turn == .withdrawn
+                }
             }
         }
 
@@ -897,7 +917,7 @@
             case .open(let target):
                 await open(id, builtIn, target, services)
             case .clipboard(.paste):
-                switch await services.clipboard.paste(mayBegin: { true }) {
+                switch await services.clipboard.paste(mayBegin: { !builtIn.isWithdrawn }) {
                 case .refused(let refusal, let reason):
                     finish(id, builtIn, .refused(refusal, reason: reason))
                 case .text(let bytes):
@@ -941,8 +961,7 @@
                 return
             }
             builtIn.kind = Self.logKind(builtIn.start.program, item: item)
-            guard builtIns[id] === builtIn else { return }
-            builtIn.isHandedOver = true
+            guard builtIn.handOver() else { return }
             let failure = await Self.open(
                 item, with: services.opener, deadline: services.openDeadline)
             if let failure {
@@ -1084,9 +1103,8 @@
                 finish(id, builtIn, .refused(refusal, reason: nil))
                 return
             }
-            guard builtIns[id] === builtIn else { return }
-            builtIn.isHandedOver = true
-            if let (refusal, reason) = await services.clipboard.copy(bytes, mayBegin: { true }) {
+            let copied = await services.clipboard.copy(bytes, mayBegin: { builtIn.handOver() })
+            if let (refusal, reason) = copied {
                 finish(id, builtIn, .refused(refusal, reason: reason))
                 return
             }

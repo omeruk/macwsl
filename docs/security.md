@@ -1109,7 +1109,9 @@ started.
   their streams (`MacBuiltInTests.Load`). From then on, such a request does not write the
   clipboard (`refusesACopyThatWaitsForItsTextWhenInteropIsSwitchedOff`,
   `copiesNothingAfterInteropIsSwitchedOff`), does not read it
-  (`readsNoClipboardAfterInteropIsSwitchedOff`), sends no more of its text to Linux
+  (`readsNoClipboardAfterInteropIsSwitchedOff`), also if it waited for the daemon's main thread
+  (`leavesTheClipboardAloneWhenInteropIsSwitchedOffBeforeItsTurn`), sends no more of its text to
+  Linux
   (`offersNoTextAfterInteropIsSwitchedOff`, `sendsNoMoreTextAfterInteropIsSwitchedOff`), and
   opens nothing (`opensNothingAfterInteropIsSwitchedOff`). A copy that the clipboard has already,
   and an item that Launch Services has already, still report their own outcome
