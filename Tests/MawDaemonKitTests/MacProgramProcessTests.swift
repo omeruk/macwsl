@@ -420,9 +420,13 @@ func awaitExit(
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
         kill(process.pid, SIGTERM)
         #expect(await stops.wait { MacProgramProcess.groupsWithMembers([process.pid]).isEmpty })
-        await process.finish(grace: .seconds(30))
-        #expect(await stops.wait { stops.exit.withLock { $0 } != nil })
+        Task { await process.finish(grace: .seconds(30)) }
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Ended by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGKILL) }
+        #expect(ended, "the end was not seen within ten seconds")
         #expect(stops.exit.withLock { $0 } == .signaled(.term, macNumber: SIGTERM))
+        await process.finish(grace: .zero)
     }
 
     @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
