@@ -17,14 +17,14 @@
     ///
     /// Back-pressure policy:
     ///
-    /// - **The log and `output` never drop data.** The thread writes to them synchronously.
-    ///   When either is slow, the thread reads more slowly, the pipe fills, and the guest
-    ///   blocks on its next console write until there is room again.
+    /// - **The log and `output` drop nothing for being slow.** The thread writes to them
+    ///   synchronously. When either is slow, the thread reads more slowly, the pipe fills, and
+    ///   the guest blocks on its next console write until there is room again.
     /// - **`lines` is bounded.** It holds at most `lineBufferLimit` lines that no consumer has
     ///   taken yet, and discards the oldest when a consumer falls behind or never reads
     ///   (`bufferingNewest`). A line longer than `maximumLineLength` is delivered in pieces.
     ///   Memory therefore stays bounded whatever the consumer does, and the log still contains
-    ///   every line.
+    ///   every line, unless its file cannot take it (`LogFile`).
     ///
     /// If an `input` handle is given, a second thread copies it to the guest.
     final class Console: Sendable {
@@ -200,12 +200,16 @@
         private mutating func rotate() throws(MawError) {
             let path = url.path(percentEncoded: false)
             let begun = MawPaths.newLogFile(of: url)
-            // A rotation that was interrupted has left one.
-            unlink(begun.path(percentEncoded: false))
-            let new = try Self.open(begun)
-            // A log that someone has deleted has left its name.
+            let new = try Self.open(begun, isNew: true)
+            // Only the console's own file becomes the older log. Someone may have deleted it, or
+            // put something else in its place, which makes way for the new log.
+            var own = stat()
+            var named = stat()
+            let isInPlace =
+                fstat(handle.fileDescriptor, &own) == 0 && lstat(path, &named) == 0
+                && own.st_dev == named.st_dev && own.st_ino == named.st_ino
             guard
-                rename(path, rotatedURL.path(percentEncoded: false)) == 0 || errno == ENOENT,
+                !isInPlace || rename(path, rotatedURL.path(percentEncoded: false)) == 0,
                 rename(begun.path(percentEncoded: false), path) == 0
             else {
                 let reason = SystemError("rename").description
@@ -220,8 +224,11 @@
         /// Opens the file at its end, and creates it and its directory if needed. Whoever can
         /// write in the log directory can put something else there: a link or a pipe in place of
         /// the file goes, so that none is followed or waited for, and a link in place of a
-        /// directory that maw makes is refused. The log directory itself may be a link.
-        private static func open(_ url: URL) throws(MawError) -> (FileHandle, UInt64) {
+        /// directory that maw makes is refused; the log directory itself may be one. `isNew`
+        /// also removes a file, which an interrupted rotation has left.
+        private static func open(_ url: URL, isNew: Bool = false) throws(MawError)
+            -> (FileHandle, UInt64)
+        {
             let path = url.path(percentEncoded: false)
             let name = url.lastPathComponent
             let directory = url.deletingLastPathComponent()
@@ -230,14 +237,16 @@
             do {
                 try FileManager.default.createDirectory(
                     at: directory, withIntermediateDirectories: true)
-                // `path` has no slash at its end, which would follow a link all the same.
+                // `URL.path` has no slash at its end, with which a link would be followed.
                 let parent = Darwin.open(
                     directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (isMade ? O_NOFOLLOW : 0))
-                guard parent >= 0 else { throw SystemError("open") }
+                guard parent >= 0 else {
+                    throw SystemError("open \(directory.lastPathComponent)")
+                }
                 defer { close(parent) }
                 var status = stat()
                 if fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW) == 0,
-                    status.st_mode & S_IFMT != S_IFREG
+                    isNew || status.st_mode & S_IFMT != S_IFREG
                 {
                     unlinkat(parent, name, 0)
                 }
