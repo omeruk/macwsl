@@ -139,6 +139,7 @@ import os
     @Test func setsAddressReuseOnlyAfterARefusedProbe() throws {
         let port = try PortForwarderTests.freePort()
         try Self.leaveTimeWait(on: port)
+        try #require(PortForwarderTests.isClosed(port))
         let held = LoopbackListeners.listen(ipv6: false, port: port)
         try #require(held.failure?.code == EADDRINUSE, "no TIME_WAIT on port \(port)")
         #expect(LoopbackListeners.probe(ipv6: false, port: port) == ECONNREFUSED)
