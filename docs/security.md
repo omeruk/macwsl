@@ -1057,10 +1057,11 @@ Since phase 09, a process in a running distribution can start a program on the M
   under way starts and is ended at once
   (`endsAProgramWhoseStartIsUnderWayWhenInteropIsSwitchedOff`). The daemon forgets a program, and
   lets its machine stop for idleness, only once it has been reaped
-  (`countsAProgramUntilItIsReaped`). It then still counts toward the limit while the guest holds
-  one of its streams open, so that no process in Linux can collect the threads and terminals of
-  ended programs (`countsAnEndedProgramUntilItsStreamsHaveEnded`). The agent chooses the number of
-  a program or a request. The daemon refuses one that is in use
+  (`countsAProgramUntilItIsReaped`). It then still counts toward the limit until its streams have
+  ended, so that no process in Linux can collect the threads and terminals of ended programs
+  (`countsAnEndedProgramUntilItsStreamsHaveEnded`); the streams of a client that has gone end as
+  well (`countsNoStreamWhoseClientHasGone`). The agent chooses the number of a program or a
+  request. The daemon refuses one that is in use
   (`MacBuiltInTests.Load.refusesANumberThatIsInUse`), and what it learns late about an ended one
   changes no later one with that number (`countsNoOutputOfAnEarlierProgramWithTheSameNumber`,
   `refusesACopyThatHasTheNumberOfAnEarlierRequest`), so that the switch and the limit reach each.

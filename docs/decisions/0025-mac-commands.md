@@ -327,6 +327,9 @@ belong to pull request B and are recorded in decision record 0026.
       a pipe to the daemon, in which it tells each stop of the program with one byte. It never
       stops itself ("Correction of 2026-12-24"), and ends by the program's status or signal.
       Signals and the guard reach the program's group; `waitid` and the reap reach the monitor.
+      The daemon and the guard end the monitor as well: another process may have stopped it, and
+      at its end macOS sends SIGHUP to the terminal's foreground group, which also reaches a
+      program that they may not signal, such as one that runs as root through `sudo`.
     - **Its exit.** The daemon keeps its child unreaped once it exits (`waitid` with
       `WNOWAIT`), so that its process ID, and the process group's, cannot be reused. It waits
       for the program's output to end, or 250 ms after the exit if a descendant keeps it open,
@@ -406,7 +409,7 @@ belong to pull request B and are recorded in decision record 0026.
 
 | Limit | Value | Beyond it |
 |---|---|---|
-| Mac programs per distribution that run, or of which the guest holds a stream open | 64 | Refused: 126 |
+| Mac programs per distribution, each until its streams have ended | 64 | Refused: 126 |
 | Starts per distribution, in the daemon | 100 per second, bursts of 200 | Refused: 126 |
 | Starts waiting for their streams | the 19802 gate's 64 nonces, 1 to 3 per start | Refused: 126 (`busy`) |
 | Clients of the agent's socket | 64 at once, beside the 64 session slots; 2 s for the request | Refused, or closed |
@@ -663,9 +666,9 @@ between marks it as running but resumes nothing, and each later one is only held
 monitor blocks every signal (`psignal_internal` and `stop` in xnu's `bsd/kern/kern_sig.c`). The
 monitor now never stops. macOS wakes its `waitid` at each stop and at the end of the program, and
 until then it takes no processor time. The pipe in which it tells a stop is nonblocking, so that a
-full one does not hold it up. The daemon waits for the pipe and for the monitor's exit together,
-because another program that is starting can hold a copy of the pipe. A second watch in the daemon,
-on the program itself, would have left the cause in place.
+full one does not hold it up. The daemon reads the pipe on a thread of its own, beside the one that
+waits for the monitor's exit, because another program that is starting can hold a copy of the pipe.
+A second watch in the daemon, on the program itself, would have left the cause in place.
 
 **A refused terminal.** macOS chooses the number of a new pseudo-terminal before it takes it, with
 no lock held in between (`ptmx_clone` and `ptmx_get_ioctl` in `bsd/kern/tty_ptmx.c`). An opening
@@ -678,4 +681,6 @@ and the app open one, asks again at once and gives up at the fifth refusal. At t
 the relays of its output wait until the guest ends the streams, without a limit. A process in Linux
 that kept them open could so collect threads and terminals: 80 ended programs held 80
 pseudo-terminals. A program now counts until its streams have ended too. It keeps its machine
-running only until it is reaped, as before, so that the machine can still stop for idleness.
+running only until it is reaped, as before, so that the machine can still stop for idleness. The
+relay of a pipe now also ends once its client in Linux has gone. It learned that only from its next
+write, so a descendant that holds the output open without a word would have kept the place.

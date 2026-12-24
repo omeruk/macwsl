@@ -228,7 +228,7 @@ their security in docs/security.md, "Mac programs from Linux").
   The host registers one nonce per stream with the 19802 gate, and once every connection has
   arrived it makes the program's pipes or pseudo-terminal, starts it
   (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, with a
-  monitor that leads the session, on a thread of its own), records it with the guard, and
+  monitor that leads the session, on a thread of its own), records both with the guard, and
   relays each stream with `ByteRelay` (`host` role); a program that the guard cannot record is
   killed and refused. A request that read the switch just before it was turned off is refused,
   and so is an accepted one whose connections have not all arrived by then, because its client
@@ -241,20 +241,23 @@ their security in docs/security.md, "Mac programs from Linux").
   reused. The same happens when the guest process ends (`macEnd`), when the switch is turned
   off, and when the machine stops. The host forgets a program only once it has been reaped and
   its exit has been reported, whichever comes last, and lives on until then after the machine's
-  stop. A forgotten program still counts toward the limit of 64 while the guest holds one of its
-  streams open, whose relay keeps threads, descriptors, or a terminal, but it does not keep the
-  machine running. In terminal mode, the terminal hangs up when its relay ends, as when the
-  connection to the guest is lost, and the relay is reset if a program that the switch ended has not
-  ended after the grace and 250 ms more (decision record 0025).
+  stop. A forgotten program still counts toward the limit of 64 until its streams have ended, whose
+  relays keep threads, descriptors, or a terminal, but it does not keep the machine running. The
+  relay of a pipe also ends within a second once the client in Linux has gone, although a
+  descendant of the program still holds the pipe. In terminal mode, the terminal hangs up when its
+  relay ends, as when the connection to the guest is lost, and the relay is reset if a program that
+  the switch ended has not ended after the grace and 250 ms more (decision record 0025).
 - **The guard.** Before the first Mac program of its run, the daemon starts
   `mawd guard-mac-programs` (`MacProgramGuard`), the same executable, in a session of its own,
   with a pipe from the daemon as its standard input and `/dev/null` as its standard output and
-  error, and no other descriptor of the daemon's. The daemon writes each program's process ID and
-  start time to the pipe as it starts, and the ID again once it has been reaped; a monitor ends
-  with its program and is not recorded. When the pipe ends, because the daemon exited in any way, a
-  crash included, the guard sends SIGHUP to the process group of each recorded program whose start
-  time still matches, SIGKILL 2 seconds later, and exits. It ignores SIGTERM, SIGINT, and SIGHUP;
-  the daemon starts it again if it ends while the daemon runs.
+  error, and no other descriptor of the daemon's. The daemon writes the process ID and the start
+  time of each program, and in terminal mode of its monitor, to the pipe as they start, and the ID
+  again once they have been reaped. When the pipe ends, because the daemon exited in any way, a
+  crash included, the guard sends SIGHUP to the process group of each whose start time still
+  matches, SIGKILL 2 seconds later, and exits. The SIGKILL ends a monitor that another process has
+  stopped, or whose program the guard may not signal, as one that runs as root through `sudo`: at
+  the monitor's end, macOS sends SIGHUP to the terminal's foreground group. The guard ignores
+  SIGTERM, SIGINT, and SIGHUP; the daemon starts it again if it ends while the daemon runs.
 - **The log.** One line per Mac program in `mawd.log`, such as
   `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`, and one per refusal with its
   code, at most 20 per distribution per 10 seconds, then the count, which is also logged when the
