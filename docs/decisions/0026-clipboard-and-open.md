@@ -224,7 +224,8 @@ platform does").
    - The daemon observes the distributed notifications `com.apple.screenIsLocked` and
      `com.apple.screenIsUnlocked` on its main run loop (`ScreenLockMonitor`), starting from the
      key's state when it starts.
-   - For each request it reads `CGSessionCopyCurrentDictionary` (81 µs) and refuses with
+   - For each request, when it arrives and again right before the clipboard is used or the item
+     is opened, it reads `CGSessionCopyCurrentDictionary` (81 µs) and refuses with
      `sessionLocked` when the key `CGSSessionScreenIsLocked` or the notifications say locked,
      and with `notOnConsole` when the dictionary is missing or its `kCGSessionOnConsoleKey` is
      not 1. Both measured gaps between the two signals therefore refuse.

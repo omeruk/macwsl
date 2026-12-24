@@ -266,10 +266,11 @@ their security in docs/security.md, "Mac programs from Linux").
   reading per request). Such a request passes `InteropPolicy` and the session check, then runs
   on a task of its own, so that the channel goes on: a paste reads the clipboard before it
   accepts, a copy reads its one stream through a socket pair and a `ByteRelay` to its end, at
-  most 16 MiB, and checks the session again before it writes, and an open checks its target
-  (`OpenTarget`, `OpenFileCheck`) and answers once the opener returns, or after 10 seconds
-  (`MacServices.openTimeout`). When the switch is turned off, each request in progress is refused
-  with `switchedOff` and its stream ends; it then neither reads nor writes the clipboard, opens
+  most 16 MiB, and an open checks its target (`OpenTarget`, `OpenFileCheck`) and answers once the
+  opener returns, or after 10 seconds (`MacServices.openTimeout`). Each looks at the session again
+  right before its turn: a paste and a copy once the main thread is free, an open after the check
+  of its target. When the switch is turned off, each request in progress is refused with
+  `switchedOff` and its stream ends; it then neither reads nor writes the clipboard, opens
   nothing, and sends no more text, but a copy that the clipboard has already, or an item that
   Launch Services has already, still reports its own outcome. The log has one line per request,
   written when it ends, such as `Ubuntu-24.04: clipboard: copy uid 1000 ran 3 ms, done`, within
@@ -798,7 +799,8 @@ distribution's machine, and the import reports that start as failed.
 3. if the distribution was the default, records the first installed distribution as the
    default in `state.json`, or none if nothing is left;
 4. deletes `<name>.log`, `install/<name>.log`, and `export/<name>.log` in the log directory,
-   each with its older file, such as `<name>.log.1`;
+   each with its older file, such as `<name>.log.1`, and with the `<name>.log.new` that an
+   interrupted rotation can leave;
 5. deletes the renamed directory, and publishes a snapshot to the watchers.
 
 Nothing after the rename is undone or interrupted. A
@@ -1095,9 +1097,10 @@ earlier build let grow beyond that keeps its size as `mawd.log.1` until the next
 The new file is created first, as `<file>.new`: if that fails, both files stay as they are.
 
 A console's log is checked when its machine starts and before each output is written (`LogFile` in
-`Sources/MawVirtualization/Console.swift`); output that comes while no new file can begin is not
-logged. A symbolic link in place of a console's log is set aside as `<file>.1`, so that no output
-goes to its target.
+`Sources/MawVirtualization/Console.swift`). While no new file can begin, the machine runs and its
+output is not logged. A symbolic link or a named pipe in place of a console's log is removed, so
+that no output goes to a link's target and no start waits for a pipe's reader. A link in place of
+the directory `install` or `export` is refused; the log directory itself may be a link.
 
 The daemon does this for `mawd.log` itself (`DaemonLogFile`), because launchd opens the file only
 when it starts the daemon, and never looks at its size:

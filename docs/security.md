@@ -671,13 +671,17 @@ as untrusted input:
   daemon renames only the file that is both its standard error and the `mawd.log` of its log
   directory, and creates the new one with the same mode (`DaemonLogFileTests`:
   `leavesALogThatIsNotItsStandardError`, `keepsTheModeOfTheLog`). Whoever can write in the log
-  directory, as a guest with a writable share of it, could put a symbolic link there: the daemon
-  follows none in place of a new file (`followsNoLinkInPlaceOfTheNewFile`) or of a console's log
-  (`ConsoleTests.writesThroughNoLink`, `refusesALinkThatCannotBeSetAside`). The `mawd.log` that is
-  there when the daemon starts is opened by launchd, not by the daemon. A line that cannot be
-  written, as on a full disk, does not end the daemon, which every running distribution needs
-  (`dropsALineThatCannotBeWritten`). `maw --unregister` deletes a distribution's older logs with
-  the others (`deletesTheLogsOfTheRemovedDistributionOnly`).
+  directory, as a guest with a writable share of it, could put something else in place of a log.
+  The daemon follows no symbolic link in place of a new file (`followsNoLinkInPlaceOfTheNewFile`),
+  of a console's log (`ConsoleTests.writesThroughNoLink`), or of the directories `install` and
+  `export` (`writesIntoNoLinkedDirectory`). It waits for no pipe's reader
+  (`putsALogInPlaceOfAPipe`), and refuses what it cannot remove (`refusesWhatCannotBeRemoved`). A
+  folder in the way of a new file costs a console's further output, but no machine's start
+  (`startsWithAFullLogWhenNoNewOneCanBegin`). The `mawd.log` that is there when the daemon starts
+  is opened by launchd, not by the daemon. A line that cannot be written, as on a full disk, does
+  not end the daemon, which every running distribution needs (`dropsALineThatCannotBeWritten`).
+  `maw --unregister` deletes a distribution's older logs with the others
+  (`deletesTheLogsOfTheRemovedDistributionOnly`).
 - An installation never writes into an existing entry of `distros/`. It refuses a name under
   which anything is left there, in any case, such as a directory with a disk image but no
   `distro.json` after a partial manual removal, and leaves that entry as it is. It builds the
@@ -1107,7 +1111,10 @@ started.
   is locked, by either of two signals: the distributed `com.apple.screenIsLocked` notifications
   that the daemon observes, and the undocumented `CGSSessionScreenIsLocked` key of
   `CGSessionCopyCurrentDictionary`, read for each request. A session that is not on the console
-  (`kCGSessionOnConsoleKey`), or a missing session dictionary, refuses too. macOS itself opens
+  (`kCGSessionOnConsoleKey`), or a missing session dictionary, refuses too. The daemon looks when
+  a request arrives, and again right before it uses the clipboard
+  (`leavesTheClipboardAloneWhenTheScreenIsLockedBeforeItsTurn`) or opens the item
+  (`opensNothingWhenTheScreenIsLockedDuringTheCheck`). macOS itself opens
   URLs while the screen is locked (decision record 0026). When the two signals disagree for
   5 seconds or more, `mawd.log` says so. When the screen locks with a sleep, these requests are
   refused until the unlock, as phase 12 measured for paste; fast user switching, and a copy or
