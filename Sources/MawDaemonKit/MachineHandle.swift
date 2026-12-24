@@ -145,7 +145,7 @@
     /// Counts what keeps a machine busy without a session (docs/decisions/0029-settings.md,
     /// decision 7), and reports each change between busy and not busy, in order.
     public final class MachineActivity: Sendable {
-        private let count = OSAllocatedUnfairLock(initialState: 0)
+        private let state = OSAllocatedUnfairLock(initialState: (count: 0, begins: 0))
         public let changes: AsyncStream<Bool>
         private let continuation: AsyncStream<Bool>.Continuation
 
@@ -153,16 +153,20 @@
             (changes, continuation) = AsyncStream.makeStream(of: Bool.self)
         }
 
-        public var isBusy: Bool { count.withLock { $0 > 0 } }
+        public var isBusy: Bool { state.withLock { $0.count > 0 } }
+
+        /// How often something in progress has begun, whether or not it has ended since.
+        public var begins: Int { state.withLock { $0.begins } }
 
         /// Adds `delta`, which may be negative, to the count of what is in progress.
         public func add(_ delta: Int) {
             guard delta != 0 else { return }
             // Yielded under the lock, so that two changes are never reported out of order.
-            count.withLock {
-                let wasBusy = $0 > 0
-                $0 = max(0, $0 + delta)
-                if wasBusy != ($0 > 0) { continuation.yield($0 > 0) }
+            state.withLock {
+                let wasBusy = $0.count > 0
+                $0.count = max(0, $0.count + delta)
+                $0.begins += max(0, delta)
+                if wasBusy != ($0.count > 0) { continuation.yield($0.count > 0) }
             }
         }
 
