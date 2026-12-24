@@ -654,6 +654,51 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
+        /// Asks for further programs, numbered from `first`, until one is accepted: the daemon
+        /// learns a moment later that a place is free again. Each try gets its own answer.
+        static func waitForAPlace(_ agent: FakeAgent, from first: UInt32) async throws {
+            for id in first...1_000 {
+                try agent.send(.macStart(start(["/usr/bin/true"], id: id)))
+                let answer = try agent.next()
+                if case .macAccepted(id, _) = answer { return }
+                try #require(
+                    answer == .macRefused(id: id, refusal: .tooManyPrograms, reason: nil))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("the place was not free again")
+        }
+
+        /// A program whose streams have all ended before it is reaped, here because of a child
+        /// that ignores the SIGHUP, leaves its place free.
+        @Test func freesThePlaceOfAProgramWhoseStreamsEndedFirst() async throws {
+            let agent = FakeAgent()
+            var limits = InteropPolicy.Limits()
+            limits.maximumRunning = 1
+            let host = Self.host(agent, endGrace: .seconds(3600), limits: limits)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let child = LastingProgram()
+            defer { child.end() }
+            let script =
+                "trap '' HUP; " + child.arguments.joined(separator: " ")
+                + " < /dev/null > /dev/null 2>&1 &"
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            for stream in try agent.dial(nonces) {
+                #expect(try Self.drain(stream).isEmpty)
+                // The daemon closes the connection as the relay ends.
+                var byte: UInt8 = 0
+                #expect(read(stream.rawValue, &byte, 1) == 0)
+            }
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            child.end()
+            try await Self.waitForAPlace(agent, from: 2)
+        }
+
         /// A program that has ended keeps its place among those that may run while the guest holds
         /// one of its streams open, because the relay keeps a thread, descriptors, and in terminal
         /// mode one of the Mac's terminals. It no longer keeps its machine running.
@@ -680,22 +725,12 @@ enum MacProgramHostTests {
             if !isInATerminal { _ = try Self.drain(streams[1]) }
             for await isBusy in activity.changes where !isBusy { break }
 
-            func request(_ id: UInt32) throws -> ControlMessage {
-                try agent.send(.macStart(Self.start(program, id: id)))
-                return try agent.next()
-            }
-            let refusal = MacRefusal.tooManyPrograms
-            #expect(try request(2) == .macRefused(id: 2, refusal: refusal, reason: nil))
+            try agent.send(.macStart(Self.start(program, id: 2)))
+            #expect(
+                try agent.next() == .macRefused(id: 2, refusal: .tooManyPrograms, reason: nil))
             #expect(!activity.isBusy)
             streams = []
-            // The daemon learns of the end a moment later. Each try gets its own answer.
-            for id in 3...1_000 as ClosedRange<UInt32> {
-                let answer = try request(id)
-                if case .macAccepted(id, _) = answer { return }
-                try #require(answer == .macRefused(id: id, refusal: refusal, reason: nil))
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            Issue.record("the place was not free again")
+            try await Self.waitForAPlace(agent, from: 3)
         }
 
         /// A descendant with a process group of its own outlives its program and can keep the
@@ -723,16 +758,7 @@ enum MacProgramHostTests {
             #expect(try agent.next() == .macStarted(id: 1))
             #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
             streams = []
-            // The program is still on the list until it has been reaped.
-            for id in 2...1_000 as ClosedRange<UInt32> {
-                try agent.send(.macStart(Self.start(["/usr/bin/true"], id: id)))
-                let answer = try agent.next()
-                if case .macAccepted(id, _) = answer { return }
-                try #require(
-                    answer == .macRefused(id: id, refusal: .tooManyPrograms, reason: nil))
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            Issue.record("the place was not free again")
+            try await Self.waitForAPlace(agent, from: 2)
         }
 
         /// Another agent may use a number again once its program is forgotten. That program's

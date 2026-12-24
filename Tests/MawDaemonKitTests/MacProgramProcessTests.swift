@@ -60,7 +60,7 @@ func awaitExit(
 /// the signal that should end it, which a thread of their own or the test itself sends. Each test
 /// ends its program in a `defer` as well, through `send`, which does nothing once `finish` has
 /// reaped the program.
-@Suite struct MacProgramProcessTests {
+@Suite(.timeLimit(.minutes(5))) struct MacProgramProcessTests {
     struct Pipes {
         var input: (read: Int32, write: Int32)
         var output: (read: Int32, write: Int32)
@@ -287,7 +287,7 @@ func awaitExit(
         /// Looks for `condition` 1,000 times, at least 10 ms apart. It counts its looks and not
         /// the time: what a test waits for may need a thread of the cooperative pool too, which
         /// the tests beside it can keep for more than ten seconds (CI 51603749610). Such a delay
-        /// holds up both alike, and counts as one look.
+        /// holds up both alike, and counts as one look. The suites' time limit ends the wait.
         func wait(for condition: @Sendable () -> Bool) async -> Bool {
             for _ in 1...1_000 {
                 if condition() { return true }
@@ -475,7 +475,7 @@ func awaitExit(
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
         // Ended by the test, so that the monitor does not outlive it.
         if !ended { kill(monitor, SIGKILL) }
-        #expect(ended, "the end was not seen within ten seconds")
+        #expect(ended, "the end was not seen in 1,000 looks")
         #expect(stops.exit.withLock { $0 } == .signaled(.kill, macNumber: SIGKILL))
         await process.finish(grace: .zero)
         withExtendedLifetime((reader, writer)) {}
@@ -489,6 +489,12 @@ func awaitExit(
         // Both close the others while the program starts, the program at its `exec`.
         #expect(await stops.wait { Self.descriptors(process.pid) == [0, 1, 2] })
         #expect(await stops.wait { Self.descriptors(process.child).count == 1 })
+        // The daemon keeps no copy of the monitor's end, or the pipe would never end.
+        let held = Self.descriptors(process.child).first.flatMap { Self.pipeEnd(process.child, $0) }
+        let end = try #require(held?.pipe_handle)
+        let own = Self.descriptors(getpid()).compactMap { Self.pipeEnd(getpid(), $0) }
+        #expect(!own.contains { $0.pipe_handle == end })
+        #expect(own.contains { $0.pipe_peerhandle == end }, "the read end is not in this process")
         process.send(.stop)
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
         await process.finish(grace: .zero)
@@ -500,6 +506,14 @@ func awaitExit(
         let stride = MemoryLayout<proc_fdinfo>.stride
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
         return list.prefix(Int(size) / stride).map(\.proc_fd).sorted()
+    }
+
+    /// The end of a pipe that descriptor `fd` of process `pid` is, or `nil` for anything else.
+    static func pipeEnd(_ pid: pid_t, _ fd: Int32) -> pipe_info? {
+        var info = pipe_fdinfo()
+        let size = Int32(MemoryLayout<pipe_fdinfo>.size)
+        return proc_pidfdinfo(pid, fd, PROC_PIDFDPIPEINFO, &info, size) == size
+            ? info.pipeinfo : nil
     }
 
     /// How many bytes wait in the pipe that `reader` reads.
@@ -531,7 +545,7 @@ func awaitExit(
         }
         let inTime = await stops.wait { finished.withLock { $0 } }
         if !inTime { kill(process.child, SIGCONT) }
-        #expect(inTime, "`finish` had not returned after ten seconds")
+        #expect(inTime, "`finish` had not returned after 1,000 looks")
         #expect(kill(process.child, 0) != 0)
     }
 
@@ -557,7 +571,7 @@ func awaitExit(
                 kill(process.child, SIGKILL)
                 _ = await stops.wait { finished.withLock { $0 } }
             }
-            try #require(inTime, "round \(round): `finish` had not returned after ten seconds")
+            try #require(inTime, "round \(round): `finish` had not returned after 1,000 looks")
             #expect(kill(process.child, 0) != 0)
         }
     }
@@ -573,7 +587,7 @@ func awaitExit(
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
         // Ended by the test, so that the monitor does not outlive it.
         if !ended { kill(process.child, SIGKILL) }
-        #expect(ended, "the end was not seen within ten seconds")
+        #expect(ended, "the end was not seen in 1,000 looks")
         #expect(stops.exit.withLock { $0 } == .signaled(.hup, macNumber: SIGHUP))
         await process.finish(grace: .zero)
     }
@@ -591,7 +605,7 @@ func awaitExit(
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
         // Ended by the test, so that the monitor does not outlive it.
         if !ended { kill(process.child, SIGKILL) }
-        #expect(ended, "the end was not seen within ten seconds")
+        #expect(ended, "the end was not seen in 1,000 looks")
         #expect(stops.exit.withLock { $0 } == .signaled(.term, macNumber: SIGTERM))
         await process.finish(grace: .zero)
     }
@@ -853,7 +867,7 @@ func awaitExit(
     }
 }
 
-@Suite struct MacProgramGuardTests {
+@Suite(.timeLimit(.minutes(5))) struct MacProgramGuardTests {
     func sleeper() throws -> MacProgramProcess {
         try MacProgramProcess.start(
             MacProgramLaunch(
@@ -886,7 +900,7 @@ func awaitExit(
         // Ended by the test, so that the monitor does not outlive it.
         if !ended { kill(process.child, SIGKILL) }
         await process.finish(grace: .zero)
-        #expect(ended, "the monitor had not ended after ten seconds")
+        #expect(ended, "the monitor had not ended after 1,000 looks")
     }
 
     /// The guard ends the monitor as well. One that another process has stopped sees no end of
@@ -906,7 +920,7 @@ func awaitExit(
         // Ended by the test, so that the monitor does not outlive it.
         if !ended { kill(process.child, SIGKILL) }
         await process.finish(grace: .zero)
-        #expect(ended, "the monitor had not ended after ten seconds")
+        #expect(ended, "the monitor had not ended after 1,000 looks")
         // The monitor's stop is not the program's.
         #expect(stops.count.withLock { $0 } == 0)
     }
