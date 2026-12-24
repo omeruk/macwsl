@@ -580,6 +580,43 @@ enum MacBuiltInTests {
             withExtendedLifetime(stream) {}
         }
 
+        /// Another agent may use a number again once its request was refused. The first one's
+        /// work, which ends only then, must not take the second one off the list, where the next
+        /// switch-off finds it: its text would reach the clipboard after all.
+        @Test func refusesACopyThatHasTheNumberOfAnEarlierRequest() async throws {
+            let work = HeldWork()
+            let waiting = HeldStep()
+            defer { waiting.release() }
+            let fixture = Fixture(steps: work.steps)
+            fixture.clipboard.lock.withLock { fixture.clipboard.waiting = waiting }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            let paste = try await work.start()
+            await waiting.reached()
+            await fixture.switchOff()
+            try fixture.expectSwitchedOff("clipboard: paste")
+            // Interop is on again: the host reads the switch for every request.
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            let copy = try await work.start()
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            waiting.release()
+            await paste.value
+            let listed = await fixture.host.programCount
+            try #require(listed == 1)
+            await fixture.switchOff()
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
+            #expect(Self.connectionEnds(stream))
+            await copy.value
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
         /// The screen is locked while a request waits for the main thread: the clipboard is
         /// neither written nor read behind it.
         @Test(arguments: [ClipboardOperation.copy, .paste])
