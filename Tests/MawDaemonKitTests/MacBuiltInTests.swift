@@ -546,6 +546,27 @@ enum MacBuiltInTests {
             #expect(fixture.clipboard.lock.withLock { fixture.clipboard.reads } == 0)
         }
 
+        /// Interop is switched off before the work of a request to open a file has begun: the
+        /// file is not looked at.
+        @Test func checksNoFileAfterInteropIsSwitchedOff() async throws {
+            let work = HeldWork()
+            let checks = OSAllocatedUnfairLock(initialState: 0)
+            var steps = work.steps
+            steps.checkFile = { _, _ in
+                checks.withLock { $0 += 1 }
+                return .failure(OpenRefusal(.openFailed))
+            }
+            let fixture = Fixture(steps: steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("/mnt/mac/note.txt")))
+            let open = try await work.next()
+            await fixture.switchOff()
+            await open()
+            try fixture.expectSwitchedOff("open: request")
+            #expect(checks.withLock { $0 } == 0)
+        }
+
         /// Interop is switched off while a request waits for the main thread, on which the
         /// clipboard is used: it is neither written nor read.
         @Test(arguments: [ClipboardOperation.copy, .paste])
