@@ -317,7 +317,7 @@ func awaitExit(
     }
 
     /// In terminal mode the program is the child of a monitor that leads its session, so its
-    /// group is not orphaned: Ctrl-Z stops it, the monitor stops with it, and both continue.
+    /// group is not orphaned: Ctrl-Z stops it, the monitor tells the stop, and it continues.
     /// As the session's leader, the program's group was orphaned, and macOS discarded the
     /// terminal's SIGTSTP. The monitor ends as the program ends.
     @Test func stopsATerminalProgramAtCtrlZAndContinuesIt() async throws {
@@ -395,6 +395,118 @@ func awaitExit(
         await process.finish(grace: .zero)
     }
 
+    /// What becomes of the pipe into which a monitor tells the stops of its program.
+    enum StopsPipe: CaseIterable { case full, withoutReader, copied }
+
+    /// A monitor sees its program's end, and the daemon the monitor's, whatever becomes of the
+    /// pipe: full, when the daemon does not read; without a reader, when the daemon has exited;
+    /// or held open by a program that was starting at the same moment, and so never at its end.
+    @Test(arguments: StopsPipe.allCases)
+    func seesTheEndWhateverBecomesOfThePipe(_ pipe: StopsPipe) async throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(maw_pipe(&ends) == 0)
+        let writer = OwnedDescriptor(ends[1])
+        let reader = OwnedDescriptor(ends[0])
+        switch pipe {
+        case .full:
+            let bytes = [UInt8](repeating: 0, count: 512)
+            try #require(maw_set_nonblocking(ends[1]) == 0)
+            for size in [bytes.count, 1] { while write(ends[1], bytes, size) > 0 {} }
+            try #require(maw_set_blocking(ends[1]) == 0)
+        case .withoutReader: reader.close()
+        case .copied: break
+        }
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        defer { close(primary) }
+        var monitored = maw_monitored_program(pid: 0, stops: ends[1])
+        var child: pid_t = 0
+        let code = withCStrings(["/bin/cat"]) { arguments in
+            withUnsafeMutablePointer(to: &monitored) { monitored in
+                var options = maw_spawn_options()
+                options.path = UnsafePointer(arguments[0])
+                options.argv = arguments
+                options.envp = arguments + 1
+                (options.stdin_fd, options.stdout_fd) = (secondary, secondary)
+                options.stderr_fd = secondary
+                options.controlling_terminal = 1
+                options.inherited_fd = -1
+                options.monitored_program = monitored
+                var stage = MAW_SPAWN_STAGE_FORK
+                var fallbackError: Int32 = 0
+                return maw_spawn(&options, &child, &stage, &fallbackError)
+            }
+        }
+        close(secondary)
+        try #require(code == 0)
+        let monitor = child
+        let process = MacProgramProcess(
+            pid: monitored.pid, child: monitor, terminal: true,
+            stops: pipe == .copied ? reader : nil)
+        let stops = Stops(process)
+        let calls = Self.systemCalls(monitor)
+        process.send(.stop)
+        // The monitor has waited for the stop; what it does next is the write to the pipe.
+        #expect(await stops.wait { Self.systemCalls(monitor) > calls })
+        process.send(.kill)
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Ended by the test, so that the monitor does not outlive it.
+        if !ended { kill(monitor, SIGKILL) }
+        #expect(ended, "the end was not seen within ten seconds")
+        #expect(stops.exit.withLock { $0 } == .signaled(.kill, macNumber: SIGKILL))
+        await process.finish(grace: .zero)
+        withExtendedLifetime((reader, writer)) {}
+    }
+
+    /// The monitor holds the pipe and nothing else, such as the terminal, whose end it would
+    /// hold up, and the program does not get the pipe.
+    @Test func givesThePipeToTheMonitorAlone() async throws {
+        let process = try startCatInATerminal()
+        let stops = Stops(process)
+        #expect(Self.descriptors(process.pid) == [0, 1, 2])
+        // It closes the others while the program starts.
+        #expect(await stops.wait { Self.descriptors(process.child).count == 1 })
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        await process.finish(grace: .zero)
+    }
+
+    /// The descriptors that process `pid` has open.
+    static func descriptors(_ pid: pid_t) -> [Int32] {
+        var list = [proc_fdinfo](repeating: proc_fdinfo(), count: 4_096)
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
+        return list.prefix(Int(size) / stride).map(\.proc_fd).sorted()
+    }
+
+    /// The system calls that process `pid` has made.
+    static func systemCalls(_ pid: pid_t) -> Int32 {
+        var info = proc_taskinfo()
+        let size = Int32(MemoryLayout<proc_taskinfo>.size)
+        return proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size
+            ? info.pti_syscalls_unix : 0
+    }
+
+    /// Another process stopped the monitor itself, which then sees nothing. `finish` returns all
+    /// the same, and leaves no monitor behind.
+    @Test func finishesAProgramWhoseMonitorIsStopped() async throws {
+        let process = try startCatInATerminal()
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        let stops = Stops(process)
+        // Until then it holds copies of the descriptors of every test in this process.
+        #expect(await stops.wait { Self.descriptors(process.child).count == 1 })
+        kill(process.child, SIGSTOP)
+        Task {
+            await process.finish(grace: .zero)
+            finished.withLock { $0 = true }
+        }
+        let inTime = await stops.wait { finished.withLock { $0 } }
+        if !inTime { kill(process.child, SIGCONT) }
+        #expect(inTime, "`finish` had not returned after ten seconds")
+        #expect(kill(process.child, 0) != 0)
+    }
+
     /// A terminal program that is stopped when it is ended leaves nothing behind. Its monitor
     /// had stopped with it and did not see its end, so `finish` never returned. In every
     /// second round, `finish` begins while the stop is still on its way to the monitor.
@@ -413,8 +525,8 @@ func awaitExit(
             }
             let inTime = await stops.wait { finished.withLock { $0 } }
             if !inTime {
-                // Continued by the test, so that the monitor does not outlive it.
-                kill(process.child, SIGCONT)
+                // Ended by the test, so that the monitor does not outlive it.
+                kill(process.child, SIGKILL)
                 _ = await stops.wait { finished.withLock { $0 } }
             }
             try #require(inTime, "round \(round): `finish` had not returned after ten seconds")
@@ -422,8 +534,8 @@ func awaitExit(
         }
     }
 
-    /// Within the grace, the monitor of a stopped program goes on and reports how the program
-    /// ended, long before the grace has passed.
+    /// The monitor of a stopped program reports how the program ended, long before the grace
+    /// has passed.
     @Test func reportsTheEndOfAStoppedTerminalProgramWithinTheGrace() async throws {
         let process = try startCatInATerminal()
         let stops = Stops(process)
@@ -438,8 +550,8 @@ func awaitExit(
         await process.finish(grace: .zero)
     }
 
-    /// Another process on the Mac ended a terminal program that was stopped. Its monitor had
-    /// stopped with it, and once `finish` continues the monitor, it reports that end.
+    /// Another process on the Mac ended a terminal program that was stopped, before `finish`
+    /// came. Its monitor reports that end, and not one of `finish`'s signals.
     @Test func reportsHowAnotherProcessEndedAStoppedTerminalProgram() async throws {
         let process = try startCatInATerminal()
         let stops = Stops(process)
@@ -732,8 +844,8 @@ func awaitExit(
         await process.finish(grace: .milliseconds(100))
     }
 
-    /// Once the daemon has exited, nothing continues the monitor of a program that was stopped,
-    /// so the guard ends it too. It stayed behind, stopped, with the program's zombie.
+    /// Once the daemon has exited, the guard ends a program that is stopped, and its monitor ends
+    /// with it. The monitor had stopped too, and stayed behind with the program's zombie.
     @Test func leavesNoMonitorOfAStoppedProgramBehind() async throws {
         let process = try MacProgramProcessTests().startCatInATerminal()
         let stops = MacProgramProcessTests.Stops(process)
@@ -743,8 +855,8 @@ func awaitExit(
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
         link.close()
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
-        // Continued by the test, so that the monitor does not outlive it.
-        if !ended { kill(process.child, SIGCONT) }
+        // Ended by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGKILL) }
         await process.finish(grace: .zero)
         #expect(ended, "the monitor had not ended after ten seconds")
     }

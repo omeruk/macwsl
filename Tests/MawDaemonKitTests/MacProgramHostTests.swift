@@ -1021,8 +1021,8 @@ enum MacProgramHostTests {
             case .machineStopped: await host.stop()
             }
             let ended = monitor.wait(within: .seconds(5))
-            // Continued by the test, so that the monitor does not outlive it.
-            if !ended { kill(monitor.pid, SIGCONT) }
+            // Ended by the test, so that the monitor does not outlive it.
+            if !ended { kill(monitor.pid, SIGKILL) }
             #expect(ended, "the monitor had not ended after five seconds")
             _ = try await events.first { $0.contains(": mac: sh uid 1000 pid ") }
             if end != .machineStopped {
@@ -1062,18 +1062,19 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
-        /// The guard hears of a program in a terminal and of its monitor, which it ends as well,
-        /// and forgets both once they have been reaped.
-        @Test func recordsAProgramInATerminalAndItsMonitorWithTheGuard() async throws {
+        /// The guard hears of a program in a terminal, and not of its monitor, which ends with
+        /// it, and forgets the program once it has been reaped.
+        @Test func recordsAProgramInATerminalWithTheGuard() async throws {
             var ends: [Int32] = [-1, -1]
             try #require(maw_pipe(&ends) == 0)
             _ = maw_suppress_sigpipe(ends[1])
             let writer = ends[1]
             let agent = FakeAgent()
+            let events = StopEvents()
             let activity = MachineActivity()
             let host = Self.host(
                 agent, programGuard: MacProgramGuardLink(launch: { OwnedDescriptor(writer) }),
-                activity: activity)
+                log: events.log, activity: activity)
             await host.start()
             defer { Task { await host.stop() } }
             try agent.send(.macStart(Self.inATerminal(["/usr/bin/true"])))
@@ -1088,8 +1089,9 @@ enum MacProgramHostTests {
             let lines = MacProgramGuardTests().drain(ends[0]).split(separator: "\n")
             let added = lines.filter { $0.hasPrefix("add ") }.map { $0.split(separator: " ")[1] }
             let removed = lines.filter { $0.hasPrefix("remove ") }.map { $0.dropFirst(7) }
-            #expect(added.count == 2)
-            #expect(Set(added) == Set(removed))
+            let logged = try await events.first { $0.contains(": mac: true uid 1000 pid ") }
+            #expect(added.count == 1 && added == removed)
+            #expect(logged.contains(" pid \(added.first ?? "none") ran "))
             withExtendedLifetime(streams) {}
         }
 

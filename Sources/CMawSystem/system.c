@@ -238,13 +238,19 @@ struct spawn_failure {
 
 #if defined(__APPLE__)
 // The monitor of `monitored_program`, with every signal blocked: async-signal-safe calls only.
-__attribute__((noreturn)) static void monitor_program(pid_t program, int report, int limit) {
+// It never stops with its program: macOS wakes only a parent that is not stopped itself, for
+// each stop of its child and for its end.
+__attribute__((noreturn)) static void monitor_program(pid_t program, int stops, int report,
+                                                      int limit) {
     struct spawn_failure record = {SPAWN_RECORD_PROGRAM, (int)program};
     while (write(report, &record, sizeof record) < 0 && errno == EINTR) {
     }
     for (int fd = 0; fd < limit; fd++) {
-        close(fd);
+        if (fd != stops) {
+            close(fd);
+        }
     }
+    maw_set_nonblocking(stops);
     siginfo_t info;
     for (;;) {
         if (waitid(P_PID, (id_t)program, &info, WEXITED | WSTOPPED) < 0) {
@@ -252,7 +258,7 @@ __attribute__((noreturn)) static void monitor_program(pid_t program, int report,
                 _exit(255);
             }
         } else if (info.si_code == CLD_STOPPED) {
-            kill(getpid(), SIGSTOP); // for the daemon's waitid; the daemon continues both
+            (void)write(stops, "", 1); // a pipe that is full or has no reader takes nothing
         } else if (info.si_code == CLD_EXITED) {
             _exit(info.si_status);
         } else if (info.si_code != CLD_CONTINUED) {
@@ -295,7 +301,8 @@ __attribute__((noreturn)) static void spawn_child(const maw_spawn_options *optio
                 goto fail;
             }
             if (program > 0) {
-                monitor_program(program, report, descriptor_limit);
+                monitor_program(program, options->monitored_program->stops, report,
+                                descriptor_limit);
             }
             // SIGTTOU is blocked, so the group takes the foreground from the background.
             if (setpgid(0, 0) < 0 || tcsetpgrp(options->stdin_fd, getpid()) < 0) {
@@ -449,7 +456,7 @@ int maw_spawn(const maw_spawn_options *options, pid_t *pid, maw_spawn_stage *sta
         }
         if (count == (ssize_t)sizeof failure && failure.stage == SPAWN_RECORD_PROGRAM) {
             if (options->monitored_program != NULL) {
-                *options->monitored_program = (pid_t)failure.error;
+                options->monitored_program->pid = (pid_t)failure.error;
             }
             continue;
         }

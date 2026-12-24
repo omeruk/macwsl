@@ -7,8 +7,8 @@ import MawProtocol
 ///
 /// The daemon starts `mawd guard-mac-programs` before its first Mac program, in a session of
 /// its own, with a pipe as its standard input and `/dev/null` as its standard output and
-/// error, and no other descriptor. It writes a line to the pipe for each program or monitor started
-/// (`add <pid> <seconds> <microseconds>`, its start time) and each that has been
+/// error, and no other descriptor. It writes one line to the pipe for each program that starts
+/// (`add <pid> <seconds> <microseconds>`, the program's start time) and each that has been
 /// reaped (`remove <pid>`). When the pipe reaches its end, because the daemon exited, the guard
 /// sends SIGHUP to the process group of each recorded program whose start time still matches,
 /// waits up to `grace`, sends SIGKILL to the groups that still have members, and exits.
@@ -131,17 +131,17 @@ public final class MacProgramGuardLink: @unchecked Sendable {
         }
     }
 
-    /// Records a program that has started, and its monitor. Returns false if the guard could not
-    /// be started, in which case the caller must not start more programs.
+    /// Records a program that has started. Its monitor, if it has one, ends with it. Returns
+    /// false if the guard could not be started, in which case the caller must not start more
+    /// programs.
     @discardableResult
     public func add(_ process: MacProgramProcess) -> Bool {
         lock.withLock {
-            Set([process.pid, process.child]).allSatisfy { pid in
-                var (seconds, microseconds) = process.startTime
-                if pid != process.pid { _ = maw_process_start_time(pid, &seconds, &microseconds) }
-                records[pid] = MacProgramGuard.Record(seconds: seconds, microseconds: microseconds)
-                return send("add \(pid) \(seconds) \(microseconds)\n")
-            }
+            records[process.pid] = MacProgramGuard.Record(
+                seconds: process.startTime.seconds, microseconds: process.startTime.microseconds)
+            return send(
+                "add \(process.pid) \(process.startTime.seconds) \(process.startTime.microseconds)\n"
+            )
         }
     }
 

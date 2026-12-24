@@ -19,6 +19,15 @@
 extern "C" {
 #endif
 
+/// macOS: a program that `maw_spawn` starts with a monitor.
+typedef struct maw_monitored_program {
+    /// Set by `maw_spawn`: the program's process ID.
+    pid_t pid;
+    /// The write end of a pipe, into which the monitor writes one byte each time the program
+    /// stops. The monitor makes it nonblocking, so that a full pipe does not hold it up.
+    int stops;
+} maw_monitored_program;
+
 /// What `maw_spawn` does in the child before `execve`.
 typedef struct maw_spawn_options {
     /// The executable's path. The caller has already searched PATH.
@@ -49,12 +58,12 @@ typedef struct maw_spawn_options {
     /// A descriptor that the child gets as descriptor 3, not close-on-exec, or -1 for none.
     /// Every other descriptor above 2 is closed on exec.
     int inherited_fd;
-    /// macOS, with `controlling_terminal`: NULL, or where to store the program's process ID.
-    /// The session's leader then stays as a monitor, and the program is its child, leading a
-    /// process group of its own in the terminal's foreground: a group that is not orphaned,
-    /// so that the terminal's stop signals reach it. The monitor holds no descriptor, stops
-    /// when the program stops, and ends as it ends.
-    pid_t *monitored_program;
+    /// macOS, with `controlling_terminal`: NULL, or a program to monitor. The session's leader
+    /// then stays as its monitor, and the program is its child, leading a process group of its
+    /// own in the terminal's foreground: a group that is not orphaned, so that the terminal's
+    /// stop signals reach it. The monitor holds only `stops`, never stops, and ends as the
+    /// program ends.
+    maw_monitored_program *monitored_program;
 } maw_spawn_options;
 
 /// The step at which a failed `maw_spawn` stopped.
