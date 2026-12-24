@@ -162,6 +162,55 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).contains("second"))
     }
 
+    /// What someone puts in place of a running machine's log does not become the older log, but
+    /// makes way for the new one.
+    @Test(arguments: ["link", "pipe", "file"])
+    func keepsTheOlderLogWhenSomethingElseHasItsName(_ other: String) throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let older = directory.file("test-console.log.1")
+        let target = directory.file("target")
+        try Data("long ago\n".utf8).write(to: older)
+        try Data("of someone else\n".utf8).write(to: target)
+        let console = try Console(logURL: log, rotationSize: 100)
+        console.note(String(repeating: "x", count: 120))
+        try FileManager.default.removeItem(at: log)
+        switch other {
+        case "link":
+            try FileManager.default.createSymbolicLink(at: log, withDestinationURL: target)
+        case "pipe": try #require(mkfifo(log.path(percentEncoded: false), 0o600) == 0)
+        default: try Data("of someone else\n".utf8).write(to: log)
+        }
+        console.note("second")
+        console.closeGuestSide()
+
+        // A pipe with the older log's name would hold the test that reads it.
+        let kind = try FileManager.default.attributesOfItem(
+            atPath: older.path(percentEncoded: false))[.type]
+        try #require(kind as? FileAttributeType == .typeRegular)
+        #expect(contents(older) == "long ago\n")
+        #expect(contents(target) == "of someone else\n")
+        #expect(contents(log).hasSuffix("second\n"))
+    }
+
+    /// A folder cannot make way: nothing is logged until it is gone. It does not become the
+    /// older log either, which no later log could replace.
+    @Test func leavesAFolderWithTheNameOfTheLog() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let older = directory.file("test-console.log.1")
+        let console = try Console(logURL: log, rotationSize: 100)
+        console.note(String(repeating: "x", count: 120))
+        try FileManager.default.removeItem(at: log)
+        try FileManager.default.createDirectory(at: log, withIntermediateDirectories: false)
+        console.note("second")
+        #expect(!FileManager.default.fileExists(atPath: older.path(percentEncoded: false)))
+        try FileManager.default.removeItem(at: log)
+        console.note("third")
+        console.closeGuestSide()
+        #expect(contents(log).hasSuffix("third\n"))
+    }
+
     /// A folder has the name of the new file, or of the older one: what is there stays, nothing
     /// is added, and the first output after the folder is gone begins the new log.
     @Test(arguments: ["test-console.log.new", "test-console.log.1"])
@@ -268,6 +317,28 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         let written = try FileManager.default.contentsOfDirectory(
             atPath: elsewhere.path(percentEncoded: false))
         #expect(written.isEmpty)
+    }
+
+    /// The same while a machine runs: nothing behind the link is written or deleted.
+    @Test func touchesNothingBehindALinkThatReplacesTheDirectory() throws {
+        let directory = try TemporaryDirectory()
+        let install = directory.file(MawPaths.installLogDirectoryName)
+        let console = try Console(
+            logURL: install.appending(path: "test-console.log"), rotationSize: 100)
+        console.note(String(repeating: "x", count: 120))
+        let elsewhere = directory.file("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: false)
+        let foreign = elsewhere.appending(path: "test-console.log.new")
+        try Data("of someone else\n".utf8).write(to: foreign)
+        try FileManager.default.removeItem(at: install)
+        try FileManager.default.createSymbolicLink(at: install, withDestinationURL: elsewhere)
+        console.note("second")
+        console.closeGuestSide()
+
+        #expect(contents(foreign) == "of someone else\n")
+        let names = try FileManager.default.contentsOfDirectory(
+            atPath: elsewhere.path(percentEncoded: false))
+        #expect(names == ["test-console.log.new"])
     }
 
     /// The log directory itself may be a link: its owner may keep the logs elsewhere.
