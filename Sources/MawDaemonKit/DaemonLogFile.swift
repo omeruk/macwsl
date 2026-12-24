@@ -91,7 +91,7 @@
         /// both files stay as they are.
         private func rotate(_ path: String, mode: mode_t) -> SystemError? {
             let older = MawPaths.olderLogFile(of: file).path(percentEncoded: false)
-            let begun = path + ".new"
+            let begun = MawPaths.newLogFile(of: file).path(percentEncoded: false)
             // A rotation that was interrupted has left one.
             unlink(begun)
             let new = openNew(begun, mode)

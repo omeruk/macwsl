@@ -142,17 +142,23 @@ public struct MawPaths: Sendable, Equatable {
         log.appendingPathExtension("1")
     }
 
+    /// `<log>.new`, under which the new file of a full log begins. Only a rotation that was
+    /// interrupted leaves one.
+    public static func newLogFile(of log: URL) -> URL {
+        log.appendingPathExtension("new")
+    }
+
     /// Every log that belongs to the distribution `name` alone, which `maw --unregister`
     /// deletes: its console log, its provisioning log, and the console log of its last
-    /// export, then the older file of each. `Installer.reservedNames` keeps the first from
-    /// being one of maw's own logs.
+    /// export, then the older file of each and its new one. `Installer.reservedNames` keeps
+    /// the first from being one of maw's own logs.
     public static func distributionLogFiles(for name: DistroName, in logDirectory: URL) -> [URL] {
         let logs = [
             consoleLogFile(forMachineNamed: name.rawValue, in: logDirectory),
             installLogFile(for: name, in: logDirectory),
             exportLogFile(for: name, in: logDirectory),
         ]
-        return logs + logs.map(olderLogFile)
+        return logs + logs.map(olderLogFile) + logs.map(newLogFile)
     }
 
     /// `~/Library/Application Support/maw/kernel`, holding the guest kernel and initramfs.
