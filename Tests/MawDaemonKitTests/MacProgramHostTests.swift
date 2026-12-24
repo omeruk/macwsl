@@ -947,6 +947,41 @@ enum MacProgramHostTests {
             for stream in streams { stream.close() }
         }
 
+        /// macOS reports a stop that comes during `exec` twice, and a client that heard of both
+        /// stopped once more right after `fg`. Here another process on the Mac continues the
+        /// program and stops it again: the client, which has not continued it, hears of nothing.
+        @Test func tellsAStopOnceUntilTheClientContinuesTheProgram() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let pipe = try ProgramPipe()
+            let script = "echo pid $$ > \"$0\"; read line"
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let program = try #require(
+                pipe.watchProcess(within: Self.patience), "the program did not name itself")
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+            // Several times, since the daemon can miss a stop that is over so soon.
+            for _ in 1...100 {
+                kill(program.pid, SIGCONT)
+                kill(program.pid, SIGSTOP)
+            }
+            // However late the daemon sees these, the client hears of one more stop, not of two.
+            try agent.send(.macSignal(id: 1, signal: .cont))
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+            try agent.send(.macSignal(id: 1, signal: .kill))
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.kill)))
+            withExtendedLifetime(streams) {}
+        }
+
         /// What ends a program from outside.
         enum End: CaseIterable { case switchedOff, clientEnded, machineStopped }
 

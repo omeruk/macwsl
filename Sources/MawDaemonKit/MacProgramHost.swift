@@ -91,6 +91,7 @@
             var startedAt = ContinuousClock.now
             var exit: MacProgramExit?
             var reported = false
+            var stopIsTold = false
             var ended = false
             var isBeingReaped = false
             var reaped = false
@@ -306,6 +307,7 @@
             case .macStart(let start):
                 await begin(start, on: link)
             case .macSignal(let id, let signal):
+                if signal == .cont { programs[id]?.stopIsTold = false }
                 programs[id]?.process?.send(signal)
             case .macResize(let id, let size):
                 // Once started, through the process's copy: the relay closes its descriptor.
@@ -628,8 +630,10 @@
         // What is told late may concern a program that is forgotten, whose number another has.
 
         /// The program stopped, as by Ctrl-Z: the client stops too, as a Linux program would.
+        /// Told once until the client continues it, since macOS reports a stop in `exec` twice.
         private func stopped(_ id: UInt32, _ program: Program) {
-            guard programs[id] === program, program.exit == nil else { return }
+            guard programs[id] === program, program.exit == nil, !program.stopIsTold else { return }
+            program.stopIsTold = true
             program.link.send(.control(.macStopped(id: id)))
         }
 
