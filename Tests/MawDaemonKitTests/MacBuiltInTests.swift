@@ -580,6 +580,35 @@ enum MacBuiltInTests {
             withExtendedLifetime(stream) {}
         }
 
+        /// A number belongs to one program or request at a time. A second one that got it would
+        /// take the first off the list, out of the reach of the switch and of the limit of 64.
+        @Test(arguments: [MacProgram.named("/bin/cat"), .clipboard(.copy)])
+        func refusesANumberThatIsInUse(_ first: MacProgram) async throws {
+            let work = HeldWork()
+            let fixture = Fixture(steps: work.steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(first))
+            // A request waits for its held work, and a program for its streams.
+            if !first.isBuiltIn {
+                guard case .macAccepted(1, _) = try fixture.agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+            }
+            for second in [MacProgram.named("/usr/bin/true"), .clipboard(.paste)] {
+                try fixture.agent.send(Self.request(second))
+                try #require(
+                    try fixture.agent.next()
+                        == .macRefused(id: 1, refusal: .invalidRequest, reason: nil))
+            }
+            #expect(await fixture.host.programCount == 1)
+            await fixture.switchOff()
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
+        }
+
         /// Another agent may use a number again once its request was refused. The first one's
         /// work, which ends only then, must not take the second one off the list, where the next
         /// switch-off finds it: its text would reach the clipboard after all.
