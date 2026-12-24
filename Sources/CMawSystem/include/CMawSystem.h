@@ -143,7 +143,9 @@ char *const *maw_environment(void);
 
 #if defined(__APPLE__)
 /// Opens the primary side of a new pseudo-terminal with `open_ptmx(flags)`, such as
-/// `posix_openpt`. Returns the descriptor, or -1 with errno set.
+/// `posix_openpt`. Returns the descriptor, or -1 with errno set. macOS now and then refuses an
+/// opening only because it meets another one, or a close, with ENXIO or with -6, an error of
+/// the kernel's own: such a refusal is followed by another try, until the fifth is reported.
 int maw_open_ptmx(int flags, int (*open_ptmx)(int flags));
 #endif
 

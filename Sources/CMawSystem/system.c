@@ -159,8 +159,21 @@ ssize_t maw_send(int fd, const void *buffer, size_t count) {
 // MARK: Terminals
 
 #if defined(__APPLE__)
+// The kernel's EREDRIVEOPEN, which its headers keep from programs.
+#define REDRIVE_OPEN (-6)
+
+// The kernel chooses the number of a new terminal, and takes it only later, with no lock held in
+// between (ptmx_clone and ptmx_get_ioctl in bsd/kern/tty_ptmx.c). It refuses the opening with
+// REDRIVE_OPEN, after tries of its own, when another one has taken the number meanwhile, and with
+// ENXIO when it chose the number after a full table that, after a close, no longer has to grow.
+// ENXIO is its answer at the Mac's limit of terminals too.
 int maw_open_ptmx(int flags, int (*open_ptmx)(int flags)) {
-    return open_ptmx(flags);
+    for (int refusals = 1;; refusals++) {
+        int primary = open_ptmx(flags);
+        if (primary >= 0 || (errno != REDRIVE_OPEN && errno != ENXIO) || refusals == 5) {
+            return primary;
+        }
+    }
 }
 #endif
 

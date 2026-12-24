@@ -58,8 +58,10 @@ a preview of SwiftTerm 2.0, with API changes.
 
 `App/MawTerminalKit/Package.swift` declares `.package(name: "maw", path: "../..")`, and the
 `MawTerminalKit` target uses the root package's library products `MawClient`, `MawXPC`,
-`MawCore`, and `MawProtocol`, which phase 11b exported for it. The app links no other root
-module.
+`MawCore`, and `MawProtocol`, which phase 11b exported for it, and since phase 12b `CMawSystem`,
+whose `maw_open_ptmx` opens the pseudo-terminal of a local shell as it does for the daemon's
+programs, with another try when macOS refuses one that met another opening. The app links no
+other root module.
 
 - **The name.** SwiftPM derives a path dependency's identity from the directory's name, not from
   the manifest's `name`. With `.package(path: "../..")`, the products would have to be named with
