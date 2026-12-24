@@ -115,12 +115,14 @@ extension DaemonServiceTests {
         let logs = distros.home.appending(path: "logs", directoryHint: .isDirectory)
         let removed = [
             "Copy.log", "install/Copy.log", "export/Copy.log", "Copy.log.1",
-            "install/Copy.log.1", "export/Copy.log.1",
+            "install/Copy.log.1", "export/Copy.log.1", "Copy.log.new", "install/Copy.log.new",
+            "export/Copy.log.new",
         ].map { logs.appending(path: $0) }
         let kept = [
             "Copy-2.log", "install/Copy-2.log", "export/Copy-2.log", "Copy-2.log.1",
             "install/Copy-2.log.1", "export/Copy-2.log.1", "mawd.log", "mawd.log.1",
-            "initramfs.log", "initramfs.log.1", "install-Copy.log",
+            "initramfs.log", "initramfs.log.1", "install-Copy.log", "Copy-2.log.new",
+            "mawd.log.new",
         ].map { logs.appending(path: $0) }
         for file in removed + kept {
             try FileManager.default.createDirectory(
