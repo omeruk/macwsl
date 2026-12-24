@@ -283,11 +283,12 @@ func awaitExit(
             }
         }
 
-        /// Waits for `condition` for at most ten seconds, and reads it once more past the
-        /// deadline, so that a test that resumes late still sees what happened meanwhile.
+        /// Looks for `condition` 1,000 times, at least 10 ms apart. It counts its looks and not
+        /// the time: what a test waits for may need a thread of the cooperative pool too, which
+        /// the tests beside it can keep for more than ten seconds (CI 51603749610). Such a delay
+        /// holds up both alike, and counts as one look.
         func wait(for condition: @Sendable () -> Bool) async -> Bool {
-            let deadline = ContinuousClock.now + .seconds(10)
-            while ContinuousClock.now < deadline {
+            for _ in 1...1_000 {
                 if condition() { return true }
                 try? await Task.sleep(for: .milliseconds(10))
             }
