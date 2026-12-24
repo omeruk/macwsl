@@ -350,6 +350,103 @@ func awaitExit(
         #expect(kill(process.child, 0) != 0)
     }
 
+    /// `/bin/cat` in a pseudo-terminal whose primary side only the program's process holds.
+    func startCatInATerminal() throws -> MacProgramProcess {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        defer {
+            close(primary)
+            close(secondary)
+        }
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/cat", arguments: ["/bin/cat"], environment: [],
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        process.setTerminalPrimary(primary)
+        return process
+    }
+
+    /// Whether the kernel's process table has `pid` as stopped.
+    func isStopped(_ pid: pid_t) -> Bool {
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var process = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        return sysctl(&name, 4, &process, &size, nil, 0) == 0 && size > 0
+            && Int32(process.kp_proc.p_stat) == SSTOP
+    }
+
+    /// A program that stops stays stopped until it is continued. In terminal mode its monitor
+    /// goes on, so that it sees what becomes of the program; it stayed stopped as well.
+    @Test(arguments: [false, true])
+    func keepsOnlyTheProgramStopped(inATerminal: Bool) async throws {
+        let pipes = Pipes()
+        let process =
+            inATerminal
+            ? try startCatInATerminal()
+            : try MacProgramProcess.start(launch("/bin/cat", [], pipes: pipes))
+        pipes.closeChildEnds()
+        defer { pipes.closeAll() }
+        let stops = Stops(process)
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        #expect(isStopped(process.pid))
+        let monitorIsStopped = inATerminal && isStopped(process.child)
+        #expect(!monitorIsStopped)
+        // Continued by the test, so that the monitor does not outlive it.
+        if monitorIsStopped { kill(process.child, SIGCONT) }
+        await process.finish(grace: .zero)
+    }
+
+    /// A terminal program that is stopped when it is ended leaves nothing behind. Its monitor
+    /// had stopped with it and did not see its end, so `finish` never returned. In every
+    /// second round, `finish` begins while the stop is still on its way to the monitor.
+    @Test func finishesAStoppedTerminalProgram() async throws {
+        for round in 1...20 {
+            let process = try startCatInATerminal()
+            let stops = Stops(process)
+            process.send(.stop)
+            if round % 2 == 1 {
+                #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+            }
+            let finished = OSAllocatedUnfairLock(initialState: false)
+            Task {
+                await process.finish(grace: .zero)
+                finished.withLock { $0 = true }
+            }
+            let inTime = await stops.wait { finished.withLock { $0 } }
+            if !inTime {
+                // Continued by the test, so that the monitor does not outlive it.
+                kill(process.child, SIGCONT)
+                _ = await stops.wait { finished.withLock { $0 } }
+            }
+            try #require(inTime, "round \(round): `finish` had not returned after ten seconds")
+            #expect(kill(process.child, 0) != 0)
+        }
+    }
+
+    /// A process other than the daemon ends a terminal program that is stopped: its end is
+    /// seen. It was seen only once the daemon had continued the program, because the monitor
+    /// stayed stopped until then. Each of the two stops before the end is told once.
+    @Test func seesTheEndOfAStoppedTerminalProgram() async throws {
+        let process = try startCatInATerminal()
+        let stops = Stops(process)
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        process.send(.cont)
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 2 })
+        kill(process.pid, SIGKILL)
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Continued by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGCONT) }
+        await process.finish(grace: .zero)
+        #expect(ended, "the end was not seen within ten seconds")
+        #expect(stops.count.withLock { $0 } == 2)
+        #expect(process.waitForExit() == .signaled(.kill, macNumber: SIGKILL))
+    }
+
     @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
         let pipes = Pipes()
         let process = try MacProgramProcess.start(launch("/bin/sleep", ["0.3"], pipes: pipes))
@@ -624,6 +721,24 @@ func awaitExit(
         link.close()
         #expect(await awaitExit(of: process) == .signaled(.hup, macNumber: SIGHUP))
         await process.finish(grace: .milliseconds(100))
+    }
+
+    /// Once the daemon has exited, nothing continues the monitor of a program that was stopped:
+    /// when the guard ends the program, the monitor must run, see it, and end as well. It
+    /// stayed behind, stopped, with the program's zombie.
+    @Test func leavesNoMonitorOfAStoppedProgramBehind() async throws {
+        let process = try MacProgramProcessTests().startCatInATerminal()
+        let stops = MacProgramProcessTests.Stops(process)
+        let link = MacProgramGuardLink(launch: Self.inProcessGuard)
+        #expect(link.add(process))
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        link.close()
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Continued by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGCONT) }
+        await process.finish(grace: .zero)
+        #expect(ended, "the monitor had not ended after ten seconds")
     }
 
     @Test func neverSignalsAProcessWhoseStartTimeDiffers() async throws {

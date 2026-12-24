@@ -366,10 +366,12 @@ enum MacProgramHostTests {
         /// A process's exit, watched through kqueue (`EVFILT_PROC`, `NOTE_EXIT`) from the moment
         /// it is made; a process that has exited already counts as exited.
         final class ProcessExit {
+            let pid: pid_t
             private let queue: Int32
             private let gone: Bool
 
             init(_ pid: pid_t) {
+                self.pid = pid
                 queue = kqueue()
                 var change = kevent(
                     ident: UInt(pid), filter: Int16(EVFILT_PROC),
@@ -943,6 +945,60 @@ enum MacProgramHostTests {
             try agent.send(.macSignal(id: 1, signal: .term))
             #expect(try agent.next() == .macExited(id: 1, exit: .signal(.term)))
             for stream in streams { stream.close() }
+        }
+
+        /// What ends a program from outside.
+        enum End: CaseIterable { case switchedOff, clientEnded, machineStopped }
+
+        /// A program in a terminal is stopped, as by Ctrl-Z, when it is ended from outside: its
+        /// exit is reported, and it leaves the list. Its monitor stayed stopped, so the daemon
+        /// counted the program, and kept its machine running, for ever.
+        @Test(arguments: End.allCases)
+        func endsAStoppedProgramInATerminal(_ end: End) async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let activity = MachineActivity()
+            let host = Self.host(agent, enabled: enabled, log: events.log, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let pipe = try ProgramPipe()
+            // The program's parent is its monitor. The program runs no other: macOS can lose a
+            // stop that comes during `exec`.
+            let script = "echo pid $PPID > \"$0\"; read line"
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let monitor = try #require(
+                pipe.watchProcess(within: Self.patience), "the program did not name its parent")
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+
+            switch end {
+            case .switchedOff:
+                enabled.lock.withLock { enabled.on = false }
+                await host.switchedOff()
+            case .clientEnded: try agent.send(.macEnd(id: 1))
+            case .machineStopped: await host.stop()
+            }
+            let ended = monitor.wait(within: .seconds(5))
+            // Continued by the test, so that the monitor does not outlive it.
+            if !ended { kill(monitor.pid, SIGCONT) }
+            #expect(ended, "the monitor had not ended after five seconds")
+            _ = try await events.first { $0.contains(": mac: sh uid 1000 pid ") }
+            if end != .machineStopped {
+                guard case .macExited(1, _) = try agent.next() else {
+                    Issue.record("expected the program's exit")
+                    return
+                }
+            }
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(await host.programCount == 0)
+            withExtendedLifetime(streams) {}
         }
 
         @Test func reportsAProgramThatDoesNotExist() async throws {
