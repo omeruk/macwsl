@@ -3,6 +3,7 @@
     import Foundation
     import MawCore
     import MawProtocol
+    import MawVirtualization
     import MawXPC
     import os
 
@@ -501,12 +502,11 @@
         /// Deletes one of a removed distribution's logs. A log that does not exist is not an
         /// error; one that cannot be deleted is logged and left.
         private func removeLog(_ file: URL, of name: DistroName) {
-            let path = file.path(percentEncoded: false)
-            guard unlink(path) == 0 || errno == ENOENT else {
-                log.error(
-                    "\(name): \(file.lastPathComponent) could not be deleted: "
-                        + SystemError("unlink").description)
-                return
+            do throws(SystemError) {
+                try LogFile.delete(file)
+            } catch {
+                guard error.code != ENOENT else { return }
+                log.error("\(name): \(file.lastPathComponent) could not be deleted: \(error)")
             }
         }
 

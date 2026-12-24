@@ -1102,7 +1102,8 @@ output is not logged. A symbolic link or a named pipe in place of a console's lo
 that no output goes to a link's target and no start waits for a pipe's reader. Only the console's
 own file becomes `<file>.1`: what else has its name when the new file begins makes way for it, and
 a folder keeps the new file from beginning. A link in place of the directory `install` or `export`
-is refused; the log directory itself may be a link.
+is refused, also when a log is to be deleted; the log directory itself may be a link, unless it has
+one of these names.
 
 The daemon does this for `mawd.log` itself (`DaemonLogFile`), because launchd opens the file only
 when it starts the daemon, and never looks at its size:

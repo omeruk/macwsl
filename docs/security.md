@@ -674,16 +674,19 @@ as untrusted input:
   directory, as a guest with a writable share of it, could put something else in place of a log.
   The daemon follows no symbolic link in place of a new file (`followsNoLinkInPlaceOfTheNewFile`),
   of a console's log (`ConsoleTests.writesThroughNoLink`), or of the directories `install` and
-  `export` (`writesIntoNoLinkedDirectory`); the log directory itself may be a link, which it
-  follows, whoever put it there. It waits for no pipe's reader (`putsALogInPlaceOfAPipe`), and
-  refuses what it cannot remove (`refusesWhatCannotBeRemoved`). Only a console's own file becomes
-  its older log (`keepsTheOlderLogWhenSomethingElseHasItsName`). A folder in the way of a new file
-  costs a console's further output, but no machine's start
-  (`startsWithAFullLogWhenNoNewOneCanBegin`). The `mawd.log` that is there when the daemon starts
-  is opened by launchd, not by the daemon. A line that cannot be written, as on a full disk, does
-  not end the daemon, which every running distribution needs (`dropsALineThatCannotBeWritten`).
-  `maw --unregister` deletes a distribution's older logs with the others
-  (`deletesTheLogsOfTheRemovedDistributionOnly`).
+  `export`, neither to write a log (`writesIntoNoLinkedDirectory`,
+  `rotatesInTheDirectoryThatItOpened`) nor to delete one (`deletesNoLogBehindALinkedDirectory`,
+  `removesNoLogBehindALinkedDirectory`). The log directory itself may be a link, unless it has
+  one of these two names; the daemon follows it, whoever put it there. It waits for no pipe's
+  reader (`putsALogInPlaceOfAPipe`), and refuses what it cannot remove
+  (`refusesWhatCannotBeRemoved`). Only a console's own file becomes its older log
+  (`keepsTheOlderLogWhenSomethingElseHasItsName`). A folder in place of a console's log or of its
+  new file costs the console's output, but no machine's start
+  (`startsWhenAFolderHasTheNameOfTheLog`, `startsWithAFullLogWhenNoNewOneCanBegin`). The
+  `mawd.log` that is there when the daemon starts is opened by launchd, not by the daemon. A line
+  that cannot be written, as on a full disk, does not end the daemon, which every running
+  distribution needs (`dropsALineThatCannotBeWritten`). `maw --unregister` deletes a
+  distribution's older logs with the others (`deletesTheLogsOfTheRemovedDistributionOnly`).
 - An installation never writes into an existing entry of `distros/`. It refuses a name under
   which anything is left there, in any case, such as a directory with a disk image but no
   `distro.json` after a partial manual removal, and leaves that entry as it is. It builds the

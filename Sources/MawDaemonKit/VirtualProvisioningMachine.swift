@@ -55,7 +55,7 @@
         /// Starts the machine. Its console log starts afresh: the previous attempt's is removed
         /// first.
         public func boot(disk: URL) async throws(MawError) {
-            try? FileManager.default.removeItem(at: consoleLog)
+            try? LogFile.delete(consoleLog)
             let guest = try GuestFiles(directory: kernelDirectory)
             let configuration = Self.configuration(guest: guest, consoleLog: consoleLog, disk: disk)
             let machine = try VirtualMachineHandle(
