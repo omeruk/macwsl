@@ -147,6 +147,10 @@ char *const *maw_environment(void);
 /// opening only because it meets another one, or a close, with ENXIO or with -6, an error of
 /// the kernel's own: such a refusal is followed by another try, until the fifth is reported.
 int maw_open_ptmx(int flags, int (*open_ptmx)(int flags));
+
+/// `maw_open_pty`, whose primary side `open_ptmx` opens.
+int maw_open_pty_with(
+    int (*open_ptmx)(int flags), int *primary, int *secondary, uint16_t rows, uint16_t columns);
 #endif
 
 /// Opens a pseudo-terminal pair with the given window size. Both descriptors are close-on-exec,

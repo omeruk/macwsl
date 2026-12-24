@@ -175,12 +175,16 @@ int maw_open_ptmx(int flags, int (*open_ptmx)(int flags)) {
         }
     }
 }
-#endif
 
 int maw_open_pty(int *primary, int *secondary, uint16_t rows, uint16_t columns) {
-#if defined(__APPLE__)
-    int p = maw_open_ptmx(O_RDWR | O_NOCTTY, posix_openpt);
+    return maw_open_pty_with(posix_openpt, primary, secondary, rows, columns);
+}
+
+int maw_open_pty_with(
+    int (*open_ptmx)(int flags), int *primary, int *secondary, uint16_t rows, uint16_t columns) {
+    int p = maw_open_ptmx(O_RDWR | O_NOCTTY, open_ptmx);
 #else
+int maw_open_pty(int *primary, int *secondary, uint16_t rows, uint16_t columns) {
     int p = posix_openpt(O_RDWR | O_NOCTTY);
 #endif
     if (p < 0) {
