@@ -244,6 +244,32 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).contains("first"))
     }
 
+    /// A link in place of a directory that maw makes in the log directory leads no log away.
+    @Test(arguments: [MawPaths.installLogDirectoryName, MawPaths.exportLogDirectoryName])
+    func writesIntoNoLinkedDirectory(_ name: String) throws {
+        let directory = try TemporaryDirectory()
+        let elsewhere = directory.file("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(
+            at: directory.file(name), withDestinationURL: elsewhere)
+        let log = directory.file(name).appending(path: "test-console.log")
+        #expect(throws: MawError.self) { try Console(logURL: log).note("first") }
+        let written = try FileManager.default.contentsOfDirectory(
+            atPath: elsewhere.path(percentEncoded: false))
+        #expect(written.isEmpty)
+    }
+
+    /// The log directory itself may be a link: its owner may keep the logs elsewhere.
+    @Test func writesIntoALinkedLogDirectory() throws {
+        let directory = try TemporaryDirectory()
+        let elsewhere = directory.file("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: false)
+        let logs = directory.file("logs")
+        try FileManager.default.createSymbolicLink(at: logs, withDestinationURL: elsewhere)
+        try Console(logURL: logs.appending(path: "test-console.log")).note("first")
+        #expect(contents(elsewhere.appending(path: "test-console.log")).contains("first"))
+    }
+
     /// A folder has the older file's name, so that a link in place of the log cannot be set
     /// aside: the log is refused, and what the link leads to stays as it is.
     @Test func refusesALinkThatCannotBeSetAside() throws {
