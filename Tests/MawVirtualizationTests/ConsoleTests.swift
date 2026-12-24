@@ -186,15 +186,38 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).contains("third") && !contents(log).contains("xxxx"))
     }
 
+    /// The same when a machine starts with a full log: it starts, and the log stays as it is
+    /// until the folder is gone.
+    @Test(arguments: ["test-console.log.new", "test-console.log.1"])
+    func startsWithAFullLogWhenNoNewOneCanBegin(_ folder: String) throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let blocker = directory.file(folder)
+        let full = String(repeating: "x", count: 120)
+        try Data(full.utf8).write(to: log)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: false)
+        let console = try Console(logURL: log, rotationSize: 100)
+        console.note("first")
+        #expect(contents(log) == full)
+        try FileManager.default.removeItem(at: blocker)
+        console.note("second")
+        console.closeGuestSide()
+        #expect(contents(directory.file("test-console.log.1")) == full)
+        #expect(contents(log).contains("second"))
+    }
+
     /// Whoever can write in the log directory can put a link in place of a log, or of the new
-    /// file of a rotation. A console writes through neither.
+    /// file of a rotation. A console writes through neither, and the older log stays.
     @Test func writesThroughNoLink() throws {
         let directory = try TemporaryDirectory()
         let log = directory.file("test-console.log")
+        let older = directory.file("test-console.log.1")
         let target = directory.file("target")
         try Data("of someone else\n".utf8).write(to: target)
+        try Data("long ago\n".utf8).write(to: older)
         try FileManager.default.createSymbolicLink(at: log, withDestinationURL: target)
         let console = try Console(logURL: log, rotationSize: 100)
+        #expect(contents(older) == "long ago\n")
         try FileManager.default.createSymbolicLink(
             at: directory.file("test-console.log.new"), withDestinationURL: target)
         console.note(String(repeating: "x", count: 120))
@@ -202,8 +225,23 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         console.closeGuestSide()
 
         #expect(contents(target) == "of someone else\n")
-        #expect(contents(directory.file("test-console.log.1")).contains("xxxx"))
+        #expect(contents(older).contains("xxxx"))
         #expect(contents(log).contains("second"))
+    }
+
+    /// A named pipe in place of a log would hold the machine's start until someone reads it.
+    /// This one has a reader, so that the test itself never waits.
+    @Test func putsALogInPlaceOfAPipe() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let path = log.path(percentEncoded: false)
+        try #require(mkfifo(path, 0o600) == 0)
+        let reader = open(path, O_RDONLY | O_NONBLOCK)
+        defer { close(reader) }
+        let console = try Console(logURL: log)
+        console.note("first")
+        console.closeGuestSide()
+        #expect(contents(log).contains("first"))
     }
 
     /// A folder has the older file's name, so that a link in place of the log cannot be set
