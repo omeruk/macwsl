@@ -142,6 +142,35 @@ extension DaemonServiceTests {
         }
     }
 
+    /// A link in place of a directory that maw makes in the log directory: what is behind it
+    /// stays, and the distribution's other logs go.
+    @Test func deletesNoLogBehindALinkedDirectory() async throws {
+        let distros = try TemporaryStore()
+        try distros.install("Copy")
+        let logs = distros.home.appending(path: "logs", directoryHint: .isDirectory)
+        let elsewhere = distros.home.appending(path: "elsewhere", directoryHint: .isDirectory)
+        for directory in [logs.appending(path: "export"), elsewhere] {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+        }
+        try FileManager.default.createSymbolicLink(
+            at: logs.appending(path: "install"), withDestinationURL: elsewhere)
+        let removed = ["Copy.log", "export/Copy.log"].map { logs.appending(path: $0) }
+        let kept = ["Copy.log", "Copy.log.1", "Copy.log.new"].map { elsewhere.appending(path: $0) }
+        for file in removed + kept { try Data("log\n".utf8).write(to: file) }
+        let daemon = Daemon(store: distros.store, logDirectory: logs)
+        let client = try await daemon.connect()
+        defer { client.close() }
+
+        _ = try await client.unregister(Self.name("copy"))
+        for file in removed {
+            #expect(!FileManager.default.fileExists(atPath: file.path), "\(file.path)")
+        }
+        for file in kept {
+            #expect(FileManager.default.fileExists(atPath: file.path), "\(file.path)")
+        }
+    }
+
     /// Only installed distributions are removed: a directory without `distro.json` stays, as
     /// `distributionDirectoryExists` promises.
     @Test func refusesANameThatIsNotInstalledAndChangesNothing() async throws {

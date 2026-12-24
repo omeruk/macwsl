@@ -211,6 +211,22 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).hasSuffix("third\n"))
     }
 
+    /// The same when a machine starts: it starts, and logs nothing until the folder is gone.
+    @Test func startsWhenAFolderHasTheNameOfTheLog() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        try FileManager.default.createDirectory(at: log, withIntermediateDirectories: false)
+        let console = try Console(logURL: log)
+        console.note("first")
+        let names = try FileManager.default.contentsOfDirectory(
+            atPath: log.deletingLastPathComponent().path(percentEncoded: false))
+        #expect(names == ["test-console.log"])
+        try FileManager.default.removeItem(at: log)
+        console.note("second")
+        console.closeGuestSide()
+        #expect(contents(log).hasPrefix("[mawd] ") && contents(log).hasSuffix("second\n"))
+    }
+
     /// A folder has the name of the new file, or of the older one: what is there stays, nothing
     /// is added, and the first output after the folder is gone begins the new log.
     @Test(arguments: ["test-console.log.new", "test-console.log.1"])
@@ -339,6 +355,44 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         let names = try FileManager.default.contentsOfDirectory(
             atPath: elsewhere.path(percentEncoded: false))
         #expect(names == ["test-console.log.new"])
+    }
+
+    /// The same at every moment of a rotation, while a link and the directory keep changing
+    /// places: the rotation ends in the directory in which it began, also if it fails, as
+    /// here through a folder with the older log's name.
+    @Test(arguments: [false, true]) func rotatesInTheDirectoryThatItOpened(fails: Bool) throws {
+        let directory = try TemporaryDirectory()
+        let install = directory.file(MawPaths.installLogDirectoryName)
+        let elsewhere = directory.file("elsewhere")
+        let link = directory.file("link")
+        let blocker = install.appending(path: "test-console.log.1")
+        for made in [install, elsewhere] + (fails ? [blocker] : []) {
+            try FileManager.default.createDirectory(at: made, withIntermediateDirectories: false)
+        }
+        let foreign = ["test-console.log", "test-console.log.new"].map {
+            elsewhere.appending(path: $0)
+        }
+        for file in foreign { try Data(file.lastPathComponent.utf8).write(to: file) }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
+        let console = try Console(
+            logURL: install.appending(path: "test-console.log"), rotationSize: 1)
+        let isSwapping = OSAllocatedUnfairLock(initialState: true)
+        let ended = DispatchSemaphore(value: 0)
+        let (path, other) = (install.path, link.path)
+        try #require(renamex_np(path, other, UInt32(RENAME_SWAP)) == 0)
+        Thread {
+            while isSwapping.withLock({ $0 }) { renamex_np(path, other, UInt32(RENAME_SWAP)) }
+            ended.signal()
+        }.start()
+        for _ in 1...500 { console.note("one rotation") }
+        isSwapping.withLock { $0 = false }
+        #expect(ended.wait(timeout: .now() + 30) == .success)
+        console.closeGuestSide()
+
+        for file in foreign { #expect(contents(file) == file.lastPathComponent) }
+        let names = try FileManager.default.contentsOfDirectory(
+            atPath: elsewhere.path(percentEncoded: false))
+        #expect(Set(names) == Set(foreign.map(\.lastPathComponent)))
     }
 
     /// The log directory itself may be a link: its owner may keep the logs elsewhere.

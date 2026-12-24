@@ -31,6 +31,28 @@ import Testing
         #expect(try Data(contentsOf: distributionLog) == Data("install-foo's console".utf8))
     }
 
+    /// A link in place of the directory of these logs: what is behind it stays.
+    @Test func removesNoLogBehindALinkedDirectory() async throws {
+        let logs = FileManager.default.temporaryDirectory.appending(
+            path: "maw-logs-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let elsewhere = logs.appending(path: "elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: logs) }
+        let foreign = elsewhere.appending(path: "foo.log")
+        try Data("of someone else".utf8).write(to: foreign)
+        let installLog = MawPaths.installLogFile(for: try DistroName("foo"), in: logs)
+        try FileManager.default.createSymbolicLink(
+            at: logs.appending(path: "install"), withDestinationURL: elsewhere)
+
+        let machine = VirtualProvisioningMachine(
+            kernelDirectory: logs.appending(path: "no-guest-files", directoryHint: .isDirectory),
+            consoleLog: installLog)
+        await #expect(throws: MawError.self) {
+            try await machine.boot(disk: logs.appending(path: "disk.img"))
+        }
+        #expect(FileManager.default.fileExists(atPath: foreign.path))
+    }
+
     // MARK: The extraction's two programs
 
     typealias Outcome = StreamingProcess.Outcome
