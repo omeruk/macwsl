@@ -1,6 +1,7 @@
 import Foundation
 import MawClient
 import MawCore
+import MawTestSupport
 import MawXPC
 import Testing
 import os
@@ -582,9 +583,7 @@ extension InstallEndedBeforeTheCancellationTests {
     /// terminal showed. Exits with 0 if everything held, otherwise with a status that names the
     /// check that failed.
     static func installOnAPseudoTerminal() async {
-        var primary: Int32 = -1
-        var secondary: Int32 = -1
-        guard openpty(&primary, &secondary, nil, nil, nil) == 0 else { exit(10) }
+        guard let (primary, secondary) = try? openTerminalPair() else { exit(10) }
         guard setsid() >= 0 else { exit(11) }
         guard ioctl(secondary, TIOCSCTTY, 0) == 0 else { exit(12) }
         guard dup2(secondary, STDIN_FILENO) >= 0 else { exit(13) }
@@ -592,7 +591,6 @@ extension InstallEndedBeforeTheCancellationTests {
         // The user: types each answer once its prompt has appeared, since readpassphrase
         // discards what was typed before it turned echo off.
         let screen = OSAllocatedUnfairLock(initialState: [UInt8]())
-        let terminal = primary
         let user = Thread {
             // Each prompt appears once when every answer is accepted.
             let answers = [
@@ -603,7 +601,7 @@ extension InstallEndedBeforeTheCancellationTests {
             var buffer = [UInt8](repeating: 0, count: 4096)
             while true {
                 let count = buffer.withUnsafeMutableBytes {
-                    read(terminal, $0.baseAddress, $0.count)
+                    read(primary, $0.baseAddress, $0.count)
                 }
                 guard count > 0 else { return }
                 let received = Array(buffer[..<count])
@@ -612,7 +610,7 @@ extension InstallEndedBeforeTheCancellationTests {
                     return String(decoding: $0, as: UTF8.self)
                 }
                 while next < answers.count, shown.contains(answers[next].0) {
-                    _ = answers[next].1.withCString { write(terminal, $0, strlen($0)) }
+                    _ = answers[next].1.withCString { write(primary, $0, strlen($0)) }
                     next += 1
                 }
             }

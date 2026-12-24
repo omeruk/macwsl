@@ -106,7 +106,8 @@ let package = Package(
         ),
 
         // Helpers for the test targets that run processes. Not part of any product.
-        .target(name: "MawTestSupport", path: "Tests/MawTestSupport"),
+        .target(
+            name: "MawTestSupport", dependencies: ["CMawSystem"], path: "Tests/MawTestSupport"),
         // The integration tests' client of the test daemon, which accepts only maw's signing
         // identifiers; scripts/integration-test.sh signs it. Not part of any product.
         .executableTarget(
@@ -133,7 +134,8 @@ let package = Package(
         .testTarget(
             name: "MawVirtualizationTests", dependencies: ["MawVirtualization", "MawTestSupport"]),
         .testTarget(
-            name: "MawTerminalIOTests", dependencies: ["MawTerminalIO", "MawCore", "MawProtocol"]),
+            name: "MawTerminalIOTests",
+            dependencies: ["MawTerminalIO", "MawCore", "MawProtocol", "MawTestSupport"]),
         .testTarget(
             name: "MawDaemonKitTests",
             dependencies: [
@@ -155,6 +157,7 @@ let package = Package(
                 "MawProtocol",
                 "MawXPC",
                 "MawCommandLine",
+                "MawTestSupport",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),

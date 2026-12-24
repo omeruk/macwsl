@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MawCore
+import MawTestSupport
 import Testing
 
 @testable import maw
@@ -90,9 +91,7 @@ import Testing
     /// The session writes a line that it leaves open, then ends with an error, which is printed
     /// as `maw` prints it. Exits with 0 if the terminal and the pipe show what they should.
     static func endSession(standardErrorIsTheTerminal: Bool) async {
-        var primary: Int32 = -1
-        var secondary: Int32 = -1
-        guard openpty(&primary, &secondary, nil, nil, nil) == 0 else { exit(10) }
+        guard let (primary, secondary) = try? openTerminalPair() else { exit(10) }
         guard dup2(secondary, STDOUT_FILENO) >= 0 else { exit(11) }
         var pipeEnds: [Int32] = [-1, -1]
         if standardErrorIsTheTerminal {
