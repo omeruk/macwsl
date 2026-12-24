@@ -1,6 +1,7 @@
 import Foundation
 import MawCore
 import Testing
+import os
 
 @testable import MawVirtualization
 
@@ -270,24 +271,43 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(elsewhere.appending(path: "test-console.log")).contains("first"))
     }
 
-    /// A folder has the older file's name, so that a link in place of the log cannot be set
-    /// aside: the log is refused, and what the link leads to stays as it is.
-    @Test func refusesALinkThatCannotBeSetAside() throws {
+    /// In a directory from which nothing can be removed, a link or a pipe in place of a log is
+    /// refused at once, and what the link leads to stays as it is.
+    @Test func refusesWhatCannotBeRemoved() throws {
         let directory = try TemporaryDirectory()
-        let log = directory.file("test-console.log")
         let target = directory.file("target")
         try Data("of someone else\n".utf8).write(to: target)
-        try FileManager.default.createSymbolicLink(at: log, withDestinationURL: target)
-        try FileManager.default.createDirectory(
-            at: directory.file("test-console.log.1"), withIntermediateDirectories: false)
-        #expect(
-            throws: MawError.consoleLogFailed(
-                path: log.path(percentEncoded: false),
-                reason: "open: Too many levels of symbolic links")
-        ) {
-            try Console(logURL: log).note("first")
-        }
+        let logs = directory.file("logs")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: false)
+        let link = logs.appending(path: "link.log")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let pipe = logs.appending(path: "pipe.log")
+        try #require(mkfifo(pipe.path(percentEncoded: false), 0o600) == 0)
+        try #require(chmod(logs.path(percentEncoded: false), 0o500) == 0)
+        defer { chmod(logs.path(percentEncoded: false), 0o700) }
+
+        #expect(refusal(of: link) == "open: Too many levels of symbolic links")
+        #expect(refusal(of: pipe) == "open: Device not configured")
         #expect(contents(target) == "of someone else\n")
+    }
+
+    /// Why `log` cannot be opened; `nil` if it was, or if the attempt waits, as for the reader
+    /// of a pipe. The attempt is then given one, so that its thread ends.
+    private func refusal(of log: URL) -> String? {
+        let reason = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let ended = DispatchSemaphore(value: 0)
+        Thread {
+            do {
+                _ = try Console(logURL: log)
+            } catch MawError.consoleLogFailed(_, let failure) {
+                reason.withLock { $0 = failure }
+            } catch {}
+            ended.signal()
+        }.start()
+        if ended.wait(timeout: .now() + 30) == .timedOut {
+            close(open(log.path(percentEncoded: false), O_RDONLY | O_NONBLOCK))
+        }
+        return reason.withLock { $0 }
     }
 
     @Test func reportsALogThatCannotBeCreated() throws {

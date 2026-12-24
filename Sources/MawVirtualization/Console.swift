@@ -169,13 +169,6 @@
             self.url = url
             self.rotatedURL = MawPaths.olderLogFile(of: url)
             self.rotationSize = rotationSize
-            // Whoever can write in the directory can put a link here: it is set aside as a full
-            // log is, so that no console writes through it.
-            let path = url.path(percentEncoded: false)
-            var status = stat()
-            if lstat(path, &status) == 0, status.st_mode & S_IFMT == S_IFLNK {
-                rename(path, rotatedURL.path(percentEncoded: false))
-            }
             (handle, size) = try Self.open(url)
             // A machine starts also when no new log can begin: its next output tries again.
             if size >= rotationSize { try? rotate() }
@@ -206,8 +199,8 @@
         /// output tries again.
         private mutating func rotate() throws(MawError) {
             let path = url.path(percentEncoded: false)
-            let begun = url.appendingPathExtension("new")
-            // A rotation that was interrupted has left one, or someone a link.
+            let begun = MawPaths.newLogFile(of: url)
+            // A rotation that was interrupted has left one.
             unlink(begun.path(percentEncoded: false))
             let new = try Self.open(begun)
             // A log that someone has deleted has left its name.
@@ -224,14 +217,32 @@
             isAtLineStart = true
         }
 
-        /// Opens the file at its end, and creates it and its directory if needed; never a link.
+        /// Opens the file at its end, and creates it and its directory if needed. Whoever can
+        /// write in the log directory can put something else there: a link or a pipe in place of
+        /// the file goes, so that none is followed or waited for, and a link in place of a
+        /// directory that maw makes is refused. The log directory itself may be a link.
         private static func open(_ url: URL) throws(MawError) -> (FileHandle, UInt64) {
             let path = url.path(percentEncoded: false)
+            let name = url.lastPathComponent
+            let directory = url.deletingLastPathComponent()
+            let isMade = [MawPaths.installLogDirectoryName, MawPaths.exportLogDirectoryName]
+                .contains(directory.lastPathComponent)
             do {
                 try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let descriptor = Darwin.open(
-                    path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)
+                    at: directory, withIntermediateDirectories: true)
+                // `path` has no slash at its end, which would follow a link all the same.
+                let parent = Darwin.open(
+                    directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (isMade ? O_NOFOLLOW : 0))
+                guard parent >= 0 else { throw SystemError("open") }
+                defer { close(parent) }
+                var status = stat()
+                if fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW) == 0,
+                    status.st_mode & S_IFMT != S_IFREG
+                {
+                    unlinkat(parent, name, 0)
+                }
+                let descriptor = openat(
+                    parent, name, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o644)
                 guard descriptor >= 0 else { throw SystemError("open") }
                 let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 return (handle, try handle.seekToEnd())
