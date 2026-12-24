@@ -578,6 +578,68 @@ enum MacBuiltInTests {
             withExtendedLifetime(stream) {}
         }
 
+        /// The screen is locked while a request waits for the main thread: the clipboard is
+        /// neither written nor read behind it.
+        @Test(arguments: [ClipboardOperation.copy, .paste])
+        func leavesTheClipboardAloneWhenTheScreenIsLockedBeforeItsTurn(
+            _ operation: ClipboardOperation
+        ) async throws {
+            let work = HeldWork()
+            let waiting = HeldStep()
+            defer { waiting.release() }
+            let fixture = Fixture(steps: work.steps)
+            fixture.clipboard.lock.withLock { fixture.clipboard.waiting = waiting }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(operation)))
+            let request = try await work.start()
+            var stream: OwnedDescriptor?
+            if operation == .copy {
+                guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+                stream = try fixture.agent.dial(nonces).first
+                try Self.send(Array("typed".utf8), to: try #require(stream))
+            }
+            await waiting.reached()
+            fixture.reader.set(SessionReading(screenLocked: true, onConsole: true))
+            waiting.release()
+            // A paste that still read the clipboard would wait for its stream.
+            let answer = try fixture.agent.next()
+            #expect(answer == .macRefused(id: 1, refusal: .sessionLocked, reason: nil))
+            if case .macAccepted(_, let nonces) = answer { _ = try fixture.agent.dial(nonces) }
+            await request.value
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.reads } == 0)
+            withExtendedLifetime(stream) {}
+        }
+
+        /// The screen is locked while the file of a request is checked: nothing is opened.
+        @Test func opensNothingWhenTheScreenIsLockedDuringTheCheck() async throws {
+            let work = HeldWork()
+            let checking = HeldStep()
+            defer { checking.release() }
+            var steps = work.steps
+            steps.checkFile = { _, path in
+                checking.pass()
+                return .success(.file(path, isDirectory: false))
+            }
+            let fixture = Fixture(steps: steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("/mnt/mac/notes.txt")))
+            let request = try await work.start()
+            await checking.reached()
+            fixture.reader.set(SessionReading(screenLocked: true, onConsole: true))
+            checking.release()
+            await request.value
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .sessionLocked, reason: nil))
+            #expect(fixture.opener.lock.withLock { fixture.opener.opened }.isEmpty)
+        }
+
         /// Interop is switched off while a paste reads the clipboard: its text is not offered.
         @Test func offersNoTextAfterInteropIsSwitchedOff() async throws {
             let work = HeldWork()
