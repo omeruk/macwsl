@@ -919,7 +919,10 @@
             case .open(let target):
                 await open(id, builtIn, target, services)
             case .clipboard(.paste):
-                switch await services.clipboard.paste(mayBegin: { !builtIn.isWithdrawn }) {
+                let content = await services.clipboard.paste {
+                    builtIn.isWithdrawn ? .switchedOff : services.session.check()
+                }
+                switch content {
                 case .refused(let refusal, let reason):
                     finish(id, builtIn, .refused(refusal, reason: reason))
                 case .text(let bytes):
@@ -963,6 +966,11 @@
                 return
             }
             builtIn.kind = Self.logKind(builtIn.start.program, item: item)
+            // The screen may have been locked while the file was checked.
+            if let refusal = services.session.check() {
+                finish(id, builtIn, .refused(refusal, reason: nil))
+                return
+            }
             guard builtIn.handOver() else { return }
             let failure = await Self.open(
                 item, with: services.opener, deadline: services.openDeadline)
@@ -1101,11 +1109,9 @@
                 return
             }
             // The session may have been locked while the text was typed.
-            if let refusal = services.session.check() {
-                finish(id, builtIn, .refused(refusal, reason: nil))
-                return
+            let copied = await services.clipboard.copy(bytes) {
+                services.session.check() ?? (builtIn.handOver() ? nil : .switchedOff)
             }
-            let copied = await services.clipboard.copy(bytes, mayBegin: { builtIn.handOver() })
             if let (refusal, reason) = copied {
                 finish(id, builtIn, .refused(refusal, reason: reason))
                 return

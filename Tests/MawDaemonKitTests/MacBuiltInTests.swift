@@ -30,13 +30,13 @@ enum MacBuiltInTests {
             var copying: HeldStep?
             var pasting: HeldStep?
 
-            func copy(_ bytes: [UInt8], mayBegin: @escaping @Sendable () -> Bool) async
-                -> (MacRefusal, reason: String?)?
-            {
+            func copy(
+                _ bytes: [UInt8], unless refusal: @escaping @Sendable () -> MacRefusal?
+            ) async -> (MacRefusal, reason: String?)? {
                 if let step = lock.withLock({ waiting }) {
                     await runOnDedicatedThread { step.pass() }
                 }
-                guard mayBegin() else { return (.switchedOff, nil) }
+                if let refusal = refusal() { return (refusal, nil) }
                 if let step = lock.withLock({ copying }) {
                     await runOnDedicatedThread { step.pass() }
                 }
@@ -51,11 +51,13 @@ enum MacBuiltInTests {
             /// While set, a paste waits until the test releases it.
             var heldPaste: AsyncStream<Void>?
 
-            func paste(mayBegin: @escaping @Sendable () -> Bool) async -> ClipboardPaste {
+            func paste(
+                unless refusal: @escaping @Sendable () -> MacRefusal?
+            ) async -> ClipboardPaste {
                 if let step = lock.withLock({ waiting }) {
                     await runOnDedicatedThread { step.pass() }
                 }
-                guard mayBegin() else { return .refused(.switchedOff, reason: nil) }
+                if let refusal = refusal() { return .refused(refusal, reason: nil) }
                 lock.withLock { reads += 1 }
                 if let step = lock.withLock({ pasting }) {
                     await runOnDedicatedThread { step.pass() }
