@@ -129,6 +129,14 @@ import Testing
         #expect(try plan("--cd", ".").workingDirectory == "/mnt/mac/Projects/app")
     }
 
+    /// Two dots in an absolute path lead to the folder that they name, or out of the share.
+    @Test func resolvesTwoDotsInAnAbsolutePath() throws {
+        #expect(try plan("--cd", "/Users/alice/x/../y").workingDirectory == "/mnt/mac/y")
+        #expect(throws: MawError.directoryNotShared("/Users/alice/../bob")) {
+            try plan("--cd", "/Users/alice/../bob")
+        }
+    }
+
     @Test(arguments: ["/Users/alice2", "/Volumes/USB", "/private/tmp", "/Users/bob/x"])
     func refusesAMacPathOutsideTheHomeDirectory(_ directory: String) throws {
         #expect(throws: MawError.directoryNotShared(directory)) {
