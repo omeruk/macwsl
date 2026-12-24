@@ -421,14 +421,13 @@ func awaitExit(
         try #require(maw_pipe(&ends) == 0)
         let writer = OwnedDescriptor(ends[1])
         let reader = OwnedDescriptor(ends[0])
-        switch pipe {
-        case .full:
-            let bytes = [UInt8](repeating: 0, count: 512)
+        if pipe == .full {
+            var bytes = [UInt8](repeating: 0, count: 512)
             try #require(maw_set_nonblocking(ends[1]) == 0)
             for size in [bytes.count, 1] { while write(ends[1], bytes, size) > 0 {} }
             try #require(maw_set_blocking(ends[1]) == 0)
-        case .withoutReader: reader.close()
-        case .copied: break
+            // Room for the first stop.
+            try #require(read(ends[0], &bytes, 1) == 1)
         }
         var primary: Int32 = -1
         var secondary: Int32 = -1
@@ -459,10 +458,19 @@ func awaitExit(
             pid: monitored.pid, child: monitor, terminal: true,
             stops: pipe == .copied ? reader : nil)
         let stops = Stops(process)
-        let calls = Self.systemCalls(monitor)
+        // Once it has told a stop, the monitor is past its own start, and only waits and tells.
+        let unread = Self.unread(reader)
         process.send(.stop)
-        // The monitor has waited for the stop; what it does next is the write to the pipe.
-        #expect(await stops.wait { Self.systemCalls(monitor) > calls })
+        #expect(
+            await stops.wait {
+                stops.count.withLock { $0 } == 1 || Self.unread(reader) == unread + 1
+            })
+        let calls = Self.systemCalls(monitor)
+        if pipe == .withoutReader { reader.close() }
+        process.send(.cont)
+        process.send(.stop)
+        // One more call may be its wait. The second is the write that the next stop asks for.
+        #expect(await stops.wait { Self.systemCalls(monitor) >= calls + 2 })
         process.send(.kill)
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
         // Ended by the test, so that the monitor does not outlive it.
@@ -492,6 +500,12 @@ func awaitExit(
         let stride = MemoryLayout<proc_fdinfo>.stride
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
         return list.prefix(Int(size) / stride).map(\.proc_fd).sorted()
+    }
+
+    /// How many bytes wait in the pipe that `reader` reads.
+    static func unread(_ reader: OwnedDescriptor) -> off_t {
+        var status = stat()
+        return fstat(reader.rawValue, &status) == 0 ? status.st_size : -1
     }
 
     /// The system calls that process `pid` has made.
@@ -893,6 +907,8 @@ func awaitExit(
         if !ended { kill(process.child, SIGKILL) }
         await process.finish(grace: .zero)
         #expect(ended, "the monitor had not ended after ten seconds")
+        // The monitor's stop is not the program's.
+        #expect(stops.count.withLock { $0 } == 0)
     }
 
     @Test func neverSignalsAProcessWhoseStartTimeDiffers() async throws {
