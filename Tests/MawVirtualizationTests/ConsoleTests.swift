@@ -207,6 +207,16 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).contains("second"))
     }
 
+    /// The new log does not begin with what an interrupted rotation has left.
+    @Test func beginsAnewAfterAnInterruptedRotation() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        try Data(repeating: UInt8(ascii: "x"), count: 120).write(to: log)
+        try Data("left behind\n".utf8).write(to: directory.file("test-console.log.new"))
+        try Console(logURL: log, rotationSize: 100).note("first")
+        #expect(contents(log).hasPrefix("[mawd] ") && contents(log).hasSuffix("first\n"))
+    }
+
     /// Whoever can write in the log directory can put a link in place of a log, or of the new
     /// file of a rotation. A console writes through neither, and the older log stays.
     @Test func writesThroughNoLink() throws {
