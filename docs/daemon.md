@@ -1099,8 +1099,10 @@ The new file is created first, as `<file>.new`: if that fails, both files stay a
 A console's log is checked when its machine starts and before each output is written (`LogFile` in
 `Sources/MawVirtualization/Console.swift`). While no new file can begin, the machine runs and its
 output is not logged. A symbolic link or a named pipe in place of a console's log is removed, so
-that no output goes to a link's target and no start waits for a pipe's reader. A link in place of
-the directory `install` or `export` is refused; the log directory itself may be a link.
+that no output goes to a link's target and no start waits for a pipe's reader. Only the console's
+own file becomes `<file>.1`: what else has its name when the new file begins makes way for it, and
+a folder keeps the new file from beginning. A link in place of the directory `install` or `export`
+is refused; the log directory itself may be a link.
 
 The daemon does this for `mawd.log` itself (`DaemonLogFile`), because launchd opens the file only
 when it starts the daemon, and never looks at its size:

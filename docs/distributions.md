@@ -389,8 +389,9 @@ and [docs/protocol.md](protocol.md) specifies the environment a session gets.
 | `~/Library/Logs/maw/export/<name>.log` | The console of the machine that ran the distribution's last export. |
 
 `maw --unregister` deletes the distribution's directory and its three logs, each with the older
-file that a full log becomes, such as `<name>.log.1`. When it removes the default, `state.json`
-records the new default instead. The image cache is kept.
+file that a full log becomes, such as `<name>.log.1`, and with the `<name>.log.new` that an
+interrupted change of files can leave. When it removes the default, `state.json` records the new
+default instead. The image cache is kept.
 
 ## Removing a distribution
 

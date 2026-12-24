@@ -674,9 +674,11 @@ as untrusted input:
   directory, as a guest with a writable share of it, could put something else in place of a log.
   The daemon follows no symbolic link in place of a new file (`followsNoLinkInPlaceOfTheNewFile`),
   of a console's log (`ConsoleTests.writesThroughNoLink`), or of the directories `install` and
-  `export` (`writesIntoNoLinkedDirectory`). It waits for no pipe's reader
-  (`putsALogInPlaceOfAPipe`), and refuses what it cannot remove (`refusesWhatCannotBeRemoved`). A
-  folder in the way of a new file costs a console's further output, but no machine's start
+  `export` (`writesIntoNoLinkedDirectory`); the log directory itself may be a link, which it
+  follows, whoever put it there. It waits for no pipe's reader (`putsALogInPlaceOfAPipe`), and
+  refuses what it cannot remove (`refusesWhatCannotBeRemoved`). Only a console's own file becomes
+  its older log (`keepsTheOlderLogWhenSomethingElseHasItsName`). A folder in the way of a new file
+  costs a console's further output, but no machine's start
   (`startsWithAFullLogWhenNoNewOneCanBegin`). The `mawd.log` that is there when the daemon starts
   is opened by launchd, not by the daemon. A line that cannot be written, as on a full disk, does
   not end the daemon, which every running distribution needs (`dropsALineThatCannotBeWritten`).
