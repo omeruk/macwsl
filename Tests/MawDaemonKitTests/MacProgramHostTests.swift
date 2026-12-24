@@ -1478,16 +1478,18 @@ enum MacProgramHostTests {
             #expect(running != true, "the program still runs")
         }
 
-        /// A pipe to a guard that takes only `room` more bytes, and what reads it.
-        static func guardPipe(room: Int) throws -> (reader: OwnedDescriptor, writer: Int32) {
+        /// A connection to a guard that takes only `count` lines, 0 or 1, of any length, and its
+        /// other end. A full pipe would not do: macOS can enlarge it later.
+        static func guardThatTakes(_ count: Int) throws -> (reader: OwnedDescriptor, writer: Int32)
+        {
             var ends: [Int32] = [-1, -1]
-            try #require(maw_pipe(&ends) == 0)
-            try #require(maw_set_nonblocking(ends[1]) == 0)
-            var bytes = [UInt8](repeating: UInt8(ascii: "\n"), count: 512)
-            while write(ends[1], bytes, bytes.count) > 0 {}
-            while write(ends[1], bytes, 1) > 0 {}
-            if room > 0 { try #require(read(ends[0], &bytes, room) == room) }
-            return (OwnedDescriptor(ends[0]), ends[1])
+            try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &ends) == 0)
+            var size: Int32 = 64
+            let length = socklen_t(MemoryLayout<Int32>.size)
+            try #require(setsockopt(ends[1], SOL_SOCKET, SO_RCVBUF, &size, length) == 0)
+            try #require(maw_set_nonblocking(ends[0]) == 0)
+            if count == 0 { try writeAll([UInt8(ascii: "\n")], to: ends[0]) }
+            return (OwnedDescriptor(ends[1]), ends[0])
         }
 
         /// A program that the guard could not record leaves the daemon's list once it has been
@@ -1495,7 +1497,7 @@ enum MacProgramHostTests {
         /// takes the first record and not the second. A later guard is to end neither.
         @Test(arguments: [false, true])
         func forgetsAProgramThatTheGuardCouldNotRecord(isInATerminal: Bool) async throws {
-            let first = try Self.guardPipe(room: isInATerminal ? 40 : 0)
+            let first = try Self.guardThatTakes(isInATerminal ? 1 : 0)
             var later: [Int32] = [-1, -1]
             try #require(maw_pipe(&later) == 0)
             try #require(maw_set_nonblocking(later[0]) == 0)
@@ -1528,8 +1530,9 @@ enum MacProgramHostTests {
                 return try agent.dial(nonces)
             }
             let refused = try start(1)
-            guard case .macRefused(1, .notExecutable, _) = try agent.next() else {
-                Issue.record("expected macRefused")
+            let answer = try agent.next()
+            guard case .macRefused(1, .notExecutable, _) = answer else {
+                Issue.record("expected macRefused, got \(answer)")
                 return
             }
             let streams = try start(2)
