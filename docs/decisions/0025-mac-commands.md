@@ -325,7 +325,7 @@ belong to pull request B and are recorded in decision record 0026.
       terminal's foreground. A session's leader leads an orphaned group, for which macOS discards
       the terminal's SIGTSTP, so Ctrl-Z did nothing in the first version; sudo has a monitor for
       the same reason. The monitor stops as the program stops and ends by its status or signal.
-      The daemon continues it after each stop, so that it also sees a stopped program's end.
+      It does not see the end of a stopped program, so the daemon and the guard end it as well.
       Signals and the guard reach the program's group; `waitid` and the reap reach the monitor.
     - **Its exit.** The daemon keeps its child unreaped once it exits (`waitid` with
       `WNOWAIT`), so that its process ID, and the process group's, cannot be reused. It waits

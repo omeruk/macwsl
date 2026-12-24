@@ -228,7 +228,7 @@ their security in docs/security.md, "Mac programs from Linux").
   The host registers one nonce per stream with the 19802 gate, and once every connection has
   arrived it makes the program's pipes or pseudo-terminal, starts it
   (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, with a
-  monitor that leads the session, on a thread of its own), records it with the guard, and
+  monitor that leads the session, on a thread of its own), records both with the guard, and
   relays each stream with `ByteRelay` (`host` role); a program that the guard cannot record is
   killed and refused. A request that read the switch just before it was turned off is refused,
   and so is an accepted one whose connections have not all arrived by then, because its client

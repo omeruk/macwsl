@@ -991,13 +991,41 @@ enum MacProgramHostTests {
             #expect(ended, "the monitor had not ended after five seconds")
             _ = try await events.first { $0.contains(": mac: sh uid 1000 pid ") }
             if end != .machineStopped {
-                guard case .macExited(1, _) = try agent.next() else {
-                    Issue.record("expected the program's exit")
-                    return
-                }
+                #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
             }
             for await isBusy in activity.changes where !isBusy { break }
             #expect(await host.programCount == 0)
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The guard hears of a program in a terminal and of its monitor, which it ends as well,
+        /// and forgets both once they have been reaped.
+        @Test func recordsAProgramInATerminalAndItsMonitorWithTheGuard() async throws {
+            var ends: [Int32] = [-1, -1]
+            try #require(maw_pipe(&ends) == 0)
+            _ = maw_suppress_sigpipe(ends[1])
+            let writer = ends[1]
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(
+                agent, programGuard: MacProgramGuardLink(launch: { OwnedDescriptor(writer) }),
+                activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            try agent.send(.macStart(Self.inATerminal(["/usr/bin/true"])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            for await isBusy in activity.changes where !isBusy { break }
+            let lines = MacProgramGuardTests().drain(ends[0]).split(separator: "\n")
+            let added = lines.filter { $0.hasPrefix("add ") }.map { $0.split(separator: " ")[1] }
+            let removed = lines.filter { $0.hasPrefix("remove ") }.map { $0.dropFirst(7) }
+            #expect(added.count == 2)
+            #expect(Set(added) == Set(removed))
             withExtendedLifetime(streams) {}
         }
 

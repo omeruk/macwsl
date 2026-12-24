@@ -368,37 +368,6 @@ func awaitExit(
         return process
     }
 
-    /// Whether the kernel's process table has `pid` as stopped.
-    func isStopped(_ pid: pid_t) -> Bool {
-        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        var process = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        return sysctl(&name, 4, &process, &size, nil, 0) == 0 && size > 0
-            && Int32(process.kp_proc.p_stat) == SSTOP
-    }
-
-    /// A program that stops stays stopped until it is continued. In terminal mode its monitor
-    /// goes on, so that it sees what becomes of the program; it stayed stopped as well.
-    @Test(arguments: [false, true])
-    func keepsOnlyTheProgramStopped(inATerminal: Bool) async throws {
-        let pipes = Pipes()
-        let process =
-            inATerminal
-            ? try startCatInATerminal()
-            : try MacProgramProcess.start(launch("/bin/cat", [], pipes: pipes))
-        pipes.closeChildEnds()
-        defer { pipes.closeAll() }
-        let stops = Stops(process)
-        process.send(.stop)
-        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
-        #expect(isStopped(process.pid))
-        let monitorIsStopped = inATerminal && isStopped(process.child)
-        #expect(!monitorIsStopped)
-        // Continued by the test, so that the monitor does not outlive it.
-        if monitorIsStopped { kill(process.child, SIGCONT) }
-        await process.finish(grace: .zero)
-    }
-
     /// A terminal program that is stopped when it is ended leaves nothing behind. Its monitor
     /// had stopped with it and did not see its end, so `finish` never returned. In every
     /// second round, `finish` begins while the stop is still on its way to the monitor.
@@ -426,43 +395,34 @@ func awaitExit(
         }
     }
 
-    /// A process other than the daemon ends a terminal program that is stopped: its end is
-    /// seen. It was seen only once the daemon had continued the program, because the monitor
-    /// stayed stopped until then. Each of the two stops before the end is told once.
-    @Test func seesTheEndOfAStoppedTerminalProgram() async throws {
+    /// Within the grace, the monitor of a stopped program goes on and reports how the program
+    /// ended, long before the grace has passed.
+    @Test func reportsTheEndOfAStoppedTerminalProgramWithinTheGrace() async throws {
         let process = try startCatInATerminal()
         let stops = Stops(process)
         process.send(.stop)
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
-        process.send(.cont)
-        process.send(.stop)
-        #expect(await stops.wait { stops.count.withLock { $0 } == 2 })
-        kill(process.pid, SIGKILL)
+        Task { await process.finish(grace: .seconds(30)) }
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
-        // Continued by the test, so that the monitor does not outlive it.
-        if !ended { kill(process.child, SIGCONT) }
-        await process.finish(grace: .zero)
+        // Ended by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGKILL) }
         #expect(ended, "the end was not seen within ten seconds")
-        #expect(stops.count.withLock { $0 } == 2)
-        #expect(process.waitForExit() == .signaled(.kill, macNumber: SIGKILL))
+        #expect(stops.exit.withLock { $0 } == .signaled(.hup, macNumber: SIGHUP))
+        await process.finish(grace: .zero)
     }
 
-    /// macOS can report one stop twice, as when it comes during `exec`. A client that hears of
-    /// it twice would stop again right after `fg`, so it is told once, and the next stop only
-    /// after the client has continued the program. The monitor goes on after each report.
-    @Test func tellsAStopOnceUntilTheProgramIsContinued() async throws {
+    /// Another process on the Mac ended a terminal program that was stopped. Its monitor had
+    /// stopped with it, and once `finish` continues the monitor, it reports that end.
+    @Test func reportsHowAnotherProcessEndedAStoppedTerminalProgram() async throws {
         let process = try startCatInATerminal()
-        // Nothing waits for the process here, so each stop of the monitor lasts until it is taken.
-        for isNew in [true, false] {
-            kill(process.child, SIGSTOP)
-            #expect(isStopped(process.child))
-            #expect(process.takeStop() == isNew)
-            #expect(!isStopped(process.child))
-        }
-        process.send(.cont)
-        #expect(process.takeStop())
-        await process.finish(grace: .zero)
-        #expect(kill(process.child, 0) != 0)
+        let stops = Stops(process)
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        kill(process.pid, SIGTERM)
+        #expect(await stops.wait { MacProgramProcess.groupsWithMembers([process.pid]).isEmpty })
+        await process.finish(grace: .seconds(30))
+        #expect(await stops.wait { stops.exit.withLock { $0 } != nil })
+        #expect(stops.exit.withLock { $0 } == .signaled(.term, macNumber: SIGTERM))
     }
 
     @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
@@ -741,9 +701,8 @@ func awaitExit(
         await process.finish(grace: .milliseconds(100))
     }
 
-    /// Once the daemon has exited, nothing continues the monitor of a program that was stopped:
-    /// when the guard ends the program, the monitor must run, see it, and end as well. It
-    /// stayed behind, stopped, with the program's zombie.
+    /// Once the daemon has exited, nothing continues the monitor of a program that was stopped,
+    /// so the guard ends it too. It stayed behind, stopped, with the program's zombie.
     @Test func leavesNoMonitorOfAStoppedProgramBehind() async throws {
         let process = try MacProgramProcessTests().startCatInATerminal()
         let stops = MacProgramProcessTests.Stops(process)
