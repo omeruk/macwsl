@@ -113,10 +113,10 @@
         private var programs: [UInt32: Program] = [:] {
             didSet { countChanged(by: programs.count - oldValue.count) }
         }
-        /// The programs off the list that still have an open stream: their client in Linux does
-        /// not read it, or a descendant keeps it open. Nothing limits that time, and each stream's
-        /// relay holds threads, descriptors, or a terminal. They count toward the limit of running
-        /// programs, but do not keep the machine running.
+        /// The programs off the list that still have an open stream, because their client in Linux
+        /// does not read it to its end. Nothing limits that time, and each stream's relay holds
+        /// threads, descriptors, or a terminal. They count toward the limit of running programs,
+        /// but do not keep the machine running.
         private var withOpenStreams: [Program] = []
         /// The clipboard and open requests in progress.
         private var builtIns: [UInt32: BuiltIn] = [:] {
@@ -760,10 +760,13 @@
         }
 
         private func reaped(_ id: UInt32, _ program: Program) {
-            // Output relays end on their own once the program's pipes have closed, after the
-            // guest has read the rest, and must not be cut short. Standard input has no reader
-            // any longer: its relay is reset.
-            for entry in program.relays where !entry.isOutput { entry.relay.abort() }
+            // Nothing of the program's group writes any more. A pipe's relay sends what the pipe
+            // holds now, however late the guest reads it, and then ends, although a descendant
+            // outside the group may still hold the pipe; a terminal's ends on its own. Standard
+            // input has no reader any longer: its relay is reset.
+            for entry in program.relays {
+                if entry.isOutput { entry.relay.finishSending() } else { entry.relay.abort() }
+            }
             program.reaped = true
             forgetIfDone(id, program)
         }

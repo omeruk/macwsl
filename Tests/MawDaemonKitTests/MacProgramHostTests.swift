@@ -734,9 +734,8 @@ enum MacProgramHostTests {
             try await Self.waitForAPlace(agent, from: 3)
         }
 
-        /// A descendant with a process group of its own outlives its program and can keep the
-        /// output open without a word. Once the client in Linux has gone, nobody reads that
-        /// stream any more, and it keeps no place.
+        /// A client in Linux that has gone reads no stream any more, so that an ended program keeps
+        /// no place, here one whose descendant, in a process group of its own, holds the output.
         @Test func countsNoStreamWhoseClientHasGone() async throws {
             let agent = FakeAgent()
             var limits = InteropPolicy.Limits()
