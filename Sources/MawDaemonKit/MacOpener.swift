@@ -12,7 +12,7 @@
         func open(_ item: OpenItem) async -> String?
     }
 
-    /// Opens through `NSWorkspace`, on the main actor.
+    /// Opens through `NSWorkspace`, whose call needs no main thread.
     public struct WorkspaceOpener: MacOpener {
         public init() {}
 
