@@ -85,6 +85,7 @@
             var terminalCopy: OwnedDescriptor?
             /// Each relay, and whether it carries output to the guest.
             var relays: [(relay: ByteRelay, isOutput: Bool)] = []
+            var openRelays = 0
             var openOutputs = 0
             var startedAt = ContinuousClock.now
             var exit: MacProgramExit?
@@ -112,6 +113,10 @@
         private var programs: [UInt32: Program] = [:] {
             didSet { countChanged(by: programs.count - oldValue.count) }
         }
+        /// The programs off the list that still have an open stream. The guest decides how long,
+        /// and each stream's relay holds threads, descriptors, or a terminal: they count toward
+        /// the limit of running programs, but do not keep the machine running.
+        private var withOpenStreams: [Program] = []
         /// The clipboard and open requests in progress.
         private var builtIns: [UInt32: BuiltIn] = [:] {
             didSet { countChanged(by: builtIns.count - oldValue.count) }
@@ -360,7 +365,7 @@
                 terminalType: start.terminal?.type)
             if let refusal = policy.decide(
                 request, interopEnabled: enabled, machineRunning: !isStopped,
-                running: programs.count + builtIns.count)
+                running: programs.count + withOpenStreams.count + builtIns.count)
             {
                 refuse(start, refusal, on: link)
                 return
@@ -596,12 +601,15 @@
                 }
                 let relay = ByteRelay.start(
                     plain, stream: connection, role: .host, sentEnd: isOutput ? outputEnded : nil
-                ) { _ in
+                ) { [weak self, weak program] _ in
                     hangUp()
                     if isOutput { outputEnded() }
+                    guard let program else { return }
+                    Task { await self?.relayEnded(program) }
                 }
                 if let relay {
                     program.relays.append((relay, isOutput))
+                    program.openRelays += 1
                 } else {
                     hangUp()
                     if isOutput { program.openOutputs -= 1 }
@@ -639,6 +647,11 @@
             guard programs[id] === program else { return }
             program.openOutputs -= 1
             if program.openOutputs <= 0, program.exit != nil { report(id, program) }
+        }
+
+        private func relayEnded(_ program: Program) {
+            program.openRelays -= 1
+            if program.openRelays == 0 { withOpenStreams.removeAll { $0 === program } }
         }
 
         private func exited(_ id: UInt32, _ program: Program, _ exit: MacProgramExit) {
@@ -757,6 +770,7 @@
         /// whichever comes last: the report looks the program up there.
         private func forgetIfDone(_ id: UInt32, _ program: Program) {
             guard program.reaped, program.reported, programs[id] === program else { return }
+            if program.openRelays > 0 { withOpenStreams.append(program) }
             programs[id] = nil
         }
 
