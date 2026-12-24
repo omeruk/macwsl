@@ -1,3 +1,4 @@
+import CMawSystem
 import CMawTerminal
 import Darwin
 import Foundation
@@ -23,11 +24,12 @@ final class PseudoTerminalProcess: Sendable {
 
     init(
         executable: String, argv0: String, environment: [String], directory: String,
-        size: winsize, output: OutputPump<TerminationStatus>
+        size: winsize, output: OutputPump<TerminationStatus>,
+        openTerminal: @convention(c) (Int32) -> Int32 = { open("/dev/ptmx", $0) }
     ) throws(TerminalSessionError) {
         // posix_openpt(3) opens this device but documents no O_CLOEXEC, and openpty(3) returns
         // both sides without it; open(2) sets it atomically.
-        let primary = open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC)
+        let primary = maw_open_ptmx(O_RDWR | O_NOCTTY | O_CLOEXEC, openTerminal)
         guard primary >= 0 else { throw Self.failure("no pseudo-terminal is available") }
         var name = [CChar](repeating: 0, count: 128)
         var size = size

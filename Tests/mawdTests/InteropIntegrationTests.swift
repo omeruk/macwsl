@@ -371,6 +371,41 @@ struct InteropIntegrationTests {
         _ = await session.waitForExit(timeout: .seconds(30))
     }
 
+    /// Another process on the Mac ends the program of a job that Ctrl-Z stopped, and `fg` then
+    /// ends the job as its program ended. In terminal mode, the daemon did not see that end while
+    /// the job was stopped, because the program's monitor was stopped with it.
+    @Test(arguments: ["terminal", "pipe"])
+    func endsAStoppedJobWhoseProgramAnotherProcessEnded(_ mode: String) async throws {
+        let session = try await shellSession()
+        session.type("tty\r")
+        #expect(await session.waitForOutput(containing: "/dev/pts/"), "\(session.output)")
+        let tty = try #require(
+            session.output.firstMatch(of: /\/dev\/pts\/[0-9]+/).map { String($0.output) })
+        let token = MawIntegration.runToken()
+        session.type("mac /bin/sleep 600.\(token)\(mode == "pipe" ? " < /dev/null" : "")\r")
+        #expect(await maw.waitForMacProcess(token))
+        session.type([0x1a])
+        #expect(await session.waitForOutput(containing: "Stopped"), "\(session.output)")
+        let program = try #require(MawIntegration.macProcesses(containing: token).first)
+        let row = try Self.run("/bin/ps", ["-o", "ppid=", "-p", String(program)])
+        let parent = try #require(pid_t(row.trimmingCharacters(in: .whitespacesAndNewlines)))
+        // The daemon's child, which it reaps once it has seen the end: the monitor or the program.
+        let child = mode == "terminal" ? parent : program
+        #expect(kill(program, SIGTERM) == 0)
+        let isReaped = await maw.eventually(within: .seconds(5)) { kill(child, 0) != 0 }
+        #expect(isReaped, "the daemon did not see the end of the stopped program")
+        session.type("fg\r")
+        #expect(await session.waitForOutput(containing: "Terminated"), "\(session.output)")
+        session.type("echo \"f=$?\"\r")
+        #expect(await session.waitForOutput(containing: "f=143"), "\(session.output)")
+        #expect(try await !isRaw(tty))
+        session.type("mac /bin/echo \"next-$((1 + 1))\"\r")
+        #expect(await session.waitForOutput(containing: "next-2"), "\(session.output)")
+        #expect(await maw.macProcessesEnd(token, within: .zero))
+        session.type("exit\r")
+        _ = await session.waitForExit(timeout: .seconds(30))
+    }
+
     /// A closed standard stream is /dev/null for the Mac program, in `mac` and in the
     /// `binfmt_misc` interpreter, typed into an interactive shell as the owner did. The client's
     /// connection to the agent took the closed number, so `mac /bin/cat <&-` relayed the

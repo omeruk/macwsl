@@ -19,6 +19,15 @@
 extern "C" {
 #endif
 
+/// macOS: a program that `maw_spawn` starts with a monitor.
+typedef struct maw_monitored_program {
+    /// Set by `maw_spawn`: the program's process ID.
+    pid_t pid;
+    /// The write end of a pipe, into which the monitor writes one byte each time the program
+    /// stops. The monitor makes it nonblocking, so that a full pipe does not hold it up.
+    int stops;
+} maw_monitored_program;
+
 /// What `maw_spawn` does in the child before `execve`.
 typedef struct maw_spawn_options {
     /// The executable's path. The caller has already searched PATH.
@@ -49,12 +58,12 @@ typedef struct maw_spawn_options {
     /// A descriptor that the child gets as descriptor 3, not close-on-exec, or -1 for none.
     /// Every other descriptor above 2 is closed on exec.
     int inherited_fd;
-    /// macOS, with `controlling_terminal`: NULL, or where to store the program's process ID.
-    /// The session's leader then stays as a monitor, and the program is its child, leading a
-    /// process group of its own in the terminal's foreground: a group that is not orphaned,
-    /// so that the terminal's stop signals reach it. The monitor holds no descriptor, stops
-    /// when the program stops, and ends as it ends.
-    pid_t *monitored_program;
+    /// macOS, with `controlling_terminal`: NULL, or a program to monitor. The session's leader
+    /// then stays as its monitor, and the program is its child, leading a process group of its
+    /// own in the terminal's foreground: a group that is not orphaned, so that the terminal's
+    /// stop signals reach it. The monitor holds only `stops`, never stops, and ends as the
+    /// program ends.
+    maw_monitored_program *monitored_program;
 } maw_spawn_options;
 
 /// The step at which a failed `maw_spawn` stopped.
@@ -131,6 +140,18 @@ ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *de
 
 /// The process's environment, `NAME=value` strings ending with NULL.
 char *const *maw_environment(void);
+
+#if defined(__APPLE__)
+/// Opens the primary side of a new pseudo-terminal with `open_ptmx(flags)`, such as
+/// `posix_openpt`. Returns the descriptor, or -1 with errno set. macOS now and then refuses an
+/// opening only because it meets another one, or a close, with ENXIO or with -6, an error of
+/// the kernel's own: such a refusal is followed by another try, until the fifth is reported.
+int maw_open_ptmx(int flags, int (*open_ptmx)(int flags));
+
+/// `maw_open_pty`, whose primary side `open_ptmx` opens.
+int maw_open_pty_with(
+    int (*open_ptmx)(int flags), int *primary, int *secondary, uint16_t rows, uint16_t columns);
+#endif
 
 /// Opens a pseudo-terminal pair with the given window size. Both descriptors are close-on-exec,
 /// and neither becomes the caller's controlling terminal.

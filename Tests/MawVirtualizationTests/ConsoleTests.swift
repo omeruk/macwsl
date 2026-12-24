@@ -193,6 +193,25 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).hasSuffix("second\n"))
     }
 
+    /// The same for a link that leads to the log itself, which someone has moved away.
+    @Test func keepsTheOlderLogWhenALinkLeadsToTheMovedLog() throws {
+        let directory = try TemporaryDirectory()
+        let log = directory.file("test-console.log")
+        let older = directory.file("test-console.log.1")
+        let moved = directory.file("moved.log")
+        try Data("long ago\n".utf8).write(to: older)
+        let console = try Console(logURL: log, rotationSize: 100)
+        console.note(String(repeating: "x", count: 120))
+        try FileManager.default.moveItem(at: log, to: moved)
+        try FileManager.default.createSymbolicLink(at: log, withDestinationURL: moved)
+        console.note("second")
+        console.closeGuestSide()
+
+        #expect(contents(older) == "long ago\n")
+        #expect(contents(moved).contains("xxxx") && !contents(moved).contains("second"))
+        #expect(contents(log).hasSuffix("second\n"))
+    }
+
     /// A folder cannot make way: nothing is logged until it is gone. It does not become the
     /// older log either, which no later log could replace.
     @Test func leavesAFolderWithTheNameOfTheLog() throws {
@@ -320,7 +339,8 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         #expect(contents(log).contains("first"))
     }
 
-    /// A link in place of a directory that maw makes in the log directory leads no log away.
+    /// A link in place of a directory that maw makes in the log directory leads no log away. The
+    /// error names the directory, since the log's own name is not at fault.
     @Test(arguments: [MawPaths.installLogDirectoryName, MawPaths.exportLogDirectoryName])
     func writesIntoNoLinkedDirectory(_ name: String) throws {
         let directory = try TemporaryDirectory()
@@ -329,7 +349,8 @@ private func collect(_ lines: AsyncStream<String>) async -> [String] {
         try FileManager.default.createSymbolicLink(
             at: directory.file(name), withDestinationURL: elsewhere)
         let log = directory.file(name).appending(path: "test-console.log")
-        #expect(throws: MawError.self) { try Console(logURL: log).note("first") }
+        let reason = try #require(refusal(of: log))
+        #expect(reason.hasPrefix("open \(name): "), "\(reason)")
         let written = try FileManager.default.contentsOfDirectory(
             atPath: elsewhere.path(percentEncoded: false))
         #expect(written.isEmpty)

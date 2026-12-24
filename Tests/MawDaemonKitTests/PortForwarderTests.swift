@@ -163,14 +163,27 @@ import os
         for _ in 0..<200 {
             let port = UInt16.random(in: 20_000...60_000)
             if case .success(let ipv4) = LoopbackListeners.listen(ipv6: false, port: port) {
-                defer { ipv4.close() }
-                if case .success(let ipv6) = LoopbackListeners.listen(ipv6: true, port: port) {
+                let ipv6 = LoopbackListeners.listen(ipv6: true, port: port)
+                ipv4.close()
+                if case .success(let ipv6) = ipv6 {
                     ipv6.close()
-                    return port
+                    if isClosed(port) { return port }
                 }
             }
         }
         throw SystemError("bind", code: EADDRINUSE)
+    }
+
+    /// Whether nothing listens on `port` any more. It looks up to 10,000 times, 1 ms apart: a
+    /// program that another test starts with `fork` holds a copy of every socket of this process
+    /// until its `exec`, also of a listener that has been closed here.
+    static func isClosed(_ port: UInt16) -> Bool {
+        for _ in 0..<10_000 {
+            let answers = [false, true].map { LoopbackListeners.probe(ipv6: $0, port: port) }
+            if answers == [ECONNREFUSED, ECONNREFUSED] { return true }
+            usleep(1_000)
+        }
+        return false
     }
 
     static func forwarder(
@@ -240,7 +253,7 @@ import os
 
         agent.report([])
         #expect(await Self.eventually { forwarder.forwarding == PortForwarding() })
-        #expect(!Self.isListening(port))
+        #expect(Self.isClosed(port))
         await forwarder.stop()
     }
 
@@ -358,7 +371,7 @@ import os
         ])
         #expect(await Self.eventually { agent.lock.withLock { agent.channelsOpened == 2 } })
         #expect(forwarder.forwarding.forwarded.isEmpty)
-        #expect(!Self.isListening(port))
+        #expect(Self.isClosed(port))
         await forwarder.stop()
     }
 
@@ -480,7 +493,7 @@ import os
         // Both sides see their connection end: the end of the stream, or a reset.
         #expect([0, ECONNRESET].contains(Self.readToEnd(mac).error))
         #expect(Self.readToEnd(guest).text.isEmpty)
-        #expect(!Self.isListening(port))
+        #expect(Self.isClosed(port))
         #expect(registry.owner(of: port) == nil)
         #expect(forwarder.forwarding == PortForwarding())
     }

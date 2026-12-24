@@ -320,13 +320,16 @@ belong to pull request B and are recorded in decision record 0026.
 
 12. **The end of a Mac program.**
     - **Its process.** In pipe mode the program is the daemon's child. In terminal mode a
-      monitor, the daemon's child forked by `maw_spawn`, leads the session and holds no
-      descriptor, and the program is its child, leading a process group of its own in the
-      terminal's foreground. A session's leader leads an orphaned group, for which macOS discards
-      the terminal's SIGTSTP, so Ctrl-Z did nothing in the first version; sudo has a monitor for
-      the same reason. The monitor stops as the program stops and ends by its status or signal.
-      It does not see the end of a stopped program, so the daemon and the guard end it as well.
-      Signals and the guard reach the program's group; `waitid` and the reap reach the monitor.
+      monitor, the daemon's child forked by `maw_spawn`, leads the session, and the program is its
+      child, leading a process group of its own in the terminal's foreground. A session's leader
+      leads an orphaned group, for which macOS discards the terminal's SIGTSTP, so Ctrl-Z did
+      nothing in the first version; sudo has a monitor for the same reason. The monitor holds only
+      a pipe to the daemon, in which it tells each stop of the program with one byte. It never
+      stops itself ("Correction of 2026-12-24"), and ends by the program's status or signal.
+      Signals reach the program's group; `waitid` and the reap reach the monitor. The daemon and the
+      guard reach the group, and end the monitor as well: another process may have stopped it, and
+      at its end macOS sends SIGHUP to the terminal's foreground group, which also reaches a program
+      that they may not signal, such as one that runs as root through `sudo`.
     - **Its exit.** The daemon keeps its child unreaped once it exits (`waitid` with
       `WNOWAIT`), so that its process ID, and the process group's, cannot be reused. It waits
       for the program's output to end, or 250 ms after the exit if a descendant keeps it open,
@@ -354,13 +357,13 @@ belong to pull request B and are recorded in decision record 0026.
     - **The daemon's exit, clean or a crash.** Before the first Mac program of its run, the
       daemon starts a guard, `mawd guard-mac-programs`, the same signed binary, in a session of
       its own, with a pipe as its standard input and `/dev/null` as its standard output and
-      error, and no other descriptor of the daemon's. The daemon writes to the pipe the process
-      ID, the process group, and the start time of each Mac program as it starts and ends. When
-      the pipe reaches its end, because the daemon exited in any way, the guard checks each
-      recorded process's start time in the kernel's process table (`sysctl`
-      `KERN_PROC_PID`), sends SIGHUP to its process group, and SIGKILL 2 seconds later, then
-      exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends
-      while the daemon runs, the daemon starts it again and sends the list again.
+      error, and no other descriptor of the daemon's. The daemon writes to the pipe the process ID
+      and the start time of each Mac program, and in terminal mode of its monitor, as they start,
+      and the ID again once they have been reaped. When the pipe reaches its end, because the daemon
+      exited in any way, the guard checks each recorded process's start time in the kernel's process
+      table (`sysctl` `KERN_PROC_PID`), sends SIGHUP to its process group, and SIGKILL 2 seconds
+      later, then exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends while the daemon runs,
+      the daemon starts it again and sends the list again.
     - A Mac descendant that starts a session or a process group of its own escapes all of
       this, as one does on Linux with `setsid`.
 
@@ -406,7 +409,7 @@ belong to pull request B and are recorded in decision record 0026.
 
 | Limit | Value | Beyond it |
 |---|---|---|
-| Mac programs running per distribution | 64 | Refused: 126 |
+| Mac programs per distribution, each until its streams have ended | 64 | Refused: 126 |
 | Starts per distribution, in the daemon | 100 per second, bursts of 200 | Refused: 126 |
 | Starts waiting for their streams | the 19802 gate's 64 nonces, 1 to 3 per start | Refused: 126 (`busy`) |
 | Clients of the agent's socket | 64 at once, beside the 64 session slots; 2 s for the request | Refused, or closed |
@@ -650,3 +653,37 @@ it when the refusal arrives.
 
 **The protocol.** No message changes. The guest files behave differently, so the guest protocol
 becomes version 15; the daemon interface stays at version 16.
+
+## Correction of 2026-12-24
+
+The review of pull request #65 left two points open about programs in a terminal, and reading the
+code for them showed a third.
+
+**The monitor of a stopped program.** The monitor stopped itself with its program, for the daemon's
+`waitid` to see. While it was stopped, it saw neither the program's end nor its next stop, and it
+could stay stopped for good: macOS marks a process as stopped before it suspends it, a SIGCONT in
+between marks it as running but resumes nothing, and each later one is only held back, because the
+monitor blocks every signal (`psignal_internal` and `stop` in xnu's `bsd/kern/kern_sig.c`). The
+monitor now never stops. macOS wakes its `waitid` at each stop and at the end of the program, and
+until then it takes no processor time. The pipe in which it tells a stop is nonblocking, so that a
+full one does not hold it up. The daemon reads the pipe on a thread of its own, beside the one that
+waits for the monitor's exit, because another program that is starting can hold a copy of the pipe.
+A second watch in the daemon, on the program itself, would have left the cause in place. One case
+is worse than before: while another process on the Mac has stopped the monitor itself, the daemon
+hears of no stop and no end, and `fg` no longer continues the monitor. The program's place is free
+again once the client ends, or that process continues the monitor.
+
+**A refused terminal.** macOS chooses the number of a new pseudo-terminal before it takes it, with
+no lock held in between (`ptmx_clone` and `ptmx_get_ioctl` in `bsd/kern/tty_ptmx.c`). An opening
+that meets another one, or a close, is now and then refused, with -6 or with ENXIO, although
+terminals are free: 5 of 39,554 openings with four threads. `maw_open_ptmx`, with which the daemon
+and the app open one, asks again at once and gives up at the fifth refusal. At the Mac's limit of
+511 terminals, the error is still ENXIO.
+
+**Ended programs with open streams.** The limit of 64 counted a program until it was reaped, but
+the relays of its output wait until the guest ends the streams, without a limit. A process in Linux
+that kept them open could so collect threads and terminals: 80 ended programs held 80
+pseudo-terminals. A program now counts until its streams have ended too. It keeps its machine
+running only until it is reaped, as before, so that the machine can still stop for idleness. The
+relay of a pipe now also ends once its client in Linux has gone. It learned that only from its next
+write, so a descendant that holds the output open without a word would have kept the place.

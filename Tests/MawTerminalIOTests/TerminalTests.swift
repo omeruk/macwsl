@@ -3,6 +3,7 @@ import Foundation
 import MawCore
 import MawProtocol
 import MawTerminalIO
+import MawTestSupport
 import Testing
 
 @Suite struct TerminalTests {
@@ -16,9 +17,7 @@ import Testing
     }
 
     @Test func requiresATerminalOnStandardOutput() throws {
-        var primary: Int32 = -1
-        var secondary: Int32 = -1
-        try #require(openpty(&primary, &secondary, nil, nil, nil) == 0)
+        let (primary, secondary) = try openTerminalPair()
         defer {
             close(primary)
             close(secondary)
@@ -37,10 +36,7 @@ import Testing
     }
 
     @Test func readsTheWindowSize() throws {
-        var primary: Int32 = -1
-        var secondary: Int32 = -1
-        var size = winsize(ws_row: 33, ws_col: 101, ws_xpixel: 0, ws_ypixel: 0)
-        try #require(openpty(&primary, &secondary, nil, nil, &size) == 0)
+        let (primary, secondary) = try openTerminalPair(rows: 33, columns: 101)
         defer {
             close(primary)
             close(secondary)

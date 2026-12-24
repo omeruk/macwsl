@@ -18,7 +18,13 @@ enum MacProgramHostTests {
 
         /// The agent's side of the interop channel.
         final class FakeAgent: @unchecked Sendable {
-            let gate = DialBackGate { _ in }
+            /// With nonces for an hour: no test waits for one to expire, and none may expire while
+            /// a busy Mac delays a test.
+            let gate: DialBackGate = {
+                var limits = DialBackGate.Limits()
+                limits.nonceLifetime = .seconds(3600)
+                return DialBackGate(limits: limits) { _ in }
+            }()
             let lock = ConditionLock()
             var channel: FrameConnection?
 
@@ -112,8 +118,8 @@ enum MacProgramHostTests {
                 launch: MacProgramGuardTests.inProcessGuard),
             share: MacShareScope? = nil, outputGrace: Duration = .milliseconds(250),
             endGrace: Duration = .milliseconds(500),
-            log: DaemonLog = DaemonLog(), logWindow: LogWindow = LogWindow(),
-            activity: MachineActivity? = nil
+            limits: InteropPolicy.Limits = .init(), log: DaemonLog = DaemonLog(),
+            logWindow: LogWindow = LogWindow(), activity: MachineActivity? = nil
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
@@ -121,7 +127,7 @@ enum MacProgramHostTests {
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
                     programGuard: programGuard, outputGrace: outputGrace, endGrace: endGrace,
-                    activity: activity, share: share, logWindow: logWindow),
+                    limits: limits, activity: activity, share: share, logWindow: logWindow),
                 log: log)
         }
 
@@ -648,6 +654,113 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
+        /// Asks for further programs, numbered from `first`, until one is accepted: the daemon
+        /// learns a moment later that a place is free again. Each try gets its own answer.
+        static func waitForAPlace(_ agent: FakeAgent, from first: UInt32) async throws {
+            for id in first...1_000 {
+                try agent.send(.macStart(start(["/usr/bin/true"], id: id)))
+                let answer = try agent.next()
+                if case .macAccepted(id, _) = answer { return }
+                try #require(
+                    answer == .macRefused(id: id, refusal: .tooManyPrograms, reason: nil))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("the place was not free again")
+        }
+
+        /// A program whose streams have all ended before it is reaped, here because of a child
+        /// that ignores the SIGHUP, leaves its place free.
+        @Test func freesThePlaceOfAProgramWhoseStreamsEndedFirst() async throws {
+            let agent = FakeAgent()
+            var limits = InteropPolicy.Limits()
+            limits.maximumRunning = 1
+            let host = Self.host(agent, endGrace: .seconds(3600), limits: limits)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let child = LastingProgram()
+            defer { child.end() }
+            let script =
+                "trap '' HUP; " + child.arguments.joined(separator: " ")
+                + " < /dev/null > /dev/null 2>&1 &"
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            for stream in try agent.dial(nonces) {
+                #expect(try Self.drain(stream).isEmpty)
+                // The daemon closes the connection as the relay ends.
+                var byte: UInt8 = 0
+                #expect(read(stream.rawValue, &byte, 1) == 0)
+            }
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            child.end()
+            try await Self.waitForAPlace(agent, from: 2)
+        }
+
+        /// A program that has ended keeps its place among those that may run while the guest holds
+        /// one of its streams open, because the relay keeps a thread, descriptors, and in terminal
+        /// mode one of the Mac's terminals. It no longer keeps its machine running.
+        @Test(arguments: [false, true])
+        func countsAnEndedProgramUntilItsStreamsHaveEnded(isInATerminal: Bool) async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            var limits = InteropPolicy.Limits()
+            limits.maximumRunning = 1
+            let host = Self.host(agent, limits: limits, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = ["/usr/bin/true"]
+            try agent.send(
+                .macStart(isInATerminal ? Self.inATerminal(program) : Self.start(program)))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            var streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            // Of the input, the output, and the error output, the last stays open.
+            if !isInATerminal { _ = try Self.drain(streams[1]) }
+            for await isBusy in activity.changes where !isBusy { break }
+
+            try agent.send(.macStart(Self.start(program, id: 2)))
+            #expect(
+                try agent.next() == .macRefused(id: 2, refusal: .tooManyPrograms, reason: nil))
+            #expect(!activity.isBusy)
+            streams = []
+            try await Self.waitForAPlace(agent, from: 3)
+        }
+
+        /// A descendant with a process group of its own outlives its program and can keep the
+        /// output open without a word. Once the client in Linux has gone, nobody reads that
+        /// stream any more, and it keeps no place.
+        @Test func countsNoStreamWhoseClientHasGone() async throws {
+            let agent = FakeAgent()
+            var limits = InteropPolicy.Limits()
+            limits.maximumRunning = 1
+            let host = Self.host(agent, limits: limits)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let descendant = LastingProgram()
+            defer { descendant.end() }
+            let start = Self.start(
+                ["/bin/sh", "-c", "set -m; \"$0\" \"$@\" &"] + descendant.arguments)
+            try agent.send(.macStart(start))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            var streams = try agent.dial(nonces)
+            // A client has nothing to send on an output's connection, and ends it at once.
+            for output in streams[1...] { try writeAll(FramedStream.endFrame, to: output.rawValue) }
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            streams = []
+            try await Self.waitForAPlace(agent, from: 2)
+        }
+
         /// Another agent may use a number again once its program is forgotten. That program's
         /// output, which the agent reads only then, must not count for the second one, whose exit
         /// waits for its own output, here to the end of the grace.
@@ -1021,13 +1134,42 @@ enum MacProgramHostTests {
             case .machineStopped: await host.stop()
             }
             let ended = monitor.wait(within: .seconds(5))
-            // Continued by the test, so that the monitor does not outlive it.
-            if !ended { kill(monitor.pid, SIGCONT) }
+            // Ended by the test, so that the monitor does not outlive it.
+            if !ended { kill(monitor.pid, SIGKILL) }
             #expect(ended, "the monitor had not ended after five seconds")
             _ = try await events.first { $0.contains(": mac: sh uid 1000 pid ") }
             if end != .machineStopped {
                 #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
             }
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(await host.programCount == 0)
+            withExtendedLifetime(streams) {}
+        }
+
+        /// Another process on the Mac ends a program that is stopped in a terminal, and nobody
+        /// continues it: the daemon reports that end, and the program no longer keeps its machine
+        /// running. The monitor had stopped with its program, so the daemon saw nothing of it.
+        @Test func reportsHowAnotherProcessEndedAProgramThatStaysStopped() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let pipe = try ProgramPipe()
+            let script = "echo pid $$ > \"$0\"; read line"
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let program = try #require(
+                pipe.watchProcess(within: Self.patience), "the program did not name itself")
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+            kill(program.pid, SIGTERM)
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.term)))
             for await isBusy in activity.changes where !isBusy { break }
             #expect(await host.programCount == 0)
             withExtendedLifetime(streams) {}

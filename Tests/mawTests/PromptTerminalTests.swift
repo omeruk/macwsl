@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MawCore
+import MawTestSupport
 import MawXPC
 import Testing
 import os
@@ -69,30 +70,27 @@ import os
     /// once the prompt has appeared, and checks what `readSecret` returned. Exits with 0 if it
     /// matched `expected`, otherwise with a status that names what differed.
     static func read(_ password: String, expecting expected: Expected) async {
-        var primary: Int32 = -1
-        var secondary: Int32 = -1
-        guard openpty(&primary, &secondary, nil, nil, nil) == 0 else { exit(10) }
+        guard let (primary, secondary) = try? openTerminalPair() else { exit(10) }
         guard setsid() >= 0 else { exit(11) }
         guard ioctl(secondary, TIOCSCTTY, 0) == 0 else { exit(12) }
 
         // readpassphrase discards what was typed before it turned echo off, so the password
         // is typed once the prompt has appeared.
-        let terminal = primary
         let typist = Thread {
             var shown: [UInt8] = []
             var buffer = [UInt8](repeating: 0, count: 4096)
             while !String(decoding: shown, as: UTF8.self).contains("Password: ") {
                 let count = buffer.withUnsafeMutableBytes {
-                    Darwin.read(terminal, $0.baseAddress, $0.count)
+                    Darwin.read(primary, $0.baseAddress, $0.count)
                 }
                 guard count > 0 else { return }
                 shown += buffer[..<count]
             }
             let line = Array((password + "\n").utf8)
-            _ = line.withUnsafeBytes { Darwin.write(terminal, $0.baseAddress, $0.count) }
+            _ = line.withUnsafeBytes { Darwin.write(primary, $0.baseAddress, $0.count) }
             // Keeps reading, so that the terminal never blocks a write.
             while buffer.withUnsafeMutableBytes({
-                Darwin.read(terminal, $0.baseAddress, $0.count)
+                Darwin.read(primary, $0.baseAddress, $0.count)
             }) > 0 {}
         }
         typist.start()

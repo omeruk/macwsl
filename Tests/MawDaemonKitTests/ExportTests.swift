@@ -3,6 +3,7 @@ import Foundation
 import MawClient
 import MawCore
 import MawProtocol
+import MawTestSupport
 import MawXPC
 import Testing
 import os
@@ -513,13 +514,11 @@ final class FakeExportingMachine: ExportingMachine, @unchecked Sendable {
             in: try InterfaceCoding.encode(request, descriptor: fds[1]))
         writable.close()
 
-        let primary = posix_openpt(O_RDWR | O_NOCTTY)
-        try #require(primary >= 0)
-        defer { close(primary) }
-        try #require(grantpt(primary) == 0 && unlockpt(primary) == 0)
-        let secondary = open(String(cString: ptsname(primary)), O_RDWR | O_NOCTTY)
-        try #require(secondary >= 0)
-        defer { close(secondary) }
+        let (primary, secondary) = try openTerminalPair()
+        defer {
+            close(primary)
+            close(secondary)
+        }
         #expect(throws: MawError.exportToTerminal) {
             _ = try DaemonService<TestClock>.archiveDestination(
                 in: try InterfaceCoding.encode(request, descriptor: secondary))

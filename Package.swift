@@ -24,6 +24,8 @@ let package = Package(
         // The checks of a Mac file that a guest or a terminal asks to open, which the daemon and
         // the terminal app share (docs/decisions/0032-mac-file-checks.md).
         .library(name: "MawMacFiles", targets: ["MawMacFiles"]),
+        // For the terminal app, whose local shells open their pseudo-terminals as the daemon does.
+        .library(name: "CMawSystem", targets: ["CMawSystem"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
@@ -104,7 +106,8 @@ let package = Package(
         ),
 
         // Helpers for the test targets that run processes. Not part of any product.
-        .target(name: "MawTestSupport", path: "Tests/MawTestSupport"),
+        .target(
+            name: "MawTestSupport", dependencies: ["CMawSystem"], path: "Tests/MawTestSupport"),
         // The integration tests' client of the test daemon, which accepts only maw's signing
         // identifiers; scripts/integration-test.sh signs it. Not part of any product.
         .executableTarget(
@@ -131,7 +134,8 @@ let package = Package(
         .testTarget(
             name: "MawVirtualizationTests", dependencies: ["MawVirtualization", "MawTestSupport"]),
         .testTarget(
-            name: "MawTerminalIOTests", dependencies: ["MawTerminalIO", "MawCore", "MawProtocol"]),
+            name: "MawTerminalIOTests",
+            dependencies: ["MawTerminalIO", "MawCore", "MawProtocol", "MawTestSupport"]),
         .testTarget(
             name: "MawDaemonKitTests",
             dependencies: [
@@ -153,6 +157,7 @@ let package = Package(
                 "MawProtocol",
                 "MawXPC",
                 "MawCommandLine",
+                "MawTestSupport",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),

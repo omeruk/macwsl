@@ -10,7 +10,7 @@ import os
 /// How the daemon binds a forwarded port on the Mac's 127.0.0.1 and ::1
 /// (docs/decisions/0023-localhost-forwarding.md): without SO_REUSEADDR first, and with it only
 /// after a connection to the same address was refused. SO_REUSEPORT is never set.
-@Suite(.serialized) struct LoopbackListenersTests {
+@Suite(.serialized, .timeLimit(.minutes(5))) struct LoopbackListenersTests {
     /// What a fake `listen` and `probe` were asked, in order.
     final class Calls: Sendable {
         let log = OSAllocatedUnfairLock<[String]>(initialState: [])
@@ -139,6 +139,7 @@ import os
     @Test func setsAddressReuseOnlyAfterARefusedProbe() throws {
         let port = try PortForwarderTests.freePort()
         try Self.leaveTimeWait(on: port)
+        try #require(PortForwarderTests.isClosed(port))
         let held = LoopbackListeners.listen(ipv6: false, port: port)
         try #require(held.failure?.code == EADDRINUSE, "no TIME_WAIT on port \(port)")
         #expect(LoopbackListeners.probe(ipv6: false, port: port) == ECONNREFUSED)

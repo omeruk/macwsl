@@ -338,19 +338,26 @@ from `main`.
 - **A folder whose name begins with a combining mark is taken for a part of the folder above it.**
   - **Seen:** Where a path is split at the character `/`, a slash includes the characters after it
     that Swift joins to it: combining marks, such as U+0301, and others, such as U+200D. With X as
-    a folder whose name begins so, `maw --cd ..` from inside X goes one folder too high, at any
-    depth: in `~/a/X` the session starts in `/mnt/mac` instead of `/mnt/mac/a`, without a notice.
-    From an X directly in the home folder it ends with an error. `mawpath` makes the same mistake
-    with `..` after X. In Linux, an X directly in the home folder also counts as not shared:
-    `mawpath` gives no path for it in either direction; `mac` says that the folder is not shared
-    and that it starts in the Mac's home directory, although the program starts in X; `xdg-open`
-    refuses X and what is in it; and a Mac program in it starts with `mac ./<program>` but not as
-    `./<program>`. With `macShare = folders`, `mawpath` also refuses an X directly inside a shared
-    folder. A program whose name begins so is not found as `maw -e ./<name>`.
+    a folder whose name begins so, `maw --cd ..` from X goes one folder too high, wherever X is: in
+    `~/a/X` the session starts in `/mnt/mac` instead of `/mnt/mac/a`, without a notice. From an X
+    directly in the home folder it ends with an error, and from a subfolder of X it is right.
+    `mawpath` makes the same mistake with `..` after X. In Linux, an X directly in the home folder
+    also counts as not shared: `mawpath` gives no path for it in either direction; `mac` says that
+    the folder is not shared and that it starts in the Mac's home directory, although the program
+    starts in X; `xdg-open` refuses X and what is in it; and a Mac program in it starts with
+    `mac ./<program>` but not as `./<program>`. With `macShare = folders`, `mawpath` also refuses an
+    X directly inside a shared folder. A program whose name begins so is not found as
+    `maw -e ./<name>` or as `maw -e <folder>/<name>`.
   - **Evidence:** `MacPath.normalized`, `MacPath.remainder`, and `MacShare.contains(linuxPath:)` in
     `Sources/MawCore`; `MawPathCommand.isShared`, `MacClient.sharedPath`, and `ChildProcess.resolve`
-    in `Sources/MawAgentKit`. The checks on the Mac, and the directory in which a session starts
-    without `--cd`, split at the byte instead, as the kernel does (`MacPath.names(of:below:)`).
+    in `Sources/MawAgentKit`. By reading, such a name reaches these places there too:
+    `InRootFile.components(of:)` in `MacShareMount.swift`, through a link at `/etc/maw.conf` or
+    `/etc/passwd` that leads into such a folder; `NetworkDNS.Files.live`, which creates the folder
+    of a network file's drop-in part by part; `SessionPlanner.expandingHome`, which looks for
+    `~/`; the name of a login shell in `SessionPlanner.swift` and `LoginShellHelper.swift`; and,
+    for a folder directly in `/`, each check for an absolute path, `hasPrefix("/")`. The checks on
+    the Mac, and the directory in which a session starts without `--cd`, split at the byte instead,
+    as the kernel does (`MacPath.names(of:below:)`).
   - **Until it is fixed:** Give `--cd` an absolute path without `..`, or rename the folder.
   - **Phase:** 12b, in the next pull request that changes the guest agent, and at the latest WP-04
     of `prompts/quality-program.md`, which changes the protocol. The guest files contain these
@@ -701,24 +708,6 @@ from `main`.
     "Verification".
   - **Phase:** 12b. Repeating the test on a loaded machine with the shell's output and the
     session's state recorded at the deadline would show which of the two it is.
-- **`LocalShellSessionTests` failed twice in CI to get a pseudo-terminal.**
-  - **Seen:** In CI run 47682219351, at `a335e79` on `main`, job "Terminal app", step `swift test
-    -Xswiftc -warnings-as-errors --skip "/Latency/"`, the log shows:
-    `✘ Test reportsAForegroundProcess() recorded an issue at LocalShellSessionTests.swift:83:6:
-    Caught error: .startFailed(reason: "no pseudo-terminal is available: Device not
-    configured")`. In the first attempt of CI run 49066168663, at `e229509` on `main`, job
-    "Terminal app", `theShellsControllingTerminalIsThePseudoTerminal(_:)` failed at
-    `LocalShellSessionTests.swift:128` with "no pseudo-terminal is available: Device not
-    configured"; the second attempt passed. Each time the local shell's session did not start,
-    because opening a pseudo-terminal failed with `ENXIO`; the other 289 tests of the first run
-    passed. The cause is not known: the
-    runner may have run out of pseudo-terminals while other tests held theirs, or failed to
-    give one for another reason.
-  - **Evidence:** CI run 47682219351, job "Terminal app"; CI run 49066168663, first attempt, job
-    "Terminal app";
-    `App/MawTerminalKit/Tests/MawTerminalKitTests/LocalShellSessionTests.swift:83` and `:128`.
-  - **Phase:** 12b. Recording how many pseudo-terminals the test process holds when a start
-    fails, and the runner's limit, would show whether the tests exhaust them.
 
 - **A session takes about 8 to 12 ms longer while 256 forwarded connections are held open, and
   most of that cost is not located.**

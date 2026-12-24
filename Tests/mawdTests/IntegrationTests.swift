@@ -454,14 +454,7 @@ final class InteractiveSession: @unchecked Sendable {
         executable: URL, arguments: [String], environment: [String: String]? = nil,
         rows: UInt16 = 0, columns: UInt16 = 0, collectsOutput: Bool = true
     ) throws {
-        var primary: Int32 = -1
-        var secondary: Int32 = -1
-        var size = winsize(ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0)
-        guard openpty(&primary, &secondary, nil, nil, &size) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        self.primary = primary
-        self.secondary = secondary
+        (primary, secondary) = try openTerminalPair(rows: rows, columns: columns)
         var attributes = termios()
         tcgetattr(secondary, &attributes)
         initialAttributes = attributes

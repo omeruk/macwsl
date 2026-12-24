@@ -97,6 +97,9 @@ public final class MacProgramProcess: @unchecked Sendable {
     /// Whether it runs in a pseudo-terminal.
     public let terminal: Bool
 
+    /// Terminal mode: the read end of the pipe into which the monitor writes a byte per stop.
+    private let stops: OwnedDescriptor?
+
     private let lock = ConditionLock()
     private var exitStatus: MacProgramExit?
     private var reaped = false
@@ -104,10 +107,11 @@ public final class MacProgramProcess: @unchecked Sendable {
     /// The terminal's foreground group when `hangUpTerminal` closed the primary side.
     private var foregroundAtHangUp: pid_t = 0
 
-    private init(pid: pid_t, child: pid_t, terminal: Bool) {
+    init(pid: pid_t, child: pid_t, terminal: Bool, stops: OwnedDescriptor?) {
         self.pid = pid
         self.child = child
         self.terminal = terminal
+        self.stops = stops
         var seconds: UInt64 = 0
         var microseconds: UInt64 = 0
         _ = maw_process_start_time(pid, &seconds, &microseconds)
@@ -140,12 +144,21 @@ public final class MacProgramProcess: @unchecked Sendable {
     {
         let path = try resolve(launch.program)
         var pid: pid_t = 0
-        var program: pid_t = 0
+        var monitored = maw_monitored_program(pid: 0, stops: -1)
+        var stops: OwnedDescriptor?
+        if launch.terminal {
+            var ends: [Int32] = [-1, -1]
+            let error = maw_pipe(&ends)
+            guard error == 0 else { throw MacProgramSpawnError(code: error) }
+            stops = OwnedDescriptor(ends[0])
+            monitored.stops = ends[1]
+        }
+        defer { if launch.terminal { close(monitored.stops) } }
         let code = withCStrings(launch.arguments) { argv in
             withCStrings(launch.environment) { envp in
                 if launch.terminal {
                     return spawnInTerminal(
-                        path: path, argv: argv, envp: envp, launch, &pid, &program)
+                        path: path, argv: argv, envp: envp, launch, &pid, &monitored)
                 }
                 return maw_spawn_program(
                     path, argv, envp, launch.workingDirectory, launch.standardInput,
@@ -154,7 +167,8 @@ public final class MacProgramProcess: @unchecked Sendable {
         }
         guard code == 0 else { throw MacProgramSpawnError(code: code) }
         return MacProgramProcess(
-            pid: launch.terminal ? program : pid, child: pid, terminal: launch.terminal)
+            pid: launch.terminal ? monitored.pid : pid, child: pid, terminal: launch.terminal,
+            stops: stops)
     }
 
     /// Terminal mode: `posix_spawn` cannot give a program a controlling terminal on macOS, so
@@ -164,7 +178,7 @@ public final class MacProgramProcess: @unchecked Sendable {
     private static func spawnInTerminal(
         path: String, argv: UnsafePointer<UnsafeMutablePointer<CChar>?>,
         envp: UnsafePointer<UnsafeMutablePointer<CChar>?>, _ launch: MacProgramLaunch,
-        _ pid: inout pid_t, _ program: UnsafeMutablePointer<pid_t>
+        _ pid: inout pid_t, _ monitored: UnsafeMutablePointer<maw_monitored_program>
     ) -> Int32 {
         path.withCString { path in
             launch.workingDirectory.withCString { directory in
@@ -180,7 +194,7 @@ public final class MacProgramProcess: @unchecked Sendable {
                 options.set_credentials = 0
                 options.fallback_directory = nil
                 options.inherited_fd = -1
-                options.monitored_program = program
+                options.monitored_program = monitored
                 var stage = MAW_SPAWN_STAGE_FORK
                 var fallbackError: Int32 = 0
                 return maw_spawn(&options, &pid, &stage, &fallbackError)
@@ -227,9 +241,16 @@ public final class MacProgramProcess: @unchecked Sendable {
 
     /// Waits, blocking, until the program exits, without reaping it, and calls `stopped` each
     /// time it stops. macOS's `waitid` reports a stop even without `WSTOPPED`, so each stop
-    /// is taken, with a call that never reaps, before the next wait.
-    public func waitForExit(stopped: () -> Void = {}) -> MacProgramExit {
+    /// is taken, with a call that never reaps, before the next wait. In terminal mode the
+    /// monitor tells the stops through its pipe, which a thread of its own reads: the pipe's end
+    /// is not the monitor's, since a program that is just starting can hold a copy of it.
+    public func waitForExit(stopped: (@Sendable () -> Void)? = nil) -> MacProgramExit {
         if let status = lock.withLock({ exitStatus }) { return status }
+        if let stops, let stopped {
+            let tell: @Sendable () -> Void = { Self.tellStops(from: stops, to: stopped) }
+            // Without a thread, the exit comes later rather than a stop never.
+            if !startDetachedThread(tell) { tell() }
+        }
         var info = siginfo_t()
         while true {
             if waitid(P_PID, id_t(child), &info, WEXITED | WSTOPPED | WNOWAIT) < 0 {
@@ -242,7 +263,7 @@ public final class MacProgramProcess: @unchecked Sendable {
             guard info.si_code == CLD_STOPPED || info.si_code == CLD_CONTINUED else { break }
             var taken = siginfo_t()
             _ = waitid(P_PID, id_t(child), &taken, WSTOPPED | WCONTINUED | WNOHANG)
-            if taken.si_code == CLD_STOPPED { stopped() }
+            if taken.si_code == CLD_STOPPED, stops == nil { stopped?() }
         }
         let status: MacProgramExit =
             info.si_code == CLD_EXITED
@@ -250,6 +271,21 @@ public final class MacProgramProcess: @unchecked Sendable {
             : .signaled(Signal(localNumber: info.si_status), macNumber: info.si_status)
         lock.withLock { exitStatus = status }
         return status
+    }
+
+    /// Terminal mode: calls `stopped` for the stops that the monitor writes into `pipe`, until
+    /// the pipe ends, and closes it.
+    private static func tellStops(from pipe: OwnedDescriptor, to stopped: @Sendable () -> Void) {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        while true {
+            let count = read(pipe.rawValue, &bytes, bytes.count)
+            if count > 0 {
+                stopped()
+            } else if count == 0 || errno != EINTR {
+                break
+            }
+        }
+        pipe.close()
     }
 
     /// Whether the program has exited, as far as `waitForExit` has seen.
@@ -261,8 +297,6 @@ public final class MacProgramProcess: @unchecked Sendable {
         for group in groups() {
             _ = killpg(group, signal.localNumber)
         }
-        // A monitor stops with its program, and continues with it.
-        if signal == .cont, child != pid, !lock.withLock({ reaped }) { kill(child, SIGCONT) }
     }
 
     /// The process groups that signals reach: the program's own, and in terminal mode the
@@ -290,6 +324,9 @@ public final class MacProgramProcess: @unchecked Sendable {
         return members.contains { getsid($0) == session } ? recorded : 0
     }
 
+    /// How long `finish` waits for the monitor once it has ended the program.
+    static let monitorLimit = Duration.seconds(2)
+
     /// Ends the program and what remains of its process group: SIGHUP, then SIGKILL after
     /// `grace`, each to the groups that still have a member; then reaps the program. Returns
     /// once it has been reaped. Safe to call more than once; later calls wait for the first.
@@ -300,21 +337,23 @@ public final class MacProgramProcess: @unchecked Sendable {
             targets = []
         }
         for group in targets { _ = killpg(group, SIGHUP) }
-        // A monitor that stopped with its program goes on, so that it sees the end.
-        if targets.isEmpty { lock.withLock { if child != pid, !reaped { kill(child, SIGCONT) } } }
         if !targets.isEmpty {
             let deadline = ContinuousClock.now + grace
             while ContinuousClock.now < deadline {
                 if hasExited, groupMembers()?.isEmpty == true { break }
-                lock.withLock { if child != pid, !reaped { kill(child, SIGCONT) } }
                 try? await Task.sleep(for: .milliseconds(50))
             }
             for group in Self.groupsWithMembers(targets) { _ = killpg(group, SIGKILL) }
         }
-        // The monitor as well, since macOS can lose a SIGCONT that comes just as a process stops.
-        if child != pid, !hasExited { try? await Task.sleep(for: .milliseconds(100)) }
-        lock.withLock { if child != pid, !reaped { kill(child, SIGKILL) } }
+        // The monitor now ends as the program did, unless another process has stopped it, or the
+        // program may not be signaled, as one that runs as root: only the monitor's end, which
+        // hangs up the terminal, reaches it.
+        let last = Task {
+            try await Task.sleep(for: Self.monitorLimit)
+            lock.withLock { if child != pid, !reaped { kill(child, SIGKILL) } }
+        }
         _ = await runOnDedicatedThread { () -> MacProgramExit in self.waitForExit() }
+        last.cancel()
         lock.withLock {
             guard !reaped else { return }
             reaped = true
