@@ -344,9 +344,9 @@ from `main`.
     with `..` after X. In Linux, an X directly in the home folder also counts as not shared:
     `mawpath` gives no path for it in either direction; `mac` says that the folder is not shared
     and that it starts in the Mac's home directory, although the program starts in X; `xdg-open`
-    refuses X and what is in it; and the Mac programs in it do not start. With
-    `macShare = folders`, `mawpath` also refuses an X directly inside a shared folder. A program
-    whose name begins so is not found as `maw -e ./<name>`.
+    refuses X and what is in it; and a Mac program in it starts with `mac ./<program>` but not as
+    `./<program>`. With `macShare = folders`, `mawpath` also refuses an X directly inside a shared
+    folder. A program whose name begins so is not found as `maw -e ./<name>`.
   - **Evidence:** `MacPath.normalized`, `MacPath.remainder`, and `MacShare.contains(linuxPath:)` in
     `Sources/MawCore`; `MawPathCommand.isShared`, `MacClient.sharedPath`, and `ChildProcess.resolve`
     in `Sources/MawAgentKit`. The checks on the Mac, and the directory in which a session starts
