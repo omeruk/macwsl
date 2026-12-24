@@ -177,9 +177,8 @@
                 rename(path, rotatedURL.path(percentEncoded: false))
             }
             (handle, size) = try Self.open(url)
-            if size >= rotationSize {
-                try rotate()
-            }
+            // A machine starts also when no new log can begin: its next output tries again.
+            if size >= rotationSize { try? rotate() }
         }
 
         /// Writes `data`, rotating first if the log has reached `rotationSize`. A failure is
