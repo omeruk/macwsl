@@ -32,7 +32,8 @@ import MawCore
 ///   nothing the guest sent is lost (see `FramedStream`).
 /// - A failed read or write, invalid stream bytes, the stream's connection ending before its
 ///   `streamEnd` frame, or `abort()` ends both directions, and both sockets are closed with a
-///   reset, so that each peer sees the connection fail rather than end.
+///   reset, so that each peer sees the connection fail rather than end. So does, for a Mac
+///   program's pipes, a guest that has gone after that frame.
 /// - Each direction holds at most `bufferSize` bytes: it reads only once the previous read is
 ///   written, so a slow reader holds the writer back through the sockets' flow control.
 /// - Neither direction blocks in `read(2)` or `write(2)`. Both sockets are nonblocking, and a
@@ -379,6 +380,12 @@ public final class ByteRelay: @unchecked Sendable {
                 // Only a socket's reading side is shut down by `abort()`; pipes and a
                 // pseudo-terminal see it here, within one poll interval.
                 if isAborted { break }
+                #if canImport(Darwin)
+                    if guestHasGone {
+                        abort()
+                        break
+                    }
+                #endif
                 Self.wait(for: reader, Int32(POLLIN))
             } else {
                 abort()
@@ -387,6 +394,19 @@ public final class ByteRelay: @unchecked Sendable {
         }
         directionEnded()
     }
+
+    #if canImport(Darwin)
+        /// Whether the guest has gone after its own end, as when a Mac program's client was
+        /// killed. The host reads no more after that end, and a program's descendant that keeps
+        /// the output open without a word would hold the relay for good. Nothing follows that
+        /// end, and the host closes first, so all but "no bytes yet" means that it has gone.
+        private var guestHasGone: Bool {
+            guard role == .host, plainKind == .pipes, receivedEnd else { return false }
+            var byte: UInt8 = 0
+            let count = recv(stream.rawValue, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+            return count >= 0 || !Self.mustWait(errno)
+        }
+    #endif
 
     /// Sends the `streamEnd` frame and records it, or aborts. The host first waits until the
     /// connection is writable, which on a Unix socket means that its send low-water mark,

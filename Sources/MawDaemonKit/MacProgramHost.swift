@@ -113,9 +113,10 @@
         private var programs: [UInt32: Program] = [:] {
             didSet { countChanged(by: programs.count - oldValue.count) }
         }
-        /// The programs off the list that still have an open stream. The guest decides how long,
-        /// and each stream's relay holds threads, descriptors, or a terminal: they count toward
-        /// the limit of running programs, but do not keep the machine running.
+        /// The programs off the list that still have an open stream: their client in Linux does
+        /// not read it, or a descendant keeps it open. Nothing limits that time, and each stream's
+        /// relay holds threads, descriptors, or a terminal. They count toward the limit of running
+        /// programs, but do not keep the machine running.
         private var withOpenStreams: [Program] = []
         /// The clipboard and open requests in progress.
         private var builtIns: [UInt32: BuiltIn] = [:] {
