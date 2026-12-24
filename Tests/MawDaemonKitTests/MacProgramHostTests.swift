@@ -112,8 +112,8 @@ enum MacProgramHostTests {
                 launch: MacProgramGuardTests.inProcessGuard),
             share: MacShareScope? = nil, outputGrace: Duration = .milliseconds(250),
             endGrace: Duration = .milliseconds(500),
-            log: DaemonLog = DaemonLog(), logWindow: LogWindow = LogWindow(),
-            activity: MachineActivity? = nil
+            limits: InteropPolicy.Limits = .init(), log: DaemonLog = DaemonLog(),
+            logWindow: LogWindow = LogWindow(), activity: MachineActivity? = nil
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
@@ -121,7 +121,7 @@ enum MacProgramHostTests {
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
                     programGuard: programGuard, outputGrace: outputGrace, endGrace: endGrace,
-                    activity: activity, share: share, logWindow: logWindow),
+                    limits: limits, activity: activity, share: share, logWindow: logWindow),
                 log: log)
         }
 
@@ -646,6 +646,50 @@ enum MacProgramHostTests {
             for await isBusy in activity.changes where !isBusy { break }
             #expect(await host.programCount == 0)
             withExtendedLifetime(streams) {}
+        }
+
+        /// A program that has ended keeps its place among those that may run while the guest holds
+        /// one of its streams open, because the relay keeps a thread, descriptors, and in terminal
+        /// mode one of the Mac's terminals. It no longer keeps its machine running.
+        @Test(arguments: [false, true])
+        func countsAnEndedProgramUntilItsStreamsHaveEnded(isInATerminal: Bool) async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            var limits = InteropPolicy.Limits()
+            limits.maximumRunning = 1
+            let host = Self.host(agent, limits: limits, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = ["/usr/bin/true"]
+            try agent.send(
+                .macStart(isInATerminal ? Self.inATerminal(program) : Self.start(program)))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            var streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            // Of the input, the output, and the error output, the last stays open.
+            if !isInATerminal { _ = try Self.drain(streams[1]) }
+            for await isBusy in activity.changes where !isBusy { break }
+
+            func request(_ id: UInt32) throws -> ControlMessage {
+                try agent.send(.macStart(Self.start(program, id: id)))
+                return try agent.next()
+            }
+            let refusal = MacRefusal.tooManyPrograms
+            #expect(try request(2) == .macRefused(id: 2, refusal: refusal, reason: nil))
+            #expect(!activity.isBusy)
+            streams = []
+            // The daemon learns of the end a moment later. Each try gets its own answer.
+            for id in 3...1_000 as ClosedRange<UInt32> {
+                let answer = try request(id)
+                if case .macAccepted(id, _) = answer { return }
+                try #require(answer == .macRefused(id: id, refusal: refusal, reason: nil))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("the place was not free again")
         }
 
         /// Another agent may use a number again once its program is forgotten. That program's
