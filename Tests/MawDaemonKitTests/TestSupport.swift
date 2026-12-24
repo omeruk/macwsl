@@ -126,7 +126,24 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     let macShare: SharedDirectory?
     let unexpectedStops: AsyncStream<String>
     let idleTimeout: MawSettings.IdleTimeout?
-    let activity: MachineActivity? = MachineActivity()
+    /// Reading it runs `whenActivityIsRead` first, once, on the reader's own thread.
+    var activity: MachineActivity? {
+        let hook = activityHook.withLock { hook in
+            defer { hook = nil }
+            return hook
+        }
+        hook?(counted)
+        return counted
+    }
+    /// What happens at the next read of `activity`: the registry reads it on its actor, so it
+    /// cannot have heard yet of a use that begins and ends then.
+    var whenActivityIsRead: (@Sendable (MachineActivity) -> Void)? {
+        get { activityHook.withLock { $0 } }
+        set { activityHook.withLock { $0 = newValue } }
+    }
+    private let counted = MachineActivity()
+    private let activityHook = OSAllocatedUnfairLock(
+        initialState: (@Sendable (MachineActivity) -> Void)?.none)
     let startSettings: SettingsFile?
     let shareState: MacShareState?
     let featuresOff: [GuestFeature]

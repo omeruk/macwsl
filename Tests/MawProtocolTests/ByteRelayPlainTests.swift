@@ -138,6 +138,55 @@ import Testing
         }
     #endif
 
+    /// A write function in which another writer of the pipe adds 16 bytes before each data frame
+    /// goes out. The first frame waits until the test releases it.
+    private final class OtherWriter: @unchecked Sendable {
+        private let lock = ConditionLock()
+        private let pipe: OwnedDescriptor
+        private var reached = false
+        private var released = false
+
+        init(_ pipe: OwnedDescriptor) { self.pipe = pipe }
+
+        var send: ByteRelay.Send {
+            { descriptor, bytes, size in
+                if size > FramedStream.endFrame.count {
+                    try? writeAll([UInt8](repeating: 0, count: 16), to: self.pipe.rawValue)
+                    self.lock.withLock { self.reached = true }
+                    _ = Helpers.eventually { self.lock.withLock { self.released } }
+                }
+                return maw_send(descriptor, bytes, size)
+            }
+        }
+
+        var isReached: Bool { lock.withLock { reached } }
+        func release() { lock.withLock { released = true } }
+    }
+
+    /// Asked to end, a pipe's relay sends the bytes that the pipe holds at that moment, and its
+    /// end, although a descendant of the program has the pipe open and goes on writing.
+    @Test func endsAPipesStreamAfterWhatThePipeHolds() throws {
+        let macOutput = try Self.pipePair()
+        try writeAll(Self.bytes(64), to: macOutput.write.rawValue)
+        let (hostStream, client) = try Helpers.pair()
+        let host = Helpers.Ending()
+        let other = OtherWriter(macOutput.write)
+        let relay = try #require(
+            ByteRelay.start(
+                .pipes(reader: macOutput.read, writer: nil), stream: hostStream, role: .host,
+                bufferSize: 16, send: other.send, finished: host.report))
+        // The relay has taken 16 bytes, and the pipe holds 48 and the other writer's first 16.
+        try #require(Helpers.eventually { other.isReached })
+        relay.finishSending()
+        other.release()
+        let frames = try #require(try Helpers.readFramesToEnd(client))
+        let data = frames.filter { $0.type == .streamData }.flatMap(\.payload)
+        #expect(data == Self.bytes(64) + [UInt8](repeating: 0, count: 16))
+        try writeAll(FramedStream.endFrame, to: client.rawValue)
+        #expect(host.wait() == .completed)
+        macOutput.write.close()
+    }
+
     /// A write to the plain side that fails is recorded with its `errno` before the relay
     /// aborts, so that a Mac program's client can tell a reader that has gone from another
     /// failure (docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19"): a pipe

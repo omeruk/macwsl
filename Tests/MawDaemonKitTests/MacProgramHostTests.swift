@@ -5,6 +5,7 @@ import MawCore
 import MawProtocol
 import MawVirtualization
 import Testing
+import os
 
 @testable import MawDaemonKit
 
@@ -761,6 +762,97 @@ enum MacProgramHostTests {
             try await Self.waitForAPlace(agent, from: 2)
         }
 
+        /// Asks for a program, dials its streams, and waits until it has started.
+        static func begin(_ start: MacStart, on agent: FakeAgent) throws -> [OwnedDescriptor] {
+            try agent.send(.macStart(start))
+            guard case .macAccepted(start.id, let nonces) = try agent.next() else {
+                throw TestFailure("expected macAccepted")
+            }
+            let streams = try agent.dial(nonces)
+            try #require(try agent.next() == .macStarted(id: start.id))
+            return streams
+        }
+
+        /// What a descendant with a process group of its own does after its program has ended.
+        enum Descendant: CaseIterable { case holdsTheOutput, writes, holdsATerminalProgramsErrors }
+
+        /// The daemon ends a program's streams once it has reaped it, so that `mac` ends with it,
+        /// although a descendant in a process group of its own still holds a pipe. It closes the
+        /// pipe as well: a descendant that goes on writing ends by SIGPIPE.
+        @Test(arguments: Descendant.allCases)
+        func endsTheStreamsOfAProgramWhoseDescendantLivesOn(_ kind: Descendant) async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let lasting = LastingProgram()
+            defer { lasting.end() }
+            // `set -m` gives the background job a process group of its own.
+            var start = Self.start(
+                ["/bin/sh", "-c", "set -m; \"$0\" \"$@\" &"] + lasting.arguments)
+            switch kind {
+            case .holdsTheOutput: break
+            case .writes:
+                start.arguments[2] = "set -m; while echo $1; do :; done &"
+            case .holdsATerminalProgramsErrors:
+                start.arguments[2] = "set -m; \"$0\" \"$@\" < /dev/null > /dev/null &"
+                start.terminal = MacTerminal(
+                    rows: 24, columns: 80, type: "xterm", standardError: false)
+            }
+            let isRunning = { @Sendable in
+                Self.run("/usr/bin/pgrep", ["-f", "\(lasting.arguments[1])$"]) == 0
+            }
+            let streams = try Self.begin(start, on: agent)
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            #expect(isRunning())
+            for output in streams[(kind == .holdsATerminalProgramsErrors ? 0 : 1)...] {
+                _ = try Self.drain(output)
+            }
+            if kind == .writes {
+                try await eventually("the writing descendant ends") { !isRunning() }
+            } else {
+                #expect(isRunning())
+            }
+        }
+
+        /// What still waits in the pipe when the program is reaped, because the client has not
+        /// read yet, arrives in full before the stream's end.
+        @Test func deliversTheOutputThatWaitsInThePipeAfterTheReap() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            // More than the stream's sockets hold, and less than they and the pipe hold together.
+            let streams = try Self.begin(Self.start(["/usr/bin/seq", "1", "8000"]), on: agent)
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            for await isBusy in activity.changes where !isBusy { break }
+            let expected = (1...8000).map { "\($0)\n" }.joined()
+            #expect(try String(decoding: Self.drain(streams[1]), as: UTF8.self) == expected)
+        }
+
+        /// What a child in the program's own process group writes at the SIGHUP that follows the
+        /// program's exit arrives before the stream's end.
+        @Test func deliversWhatAChildWritesAtTheHangUp() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent, endGrace: .seconds(3600))
+            await host.start()
+            defer { Task { await host.stop() } }
+            let child = LastingProgram()
+            defer { child.end() }
+            let script =
+                "(trap 'echo late; exit' HUP; echo ready; "
+                + child.arguments.joined(separator: " ") + ") & read line"
+            let streams = try Self.begin(Self.start(["/bin/sh", "-c", script]), on: agent)
+            let ready = try Self.readOutput(streams[1]) { $0 == Array("ready\n".utf8) }
+            try #require(!ready.ended)
+            try writeAll(
+                Frame(type: .streamData, payload: Array("go\n".utf8)).encoded,
+                to: streams[0].rawValue)
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            #expect(try Self.drain(streams[1]) == Array("late\n".utf8))
+        }
+
         /// Another agent may use a number again once its program is forgotten. That program's
         /// output, which the agent reads only then, must not count for the second one, whose exit
         /// waits for its own output, here to the end of the grace.
@@ -1380,6 +1472,81 @@ enum MacProgramHostTests {
             let running = program.isRunning()
             #expect(running != nil, "pgrep did not answer")
             #expect(running != true, "the program still runs")
+        }
+
+        /// A pipe to a guard that takes only `room` more bytes, and what reads it.
+        static func guardPipe(room: Int) throws -> (reader: OwnedDescriptor, writer: Int32) {
+            var ends: [Int32] = [-1, -1]
+            try #require(maw_pipe(&ends) == 0)
+            try #require(maw_set_nonblocking(ends[1]) == 0)
+            var bytes = [UInt8](repeating: UInt8(ascii: "\n"), count: 512)
+            while write(ends[1], bytes, bytes.count) > 0 {}
+            while write(ends[1], bytes, 1) > 0 {}
+            if room > 0 { try #require(read(ends[0], &bytes, room) == room) }
+            return (OwnedDescriptor(ends[0]), ends[1])
+        }
+
+        /// A program that the guard could not record leaves the daemon's list once it has been
+        /// reaped, and so does the monitor of one in a terminal, of which the first guard here
+        /// takes the first record and not the second. A later guard is to end neither.
+        @Test(arguments: [false, true])
+        func forgetsAProgramThatTheGuardCouldNotRecord(isInATerminal: Bool) async throws {
+            let first = try Self.guardPipe(room: isInATerminal ? 40 : 0)
+            var later: [Int32] = [-1, -1]
+            try #require(maw_pipe(&later) == 0)
+            try #require(maw_set_nonblocking(later[0]) == 0)
+            _ = maw_suppress_sigpipe(later[1])
+            let (reader, writer) = (later[0], later[1])
+            defer { close(reader) }
+            let launches = OSAllocatedUnfairLock(initialState: 0)
+            let programGuard = MacProgramGuardLink(launch: {
+                switch launches.withLock({ count in
+                    count += 1
+                    return count
+                }) {
+                case 1: OwnedDescriptor(first.writer)
+                case 2: nil
+                default: OwnedDescriptor(writer)
+                }
+            })
+            let agent = FakeAgent()
+            let host = Self.host(agent, programGuard: programGuard)
+            await host.start()
+            defer { Task { await host.stop() } }
+            func start(_ id: UInt32) throws -> [OwnedDescriptor] {
+                var start = Self.start(["/usr/bin/true"], id: id)
+                if isInATerminal { start = Self.inATerminal(["/usr/bin/true"]) }
+                start.id = id
+                try agent.send(.macStart(start))
+                guard case .macAccepted(id, let nonces) = try agent.next() else {
+                    throw TestFailure("expected macAccepted")
+                }
+                return try agent.dial(nonces)
+            }
+            let refused = try start(1)
+            guard case .macRefused(1, .notExecutable, _) = try agent.next() else {
+                Issue.record("expected macRefused")
+                return
+            }
+            let streams = try start(2)
+            #expect(try agent.next() == .macStarted(id: 2))
+            #expect(try agent.next() == .macExited(id: 2, exit: .code(0)))
+            let text = OSAllocatedUnfairLock(initialState: "")
+            let pids: @Sendable (String) -> [Substring] = { verb in
+                text.withLock { $0 }.split(separator: "\n").map { $0.split(separator: " ") }
+                    .filter { $0[0] == verb }.map { $0[1] }
+            }
+            try await eventually("the later guard has forgotten every program") {
+                var bytes = [UInt8](repeating: 0, count: 4096)
+                let count = read(reader, &bytes, bytes.count)
+                if count > 0 {
+                    let more = String(decoding: bytes[..<count], as: UTF8.self)
+                    text.withLock { $0 += more }
+                }
+                return pids("add").count >= (isInATerminal ? 2 : 1)
+                    && Set(pids("add")).isSubset(of: pids("remove"))
+            }
+            withExtendedLifetime((refused, streams, first.reader)) {}
         }
 
         /// A channel that the agent refuses at once is reopened ever more slowly, not every
