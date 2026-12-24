@@ -1033,6 +1033,35 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
+        /// Another process on the Mac ends a program that is stopped in a terminal, and nobody
+        /// continues it: the daemon reports that end, and the program no longer keeps its machine
+        /// running. The monitor had stopped with its program, so the daemon saw nothing of it.
+        @Test func reportsHowAnotherProcessEndedAProgramThatStaysStopped() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let pipe = try ProgramPipe()
+            let script = "echo pid $$ > \"$0\"; read line"
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let program = try #require(
+                pipe.watchProcess(within: Self.patience), "the program did not name itself")
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+            kill(program.pid, SIGTERM)
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.term)))
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(await host.programCount == 0)
+            withExtendedLifetime(streams) {}
+        }
+
         /// The guard hears of a program in a terminal and of its monitor, which it ends as well,
         /// and forgets both once they have been reaped.
         @Test func recordsAProgramInATerminalAndItsMonitorWithTheGuard() async throws {

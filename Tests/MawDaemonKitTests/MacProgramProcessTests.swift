@@ -369,6 +369,32 @@ func awaitExit(
         return process
     }
 
+    /// Whether macOS has process `pid` as stopped.
+    static func isStopped(_ pid: pid_t) -> Bool {
+        var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        return sysctl(&name, 4, &info, &size, nil, 0) == 0 && size > 0
+            && Int32(info.kp_proc.p_stat) == SSTOP
+    }
+
+    /// The monitor is not stopped while its program is, so that it sees what comes next: here
+    /// another process continues the program and stops it again, and that stop is told too.
+    @Test func keepsTheMonitorRunningWhileItsProgramIsStopped() async throws {
+        let process = try startCatInATerminal()
+        let stops = Stops(process)
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        #expect(Self.isStopped(process.pid) && !Self.isStopped(process.child))
+        let again = await stops.wait {
+            kill(process.pid, SIGCONT)
+            kill(process.pid, SIGSTOP)
+            return stops.count.withLock { $0 } > 1
+        }
+        #expect(again, "the second stop was not told")
+        await process.finish(grace: .zero)
+    }
+
     /// A terminal program that is stopped when it is ended leaves nothing behind. Its monitor
     /// had stopped with it and did not see its end, so `finish` never returned. In every
     /// second round, `finish` begins while the stop is still on its way to the monitor.
