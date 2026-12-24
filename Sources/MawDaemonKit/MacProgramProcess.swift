@@ -84,9 +84,9 @@ public enum MacProgramExit: Equatable, Sendable, CustomStringConvertible {
 /// The program leads a process group of its own. In terminal mode it is the child of a monitor
 /// that leads a session whose controlling terminal is its pseudo-terminal (`maw_spawn`'s
 /// `monitored_program`), so that its group is not orphaned and Ctrl-Z can stop it. The
-/// daemon's child, the program or its monitor, is kept unreaped (a zombie) once it exits,
-/// until `finish(grace:)` has ended what remains of the program's group, so that the process
-/// ID cannot be reused by another program while the daemon still signals the group.
+/// daemon's child is kept unreaped (a zombie) once it exits, until `finish(grace:)` has ended
+/// what remains of the program's group. Without a terminal, that child is the program, and no
+/// other program can take the group's ID meanwhile; a monitor reaps its program at once.
 public final class MacProgramProcess: @unchecked Sendable {
     /// The program's process ID, which is also its process group's.
     public let pid: pid_t

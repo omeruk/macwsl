@@ -442,7 +442,11 @@ client        agent                                        host
    the client relays the output of a program that ends at once.
 4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's output,
    or 250 ms after its exit if a descendant keeps the output open. The output's end is the
-   host's `streamEnd` on each output stream; in terminal mode the client ends the stream's other
+   host's `streamEnd` on each output stream. If a descendant keeps a pipe open, the host sends
+   that end after `macExited`, once it has ended the program's process group and delivered what
+   the pipe then holds: a client that waits for each output's end does not wait for the
+   descendant ([0025](decisions/0025-mac-commands.md), "Correction of 2026-12-25"). In terminal
+   mode the client ends the stream's other
    direction, the terminal's input, only after `macExited`, and the host drops input that
    arrives after the program has closed the terminal. A client whose program ended by a signal
    ends itself by that signal, without a core file. A client whose output did not reach Linux in

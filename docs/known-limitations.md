@@ -306,7 +306,7 @@ from `main`.
 - **A terminal program's process ID can be signaled after it was reaped.**
   - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
     program at once, but the daemon passes the signals that the guest forwards to the
-    program's process group until it has seen the monitor end. `finish` sends its SIGHUP and,
+    program's process group until it has reaped the monitor. `finish` sends its SIGHUP and,
     after the grace, its SIGKILL only to the groups that still have a member
     (`MacProgramProcess.groupsWithMembers`), so it no longer signals an empty group's ID; a
     group whose ID another process took between that check and each signal would still
@@ -333,8 +333,14 @@ from `main`.
   - **Seen:** `takeTerminal()` in `Sources/MawAgentKit/MacClient.swift` starts a new thread
     that waits for the foreground on every call while the client is in the background. The
     extra threads end harmlessly, because the terminal is taken only once. An outside review
-    of commit `b235675` found it.
-  - **Phase:** 12b, in the next pull request that changes the guest agent.
+    of commit `b235675` found it. The same function notes that the terminal is raw before it makes
+    it raw, outside its lock. If the program's end came between the two, within about a
+    microsecond, as when `fg` continues a command whose program has ended meanwhile, the terminal
+    would stay raw after the command. The review of pull request #67 found this by reading; 736 of
+    736 such commands in a distribution left the terminal as it was.
+  - **Until it is fixed:** `stty sane` or `reset` restores a terminal that stayed raw.
+  - **Phase:** 12b, in the next pull request that changes the guest protocol, and at the latest
+    WP-04 of `prompts/quality-program.md`.
 - **A folder whose name begins with a combining mark is taken for a part of the folder above it.**
   - **Seen:** Where a path is split at the character `/`, a slash includes the characters after it
     that Swift joins to it: combining marks, such as U+0301, and others, such as U+200D. With X as
@@ -347,18 +353,22 @@ from `main`.
     starts in X; `xdg-open` refuses X and what is in it; and a Mac program in it starts with
     `mac ./<program>` but not as `./<program>`. With `macShare = folders`, `mawpath` also refuses an
     X directly inside a shared folder. A program whose name begins so is not found as
-    `maw -e ./<name>` or as `maw -e <folder>/<name>`.
+    `maw -e ./<name>` or as `maw -e <folder>/<name>`. The same mistake at the `:` of `/etc/passwd`
+    hides a user whose full name begins so: a session of that user ends with an error, which says
+    that there is no such user, and an import does not take the user as the default one.
   - **Evidence:** `MacPath.normalized`, `MacPath.remainder`, and `MacShare.contains(linuxPath:)` in
     `Sources/MawCore`; `MawPathCommand.isShared`, `MacClient.sharedPath`, and `ChildProcess.resolve`
     in `Sources/MawAgentKit`. By reading, such a name reaches these places there too:
     `InRootFile.components(of:)` in `MacShareMount.swift`, through a link at `/etc/maw.conf` or
     `/etc/passwd` that leads into such a folder; `NetworkDNS.Files.live`, which creates the folder
     of a network file's drop-in part by part; `SessionPlanner.expandingHome`, which looks for
-    `~/`; the name of a login shell in `SessionPlanner.swift` and `LoginShellHelper.swift`; and,
-    for a folder directly in `/`, each check for an absolute path, `hasPrefix("/")`. The checks on
-    the Mac, and the directory in which a session starts without `--cd`, split at the byte instead,
-    as the kernel does (`MacPath.names(of:below:)`).
-  - **Until it is fixed:** Give `--cd` an absolute path without `..`, or rename the folder.
+    `~/`; the name of a login shell in `SessionPlanner.swift` and `LoginShellHelper.swift`; the
+    fields of `/etc/passwd` in `UserDatabase.swift` and `DefaultUserChoice.swift`; and, for a folder
+    directly in `/`, each check for an absolute path, `hasPrefix("/")`. The checks on the Mac, and
+    the directory in which a session starts without `--cd`, split at the byte instead, as the kernel
+    does (`MacPath.names(of:below:)`).
+  - **Until it is fixed:** Give `--cd` an absolute path without `..`, or rename the folder; change
+    such a full name with `chfn`.
   - **Phase:** 12b, in the next pull request that changes the guest agent, and at the latest WP-04
     of `prompts/quality-program.md`, which changes the protocol. The guest files contain these
     functions, so their fix needs a new protocol version and new guest files.
@@ -1395,8 +1405,13 @@ from `main`.
   - **Phase:** None yet.
 - **A Mac program's descendant that leaves its process group outlives its distribution.**
   - **Seen:** A Mac program ends with what remains of its process group; a descendant that
-    starts a session or a group of its own, as with `setsid`, is not ended.
-  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 12.
+    starts a session or a group of its own, as with `setsid`, is not ended. Neither is a program
+    that runs as root without a terminal, as through `sudo`, which the daemon and the guard may not
+    signal: it ends by itself, or when its pipes close and it reads or writes. Until then it keeps
+    its place among the 64, and its machine does not stop for idleness.
+  - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 12;
+    docs/security.md, "Mac programs from Linux". The case of root is by reading.
+  - **Until it is fixed:** `sudo kill` on the Mac ends such a program.
   - **Phase:** None yet.
 - **Mac programs from Linux are measured on macOS 27.0.1 only.**
   - **Seen:** Spawning, signals, privacy questions, and the streams were measured on one M1 Pro
@@ -1520,3 +1535,12 @@ Deliberate choices that a decision record explains and that no phase plans to ch
   exit can interrupt a package upgrade". [Decision record
   0031](decisions/0031-stopping-a-busy-guest.md), decision 10. The owner accepted this entry on
   pull request #63.
+- **A Mac program that waits for a privacy question keeps copies of the daemon's descriptors.**
+  macOS can hold a program at its start until the owner has answered a privacy question, such as
+  the one about the folder in which it starts. Until then the new process holds a copy of every
+  descriptor that the daemon had open, so what the daemon closes meanwhile stays open for the other
+  side: a forwarded port that was released still accepts connections, which nobody serves, and if
+  the daemon exits, its guard ends the Mac programs only after the answer. The review of pull
+  request #67 found it by reading. Only an open privacy question shows it, which no test may cause,
+  and it ends with the answer. The owner accepted this entry on 2026-12-25.
+  [Decision record 0025](decisions/0025-mac-commands.md), "Correction of 2026-12-25".

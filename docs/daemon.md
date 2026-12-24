@@ -237,14 +237,18 @@ their security in docs/security.md, "Mac programs from Linux").
   reported as `macStopped`; in terminal mode the monitor, which never stops itself, tells it
   through a pipe of its own.
 - **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
-  then the program is reaped; it stays a zombie until then, so that its group's ID cannot be
-  reused. The same happens when the guest process ends (`macEnd`), when the switch is turned
+  then the daemon's child is reaped. Without a terminal, that is the program, a zombie until then,
+  so that its group's ID cannot be reused; in terminal mode it is the monitor, which has reaped the
+  program at once. Then the host ends the output streams: the relay of a pipe delivers what the pipe
+  holds at that moment and sends its `streamEnd`, within a second, although a descendant in a
+  process group of its own may still hold the pipe; that of a terminal has ended with the monitor.
+  The same happens when the guest process ends (`macEnd`), when the switch is turned
   off, and when the machine stops. The host forgets a program only once it has been reaped and
   its exit has been reported, whichever comes last, and lives on until then after the machine's
-  stop. A forgotten program still counts toward the limit of 64 until its streams have ended, whose
-  relays keep threads, descriptors, or a terminal, but it does not keep the machine running. The
-  relay of a pipe also ends within a second once the client in Linux has gone, although a
-  descendant of the program still holds the pipe. In terminal mode, the terminal hangs up when its
+  stop. A forgotten program still counts toward the limit of 64 until its streams have ended, as
+  when its client does not read them: their relays keep threads, descriptors, or a terminal. It does
+  not keep the machine running. While a program runs, the relay of its pipe ends within a second
+  once the client in Linux has gone. In terminal mode, the terminal hangs up when its
   relay ends, as when the connection to the guest is lost, and the relay is reset if a program that
   the switch ended has not ended after the grace and 250 ms more (decision record 0025).
 - **The guard.** Before the first Mac program of its run, the daemon starts

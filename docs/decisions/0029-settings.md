@@ -116,7 +116,9 @@ debug build:
 
 7. **Idle shutdown.** `vmIdleTimeout` may be `never`. A machine keeps running while it has a
    session, an open forwarded connection, or a running Mac program, clipboard, or open request;
-   a forwarded listener alone does not keep it running. The machine's and the daemon's idle
+   a forwarded listener alone does not keep it running. One that began after the idle timer was
+   set and has ended again before the guest's answer counts too: the daemon compares how many have
+   begun, and the timer starts again. The machine's and the daemon's idle
    timers run on `SuspendingClock`, which does not count time asleep, so that a user who opens
    the lid finds what was running before. Uptimes stay on `ContinuousClock`, as before, and
    count time asleep. The daemon logs why a machine stopped, as before.
