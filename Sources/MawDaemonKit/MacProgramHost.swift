@@ -563,7 +563,7 @@
                 // Unknown to the guard, the program would outlive a crash of the daemon.
                 process.send(.kill)
                 Self.release(program.terminalCopy, discarding: true)
-                Task { await process.finish(grace: .zero) }
+                Task { await Self.finish(process, grace: .zero, programGuard) }
                 for connection in connections { connection.close() }
                 programs[id] = nil
                 refuse(
@@ -752,11 +752,19 @@
             let grace = environment.endGrace
             let programGuard = environment.programGuard
             Task { [weak self] in
-                await process.finish(grace: grace)
-                let recorded = Set([process.pid, process.child])
-                await runOnDedicatedThread { recorded.forEach(programGuard.remove) }
+                await Self.finish(process, grace: grace, programGuard)
                 await self?.reaped(id, program)
             }
+        }
+
+        /// Ends and reaps a program, and has the guard forget it and its monitor. The guard's link
+        /// keeps a record that it could not send, and would give it to the next guard.
+        private static func finish(
+            _ process: MacProgramProcess, grace: Duration, _ programGuard: MacProgramGuardLink
+        ) async {
+            await process.finish(grace: grace)
+            let recorded = Set([process.pid, process.child])
+            await runOnDedicatedThread { recorded.forEach(programGuard.remove) }
         }
 
         private func reaped(_ id: UInt32, _ program: Program) {
