@@ -18,7 +18,13 @@ enum MacProgramHostTests {
 
         /// The agent's side of the interop channel.
         final class FakeAgent: @unchecked Sendable {
-            let gate = DialBackGate { _ in }
+            /// With nonces for an hour: no test waits for one to expire, and none may expire while
+            /// a busy Mac delays a test.
+            let gate: DialBackGate = {
+                var limits = DialBackGate.Limits()
+                limits.nonceLifetime = .seconds(3600)
+                return DialBackGate(limits: limits) { _ in }
+            }()
             let lock = ConditionLock()
             var channel: FrameConnection?
 
