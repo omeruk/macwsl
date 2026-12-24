@@ -96,6 +96,15 @@
             case wslConf = "/etc/wsl.conf"
         }
 
+        /// The error for a path that cannot be resolved inside the root of the import `name`.
+        /// The archive can choose the path and the reason, which the scripts report.
+        static func notResolvable(
+            _ path: String, reason: String, in name: DistroName
+        ) -> MawError {
+            .importPathNotResolvable(
+                name, path: ArchiveText.name(path), reason: ArchiveText.name(reason))
+        }
+
         /// What a resolved path is inside the root.
         enum Kind: String, Sendable {
             case directory, executable, file, other, missing, unresolvable
@@ -129,7 +138,7 @@
             /// Reads the script's output. Lines it does not know are ignored; a path that the
             /// output does not name reads as missing.
             init(parsing output: String) {
-                for line in output.split(separator: "\n") {
+                for line in ProvisioningScript.lines(of: output) {
                     let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
                         .map(String.init)
                     switch fields.first {
@@ -170,8 +179,8 @@
                 for path in [Path.passwd, .usr, .mawConf, .wslConf] {
                     let finding = finding(path)
                     if finding.kind == .unresolvable {
-                        throw .importPathNotResolvable(
-                            name, path: path.rawValue, reason: finding.found)
+                        throw ImportInspection.notResolvable(
+                            path.rawValue, reason: finding.found, in: name)
                     }
                 }
                 let hasPasswd = finding(.passwd).isRegularFile
@@ -232,18 +241,11 @@
                 return "its top level holds \(listed),\nbut no \(missing)"
             }
 
-            /// `text` with every control character replaced by `?`, and shortened to `limit`
-            /// characters with `…` at the end, for a line of an error message.
+            /// `text` as `ArchiveText`, and shortened to `limit` characters with `…` at the end,
+            /// for a line of an error message.
             static func printable(_ text: String, limit: Int) -> String {
-                var result = String(
-                    String.UnicodeScalarView(
-                        text.unicodeScalars.map {
-                            $0.properties.generalCategory == .control ? "?" : $0
-                        }))
-                if result.count > limit {
-                    result = String(result.prefix(limit - 1)) + "…"
-                }
-                return result
+                let name = ArchiveText.name(text)
+                return name.count > limit ? String(name.prefix(limit - 1)) + "…" : name
             }
         }
     }

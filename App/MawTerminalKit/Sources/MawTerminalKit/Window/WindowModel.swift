@@ -625,7 +625,8 @@ package final class WindowModel {
         for (pane, report) in zip(panes, reports) {
             switch report {
             case .none: break
-            case .program(let name): programs.append(name ?? "a program in \(pane.displayName)")
+            case .program(let name):
+                programs.append(name.map(ReportedText.shown) ?? "a program in \(pane.displayName)")
             case .noAnswer: silent.append(pane.displayName)
             }
         }

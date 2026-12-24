@@ -457,6 +457,35 @@ final class LogLines: Sendable {
     }
 }
 
+/// A step of the product that a test holds: the step waits in `pass()`, on a thread of its own,
+/// until the test calls `release()`; the test waits in `reached()` until the step is there.
+final class HeldStep: @unchecked Sendable {
+    private let lock = ConditionLock()
+    private var isReleased = false
+    private let arrivals: AsyncStream<Void>
+    private let arrival: AsyncStream<Void>.Continuation
+
+    init() { (arrivals, arrival) = AsyncStream.makeStream(of: Void.self) }
+
+    func pass() {
+        arrival.finish()
+        lock.withLock {
+            while !isReleased { lock.wait() }
+        }
+    }
+
+    func reached() async {
+        for await _ in arrivals {}
+    }
+
+    func release() {
+        lock.withLock {
+            isReleased = true
+            lock.broadcast()
+        }
+    }
+}
+
 /// What happened, in order: the fake machines' events and the daemon's log lines. A test waits
 /// for an event without polling; its suite's time limit bounds the wait, which a cancellation
 /// ends.

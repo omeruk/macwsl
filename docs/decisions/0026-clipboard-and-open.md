@@ -116,6 +116,11 @@ platform does").
    stream ends without its `streamEnd` frame, as when the client is killed, leaves the clipboard
    unchanged.
 
+   Turning the switch off refuses every built-in request in progress with `switchedOff` and ends
+   its stream. From then on the request neither reads nor writes the clipboard, opens nothing,
+   and sends no more text to Linux. A copy that was already handed to the clipboard, or an item
+   that was already handed to Launch Services, cannot be taken back, and reports its own outcome.
+
 3. **The clipboard is `NSPasteboard.general` in `mawd`**, used on the main actor. It does not
    depend on the locale, it sees the types that decision 12 needs, it starts no process, and it
    is about 44 times faster than `/usr/bin/pbcopy` for 1 KiB.
@@ -124,7 +129,8 @@ platform does").
      code points. It then clears the pasteboard and writes one item of type
      `public.utf8-plain-text` with `setString(_:forType:)`. The bytes arrive unchanged: line
      endings, a byte order mark, NUL, and both Unicode normalization forms pass as they are.
-     It checks the session again before it writes (decision 6).
+     It checks the session again before it writes (decision 6), and writes nothing once the
+     switch has been turned off (decision 2).
    - **Reading.** The daemon refuses when any item's types contain
      `org.nspasteboard.ConcealedType` or `org.nspasteboard.TransientType`. Otherwise it takes
      the first item's `public.utf8-plain-text` data, if it has some, and sends those bytes
@@ -218,7 +224,8 @@ platform does").
    - The daemon observes the distributed notifications `com.apple.screenIsLocked` and
      `com.apple.screenIsUnlocked` on its main run loop (`ScreenLockMonitor`), starting from the
      key's state when it starts.
-   - For each request it reads `CGSessionCopyCurrentDictionary` (81 µs) and refuses with
+   - For each request, when it arrives and again right before the clipboard is used or the item
+     is opened, it reads `CGSessionCopyCurrentDictionary` (81 µs) and refuses with
      `sessionLocked` when the key `CGSSessionScreenIsLocked` or the notifications say locked,
      and with `notOnConsole` when the dictionary is missing or its `kCGSessionOnConsoleKey` is
      not 1. Both measured gaps between the two signals therefore refuse.
@@ -253,7 +260,9 @@ platform does").
 7. **Logging.** One line per request in `mawd.log`, within the window of
    [0025](0025-mac-commands.md), decision 14: `clipboard: copy`, `clipboard: paste`, `open: url`,
    `open: file`, or `open: folder`, the guest user ID, the duration, and `done` or the refusal's
-   code. Clipboard text, URLs, their schemes, and paths are never logged.
+   code. The line is written when the request ends, also after its machine has stopped; a request
+   in progress when the daemon itself exits gets none. Clipboard text, URLs, their schemes, and
+   paths are never logged.
 
 8. **The protocol and the interface.** The guest protocol becomes version 12: the program
    kinds `clipboard` and `open`, 0 to 3 nonces in `macAccepted` and streams in `macStreams`, and

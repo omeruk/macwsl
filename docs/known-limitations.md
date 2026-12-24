@@ -20,6 +20,24 @@ from `main`.
     platform does".
   - **Phase:** 08, pull request B, whose acceptance includes an owner check with a VPN.
 
+## WP-01: Terminal escape sequences follow the daemon's policy
+
+- **The terminal app writes the clipboard and opens links without the daemon's rules.**
+  - **Seen:** A program in a pane, local or Linux, writes the Mac's general clipboard with OSC 52,
+    without a limit of the app's own, whether or not the distribution's interop switch is on or the
+    screen is locked, and without asking. A click on an OSC 8 link, or on a URL or path that
+    SwiftTerm finds in the text, opens it whatever its scheme, and a link without a scheme as a Mac
+    path; an OSC 8 link's visible text can differ from its URL.
+  - **Evidence:** `PaneController.clipboardCopy` and `PaneController.requestOpenLink`
+    (`App/MawTerminalKit/Sources/MawTerminalKit/Window/PaneController.swift`), which call
+    `NSPasteboard.general` and SwiftTerm 1.20.0's `TerminalView.openDefaultLink`; findings G-03
+    and G-04 of `prompts/quality-program.md`. The daemon's rules for `pbcopy` and `xdg-open`
+    are in modules that the app can import since WP-01's first pull request
+    ([0032](decisions/0032-mac-file-checks.md)).
+  - **Until it is fixed:** Do not click a link in a pane whose program you do not trust.
+  - **Phase:** WP-01 of `prompts/quality-program.md`, its second pull request
+    (`fix/terminal-escape-policy`).
+
 ## WP-10: Machines survive the daemon
 
 - **The daemon's exit can interrupt a package upgrade.**
@@ -298,27 +316,45 @@ from `main`.
     owner's processes. Pull request #41's code review found it.
   - **Phase:** 12b. The monitor could keep the program unreaped until the daemon releases it.
 - **The agent keeps a refused `mac` client after a failed dial-back.**
-  - **Seen:** In `Sources/MawAgentKit/InteropServer.swift`, `dial` (line 404), when a
-    connection to the host fails, and `handle(_:)`, when no thread can be started for `dial`
-    after `macAccepted` (lines 376 to 381), send the client `macRefused` without setting
-    `client.finished` or calling `client.shutDown()`, as `handle(.macRefused)` does (lines 383
-    to 387). When the client then closes, `serve()` sends a second `macEnd` (lines 205 to
-    208); if the interop channel ends first, `channelEnded()` sends the client a second
-    `macRefused`; and the client's slot among the agent's 64 is held until the client closes.
-    The second `macEnd` is harmless: the daemon ignores a `macEnd` for an ID it no longer has
-    (`Sources/MawDaemonKit/MacProgramHost.swift:272-274`), and the agent's IDs increase, and
-    wrap only after `UInt32.max` requests (`register`,
-    `Sources/MawAgentKit/InteropServer.swift:270-278`). An outside review of commit `b235675`
-    found it.
+  - **Seen:** In `Sources/MawAgentKit/InteropServer.swift`, `dial(_:for:id:)`, when a
+    connection to the host fails, and `handle(_:)`, when no thread can be started for that dial
+    after `macAccepted`, send the client `macRefused` without setting `client.finished` or
+    calling `client.shutDown()`, as `handle(_:)` does for the host's own `macRefused`. When the
+    client then closes, `serve(_:)` sends a second `macEnd`; if the interop channel ends first,
+    `channelEnded()` sends the client a second `macRefused`; and the client's slot among the
+    agent's 64 is held until the client closes. The second `macEnd` is harmless: the daemon
+    ignores a `macEnd` for an ID it no longer has (`MacProgramHost.receive(_:on:)`), and the
+    agent's IDs increase, and wrap only after `UInt32.max` requests
+    (`InteropServer.register(_:)`). An outside review of commit `b235675` found it.
   - **Phase:** 12b. Set `finished` and shut the client down on both paths, in the next pull
     request that changes the guest agent (`Sources/MawAgentKit/**` is a Guest workflow path).
 - **A `mac` client in the background starts a waiting thread on every call to take the
   terminal.**
-  - **Seen:** `takeTerminal()` (`Sources/MawAgentKit/MacClient.swift:749`) starts a new thread
+  - **Seen:** `takeTerminal()` in `Sources/MawAgentKit/MacClient.swift` starts a new thread
     that waits for the foreground on every call while the client is in the background. The
     extra threads end harmlessly, because the terminal is taken only once. An outside review
     of commit `b235675` found it.
   - **Phase:** 12b, in the next pull request that changes the guest agent.
+- **A folder whose name begins with a combining mark is taken for a part of the folder above it.**
+  - **Seen:** Where a path is split at the character `/`, a slash includes the characters after it
+    that Swift joins to it: combining marks, such as U+0301, and others, such as U+200D. With X as
+    a folder whose name begins so, `maw --cd ..` from inside X goes one folder too high, at any
+    depth: in `~/a/X` the session starts in `/mnt/mac` instead of `/mnt/mac/a`, without a notice.
+    From an X directly in the home folder it ends with an error. `mawpath` makes the same mistake
+    with `..` after X. In Linux, an X directly in the home folder also counts as not shared:
+    `mawpath` gives no path for it in either direction; `mac` says that the folder is not shared
+    and that it starts in the Mac's home directory, although the program starts in X; `xdg-open`
+    refuses X and what is in it; and a Mac program in it starts with `mac ./<program>` but not as
+    `./<program>`. With `macShare = folders`, `mawpath` also refuses an X directly inside a shared
+    folder. A program whose name begins so is not found as `maw -e ./<name>`.
+  - **Evidence:** `MacPath.normalized`, `MacPath.remainder`, and `MacShare.contains(linuxPath:)` in
+    `Sources/MawCore`; `MawPathCommand.isShared`, `MacClient.sharedPath`, and `ChildProcess.resolve`
+    in `Sources/MawAgentKit`. The checks on the Mac, and the directory in which a session starts
+    without `--cd`, split at the byte instead, as the kernel does (`MacPath.names(of:below:)`).
+  - **Until it is fixed:** Give `--cd` an absolute path without `..`, or rename the folder.
+  - **Phase:** 12b, in the next pull request that changes the guest agent, and at the latest WP-04
+    of `prompts/quality-program.md`, which changes the protocol. The guest files contain these
+    functions, so their fix needs a new protocol version and new guest files.
 
 - **A link that another network manager configures can keep the NAT network's DNS server.**
   - **Seen:** maw turns off the DHCP and router-advertised DNS servers through a drop-in for
@@ -583,24 +619,6 @@ from `main`.
     `Sources/MawDaemonKit/DaemonService.swift`; the `terminate` request carries no reason of
     its client.
   - **Phase:** 12b: the reason names what stopped the machine, such as the terminal app.
-- **Titles, working directories, and program names that programs report are shown
-  unfiltered.**
-  - **Seen:** A program in a pane sets the pane's title with OSC 0 or 2 and its working
-    directory with OSC 7, and a guest process can set its own name with `prctl(PR_SET_NAME)`,
-    which the session reports as the foreground program. The app shows the title and the
-    directory as they arrive, in the window's title, the title bar, the pane grid, and the
-    key-hint bar, and the program's name in the question before a tab or the app closes, so
-    format characters such as U+202E take effect there and can make a name look like another.
-    This is existing behavior, which this branch does not change; since phase 07, a program of
-    a distribution can also write `settings.json` through `/mnt/mac`, whose `localShell` name
-    the app now shows filtered.
-  - **Evidence:** `WindowModel.updateWindowTitle()` (`pane.title ?? pane.displayName`) and the
-    close and quit question's program names (`.program(let name)`,
-    `App/MawTerminalKit/Sources/MawTerminalKit/Window/WindowModel.swift:614`), and
-    `pane.workingDirectory` in `Views/TitleBarView.swift`, `Views/PaneGridView.swift`, and
-    `Views/KeyHintBar.swift`; pull request #33, code review.
-  - **Phase:** 12b. Filter once where titles, directories, and program names are shown, in
-    those places, with the rules of `TerminalSessionError.displayable(_:)`.
 - **The terminal app's local shell start waits on the main thread until the shell runs.**
   - **Seen:** `maw_terminal_spawn` forks, and the parent reads the child's report pipe until
     `execve` closes it. Before `execve`, the child changes to the start directory, the home
@@ -1439,13 +1457,11 @@ Deliberate choices that a decision record explains and that no phase plans to ch
   that the guest replaces between the opener's checks and Launch Services' open gains it nothing.
   [Decision record 0026](decisions/0026-clipboard-and-open.md), "Consequences".
 - **A request that the host refuses still counts against the start rate limit.**
-  `InteropPolicy.decide` (`Sources/MawDaemonKit/InteropPolicy.swift:50`) takes a start from the
-  rate limit of 100 starts per second, in bursts of 200 (line 76), before `MacProgramHost`
-  refuses a request as `notShared` (`Sources/MawDaemonKit/MacProgramHost.swift:333`) or as
-  `busy` when the dial-back gate is full (lines 344 to 348), and so before `beginBuiltIn`
-  refuses a clipboard or open request, for example as `busy` (line 750). Such a request has
-  reached the host, so it counts against the limit. An outside review of commit `b235675`
-  found it.
+  `InteropPolicy.decide` takes a start from the rate limit of 100 starts per second, in bursts
+  of 200, before `MacProgramHost.begin(_:on:)` refuses a request as `notShared`, or as `busy`
+  when the dial-back gate is full, and so before `beginBuiltIn(_:on:)` refuses a clipboard or
+  open request, for example as `busy`. Such a request has reached the host, so it counts
+  against the limit. An outside review of commit `b235675` found it.
   [Decision record 0025](decisions/0025-mac-commands.md), "Limits".
 - **Documents saved as packages are not opened.** Pages, Keynote, and Numbers documents saved
   as packages, RTFD documents, and Xcode projects conform to `com.apple.package`, and decision 13

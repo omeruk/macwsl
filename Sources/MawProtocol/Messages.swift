@@ -496,7 +496,7 @@ public struct ForwardingConnect: Equatable, Sendable {
 
 /// An error the agent reports.
 public struct AgentError: Codable, Equatable, Sendable, CustomStringConvertible {
-    public enum Code: String, Codable, Equatable, Sendable {
+    public enum Code: String, Codable, Equatable, Sendable, CaseIterable {
         /// The two sides speak different protocol versions; `hostVersion` and `guestVersion`
         /// name them.
         case versionMismatch

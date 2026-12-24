@@ -46,9 +46,7 @@ struct StopSupport {
         """
 
     func logLines() -> [String] {
-        let log = maw.logDirectory.appending(path: "mawd.log")
-        return String(decoding: (try? Data(contentsOf: log)) ?? Data(), as: UTF8.self)
-            .split(separator: "\n").map(String.init)
+        ((try? maw.daemonLog()) ?? "").split(separator: "\n").map(String.init)
     }
 
     /// The lines of the log after its first `count` that are about `name` and contain `text`.

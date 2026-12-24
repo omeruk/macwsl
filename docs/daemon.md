@@ -228,18 +228,21 @@ their security in docs/security.md, "Mac programs from Linux").
   The host registers one nonce per stream with the 19802 gate, and once every connection has
   arrived it makes the program's pipes or pseudo-terminal, starts it
   (`MacProgramProcess`: `posix_spawn` in pipe mode, `maw_spawn` in terminal mode, with a
-  monitor that leads the session, on a thread of its own), records it with the guard, and
-  relays each stream with `ByteRelay` (`host` role); a
-  program that the guard cannot record is killed and refused. A request that read the switch just
-  before it was turned off is refused. It reports the exit once the
-  program's output has ended, that is once each output stream's `streamEnd` is written, or
-  250 ms after the exit. A stop is reported as `macStopped`.
+  monitor that leads the session, on a thread of its own), records both with the guard, and
+  relays each stream with `ByteRelay` (`host` role); a program that the guard cannot record is
+  killed and refused. A request that read the switch just before it was turned off is refused,
+  and so is an accepted one whose connections have not all arrived by then, because its client
+  still waits for an answer. The host reports the exit once the program's output has ended, that
+  is once each output stream's `streamEnd` is written, or 250 ms after the exit. A stop is
+  reported as `macStopped`.
 - **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later,
   then the program is reaped; it stays a zombie until then, so that its group's ID cannot be
   reused. The same happens when the guest process ends (`macEnd`), when the switch is turned
-  off, and when the machine stops. In terminal mode, the terminal hangs up when its relay
-  ends, as when the connection to the guest is lost, and the relay is reset if a program that
-  the switch ended has not ended after the grace and 250 ms more (decision record 0025).
+  off, and when the machine stops. The host forgets a program only once it has been reaped and
+  its exit has been reported, whichever comes last, and lives on until then after the machine's
+  stop. In terminal mode, the terminal hangs up when its relay ends, as when the connection to
+  the guest is lost, and the relay is reset if a program that the switch ended has not ended
+  after the grace and 250 ms more (decision record 0025).
 - **The guard.** Before the first Mac program of its run, the daemon starts
   `mawd guard-mac-programs` (`MacProgramGuard`), the same executable, in a session of its own,
   with a pipe from the daemon as its standard input and `/dev/null` as its standard output and
@@ -251,7 +254,9 @@ their security in docs/security.md, "Mac programs from Linux").
 - **The log.** One line per Mac program in `mawd.log`, such as
   `Ubuntu-24.04: mac: sw_vers uid 1000 pid 4211 ran 27 ms, exit 0`, and one per refusal with its
   code, at most 20 per distribution per 10 seconds, then the count, which is also logged when the
-  window ends and when the machine stops (decision record 0025, decision 14).
+  window ends and when the machine stops (decision record 0025, decision 14). A program's line is
+  written when its exit is reported, also after its machine has stopped. A program that has not
+  ended when the daemon itself exits gets none; the guard ends it.
 - **The clipboard and open.** The host carries out `pbcopy`, `pbpaste`, and `xdg-open` itself,
   with no Mac process ([decision record 0026](decisions/0026-clipboard-and-open.md)), through
   `MacServices`, which the daemon creates once and shares with every machine: the clipboard
@@ -261,10 +266,15 @@ their security in docs/security.md, "Mac programs from Linux").
   reading per request). Such a request passes `InteropPolicy` and the session check, then runs
   on a task of its own, so that the channel goes on: a paste reads the clipboard before it
   accepts, a copy reads its one stream through a socket pair and a `ByteRelay` to its end, at
-  most 16 MiB, and checks the session again before it writes, and an open checks its target
-  (`OpenTarget`, `OpenFileCheck`) and answers once the opener returns, or after 10 seconds
-  (`MacServices.openTimeout`). The log has one line per request, such as
-  `Ubuntu-24.04: clipboard: copy uid 1000 ran 3 ms, done`, within the same window.
+  most 16 MiB, and an open checks its target (`OpenTarget`, `OpenFileCheck`) and answers once the
+  opener returns, or after 10 seconds (`MacServices.openTimeout`). Each looks at the session again
+  right before its turn: a paste and a copy once the main thread is free, an open after the check
+  of its target. When the switch is turned off, each request in progress is refused with
+  `switchedOff` and its stream ends; it then neither reads nor writes the clipboard, opens
+  nothing, and sends no more text, but a copy that the clipboard has already, or an item that
+  Launch Services has already, still reports its own outcome. The log has one line per request,
+  written when it ends, such as `Ubuntu-24.04: clipboard: copy uid 1000 ran 3 ms, done`, within
+  the same window.
 
 ### Rosetta
 
@@ -488,7 +498,8 @@ Each machine writes its console to `~/Library/Logs/maw/<machine>.log`, for examp
 The provisioning machine of an installation writes to `install/<name>.log`, in a directory of
 its own, so that it never shares a file with a distribution's console log: a distribution named
 `install-foo` writes `install-foo.log`. No distribution may be named after another file there
-(`mawd`, `debug-boot-console`, `initramfs`, in any case).
+(`mawd`, `debug-boot-console`, `initramfs`, in any case). A log that has reached 10 MiB makes
+room for a new one (see "Log files").
 
 ## The daemon
 
@@ -663,7 +674,7 @@ there is no negotiation.
 | `checkInstall(distribution:name:)` | `installPossible` | Checks what can be checked before the account is known: the distribution is in the catalog, the name is free and not being installed, and the volume has room. `maw --install` sends it before it asks for the account; `install` checks the same again. From interface version 12, `checkInstall`, `install`, and `import` fail with `invalidSettings` while the settings have errors. |
 | `cancel` | `cancelled(wasRunning:)` | Cancels this connection's installation, export, or import, and replies once its traces are removed; the operation's own reply is then `failure(installationCancelled)`, `failure(exportCancelled)`, or `failure(importCancelled)`. An installation or an import that has already registered the distribution finishes instead, and `wasRunning` is false; so is it for one that had already ended, successfully or not. The daemon sends the installation's own reply before this one, but in `maw` the two replies resume different tasks, which run in either order. When `wasRunning` is false, `maw` therefore waits up to 500 ms for the installation's reply and reports what it says: installed, or the failure. Without the reply, it reports that whether the distribution was installed is not known (`installationOutcomeUnknown`). |
 | `listDistributions` | `distributions(DistributionList)` | Every installed distribution, by stored name and sorted by name, each with a `DistributionState` (`stopped`, `starting`, `running`, or `stopping`) and the switches in effect from its next start, for Mac programs (`interop`) and, from interface version 12, for Rosetta (`rosetta`): its own, or the settings' where it has none (maw's defaults while the settings file has errors, which `invalidSettings`, from interface version 12, then names), whether the switches hold (`switches`, from interface version 13), what a running one's `/etc/maw.conf` turned off (`offInGuest`, from interface version 14), and the effective default: the one `state.json` names if it is installed, otherwise the first installed one by name. With nothing installed, the list is empty and the default is absent; clients report that. It starts no machine. |
-| `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`), atomically; from interface version 12, `true` is stored as well, so that it holds whatever the settings say. It starts no machine; turning it off ends the distribution's running Mac programs. The reply carries the stored spelling. Interface version 10. |
+| `setInterop(DistroName, enabled:)` | `interopSet(DistroName, enabled:)` | Resolves the name and writes the switch for Mac programs into the distribution's `distro.json` (`interop`), atomically; from interface version 12, `true` is stored as well, so that it holds whatever the settings say. It starts no machine; turning it off ends the distribution's running Mac programs and refuses its requests in progress. The reply carries the stored spelling. Interface version 10. |
 | `setRosetta(DistroName, enabled:)` | `rosettaSet(DistroName, enabled:)` | The same for Rosetta (`rosetta` in `distro.json`), from the machine's next start. Interface version 12. |
 | `setDefault(DistroName)` | `defaultSet(DistroName)` | Resolves the name (see "Machines") and records the stored spelling in `state.json`, which is written atomically. The reply carries the stored spelling. It starts no machine. |
 | `terminate(DistroName, force:)` | `terminated(TerminateSummary)` | Resolves the name and stops that one machine (see "Terminating one distribution"); without `force`, from interface version 17, only if it is not busy. The reply comes once the machine has stopped. `TerminateSummary` holds whether this request stopped the machine and how many sessions ended. |
@@ -787,7 +798,9 @@ distribution's machine, and the import reports that start as failed.
    `removalFailed`, and nothing is changed;
 3. if the distribution was the default, records the first installed distribution as the
    default in `state.json`, or none if nothing is left;
-4. deletes `<name>.log`, `install/<name>.log`, and `export/<name>.log` in the log directory;
+4. deletes `<name>.log`, `install/<name>.log`, and `export/<name>.log` in the log directory,
+   each with its older file, such as `<name>.log.1`, and with the `<name>.log.new` that an
+   interrupted rotation can leave;
 5. deletes the renamed directory, and publishes a snapshot to the watchers.
 
 Nothing after the rename is undone or interrupted. A
@@ -874,7 +887,8 @@ sends SIGTERM to `/usr/bin/gzip`, also while it waits on an idle pipe, and remov
 directory. A truncated or corrupt archive fails the extraction with the messages of gzip and
 bsdtar.
 The daemon closes its copy of the descriptor before it replies, and it records the archive's
-path but never opens it; `mawd.log` shows it with control characters escaped.
+path but never opens it; `mawd.log` shows its first 500 bytes, with control characters escaped
+and format characters as `?`.
 
 ### The session lease
 
@@ -1075,6 +1089,34 @@ the boundary until phase 13.
 | `~/Library/Logs/maw/install/<name>.log` | The console of the machine that provisioned `<name>`, from its last installation attempt. Earlier builds wrote `install-<name>.log`; those files stay where they are. |
 | `~/Library/Logs/maw/export/<name>.log` | The console of the machine that exported `<name>`, from its last export. |
 | `~/Library/Logs/maw/debug-boot-console.log` | The console of the machine that `mawd debug-boot` boots, without the daemon. |
+
+Each of these files has a limit of 10 MiB (`MawPaths.logSizeLimit`). A file that has reached it is
+renamed to `<file>.1`, such as `mawd.log.1`, which replaces an older one, and a new file begins,
+so that a log and its older file together take little more than 20 MiB. A `mawd.log` that an
+earlier build let grow beyond that keeps its size as `mawd.log.1` until the next new file begins.
+The new file is created first, as `<file>.new`: if that fails, both files stay as they are.
+
+A console's log is checked when its machine starts and before each output is written (`LogFile` in
+`Sources/MawVirtualization/Console.swift`). While no new file can begin, the machine runs and its
+output is not logged. A symbolic link or a named pipe in place of a console's log is removed, so
+that no output goes to a link's target and no start waits for a pipe's reader. Only the console's
+own file becomes `<file>.1`: what else has its name when the new file begins makes way for it, and
+a folder keeps the new file from beginning. A link in place of the directory `install` or `export`
+is refused, also when a log is to be deleted; the log directory itself may be a link, unless it has
+one of these names.
+
+The daemon does this for `mawd.log` itself (`DaemonLogFile`), because launchd opens the file only
+when it starts the daemon, and never looks at its size:
+
+- It checks the size at its start and before each line, and renames the file only if its standard
+  error is the `mawd.log` of its own log directory, by device and inode, so never when it runs in
+  a terminal.
+- It creates the new file for appending, with the mode of the old one, and puts it in place of its
+  standard output and standard error. One lock covers the check, the renames, and the write, so
+  that no line is lost, split, or out of order.
+- If no new file can begin, the daemon goes on with the full one under its old name. A line that
+  cannot be written, as on a full disk, is dropped, and the daemon goes on. It says so once for
+  each of the two in the unified log, which has every line as well.
 
 The daemon also logs to the unified log, subsystem `dev.maw`, categories `daemon` and `xpc`:
 

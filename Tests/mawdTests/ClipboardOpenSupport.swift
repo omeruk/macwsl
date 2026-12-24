@@ -83,12 +83,4 @@ extension MawIntegration {
             try JSONDecoder().decode(OpenRecord.self, from: Data($0))
         }
     }
-
-    // MARK: The log
-
-    /// The test daemon's log, which decision 11 keeps free of clipboard text, URLs, their
-    /// schemes, and paths.
-    func daemonLog() -> String {
-        (try? String(contentsOf: logDirectory.appending(path: "mawd.log"), encoding: .utf8)) ?? ""
-    }
 }

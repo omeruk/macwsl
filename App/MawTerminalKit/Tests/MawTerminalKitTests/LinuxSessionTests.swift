@@ -359,6 +359,28 @@ import os
         }
     }
 
+    /// The suggestion for a missing default user is a command to type on the Mac. The guest
+    /// chooses the name, so one that is no valid user name is not part of the command.
+    @Test(arguments: [
+        "x; open -a Calculator", "$(id)", "`id`", "a b", "a|b", "a\nb", "-f", "Ay\u{15F}e", "",
+        String(repeating: "a", count: 33),
+    ])
+    func namesNoInvalidUserInTheCommandThatItSuggests(user: String) {
+        #expect(
+            LinuxSession.suggestion(for: .userNotFound(user, distribution: "Ubuntu-24.04"))
+                == "Sessions run as the default user, [user] default in /etc/maw.conf. Name a "
+                + "user there that the distribution has, as root through "
+                + "maw -d Ubuntu-24.04 -u root.")
+    }
+
+    @Test func namesAValidUserInTheCommandThatItSuggests() {
+        #expect(
+            LinuxSession.suggestion(for: .userNotFound("ayse", distribution: "Ubuntu-24.04"))
+                == "Sessions run as the default user, [user] default in /etc/maw.conf. Create the "
+                + "user with maw -d Ubuntu-24.04 -u root -e adduser ayse, or name another one "
+                + "there.")
+    }
+
     @Test func otherSuggestionsAreMaws() {
         for error in [
             MawError.daemonNotInstalled(label: "dev.maw.mawd"), .noDistributionInstalled,

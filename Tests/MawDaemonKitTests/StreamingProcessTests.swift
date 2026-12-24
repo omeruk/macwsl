@@ -28,6 +28,26 @@ import Testing
         #expect(outcome == StreamingProcess.Outcome(status: 3, errors: "oops"))
     }
 
+    /// A byte that is not UTF-8, as in a file's name that an archive stored in another encoding,
+    /// does not hide the rest of the error text.
+    @Test func keepsAnErrorTextWithAByteThatIsNotUTF8() async throws {
+        let (outcome, _) = try await Self.run(
+            "/bin/sh", ["-c", "printf 'tar: caf\\351: cannot open\\n' >&2; exit 1"])
+        #expect(outcome.errors == "tar: caf\u{FFFD}: cannot open")
+    }
+
+    /// Only the end of a long error text is kept, at most 2 KiB. It begins with a whole
+    /// character, wherever its bytes were cut.
+    @Test(arguments: ["e", "\u{E9}", "\u{20AC}", "\u{1F600}", "e\u{301}"], 0...3)
+    func beginsALongErrorTextWithAWholeCharacter(_ character: String, offset: Int) async throws {
+        let text = String(repeating: "x", count: offset) + String(repeating: character, count: 3000)
+        let (outcome, _) = try await Self.run(
+            "/bin/sh", ["-c", "printf %s \"$0\" >&2", text])
+        #expect(outcome.errors.allSatisfy { String($0) == character })
+        let size = outcome.errors.utf8.count
+        #expect(size <= 2048 && size > 2048 - 2 * character.utf8.count - 3, "\(size)")
+    }
+
     @Test func endsWhenTheProgramExitsEvenIfItLeftNothingBehind() async throws {
         // `yes` would run for ever; head ends the pipeline, and the read must see end-of-file.
         let (outcome, output) = try await Self.run("/bin/sh", ["-c", "yes | head -c 3000000"])

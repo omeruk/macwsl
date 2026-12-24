@@ -223,8 +223,8 @@
                         hostname: Installer.hostname(for: name), defaultUser: choice,
                         mawConf: mawConf)
                     {
-                        throw .importPathNotResolvable(
-                            name, path: unresolvable.path, reason: unresolvable.reason)
+                        throw ImportInspection.notResolvable(
+                            unresolvable.path, reason: unresolvable.reason, in: name)
                     }
                 }
                 try checkCancellation(name)
@@ -348,8 +348,8 @@
             return error
         }
 
-        /// `archive` for `mawd.log`: control characters escaped, so that a file name cannot
-        /// add lines to the log.
+        /// `archive`, the name of a file on the Mac, for `mawd.log`: its control characters
+        /// escaped, and the rest as `ArchiveText`.
         static func loggable(_ archive: String) -> String {
             var result = ""
             for scalar in archive.unicodeScalars {
@@ -359,7 +359,7 @@
                     result.unicodeScalars.append(scalar)
                 }
             }
-            return result
+            return ArchiveText.name(result)
         }
 
         private static func milliseconds(since start: ContinuousClock.Instant) -> UInt64 {

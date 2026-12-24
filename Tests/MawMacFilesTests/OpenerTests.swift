@@ -5,7 +5,7 @@ import MawProtocol
 import Testing
 import UniformTypeIdentifiers
 
-@testable import MawDaemonKit
+@testable import MawMacFiles
 
 /// docs/decisions/0026-clipboard-and-open.md, decision 4, against the type database of the
 /// Mac that runs the tests.
@@ -207,6 +207,48 @@ import UniformTypeIdentifiers
         #expect(path.hasSuffix(".txt"))
     }
 
+    /// A name that begins with a combining mark, which makes one character of it and the slash
+    /// before it, is opened directly in the home directory and in a shared folder.
+    @Test func opensANameThatBeginsWithACombiningMark() throws {
+        let name = "\u{301}b.txt"
+        try #require(mkdir(real("src"), 0o755) == 0)
+        for path in [name, "src/" + name] {
+            try #require(FileManager.default.createFile(atPath: real(path), contents: nil))
+            #expect(
+                check.check(guestPath: "/mnt/mac/" + path)
+                    == .success(.file(real(path), isDirectory: false)))
+        }
+        let folders = OpenFileCheck(share: MacShareScope(home: home.path, folders: ["src"]))
+        #expect(
+            folders.check(guestPath: "/mnt/mac/src/" + name)
+                == .success(.file(real("src/" + name), isDirectory: false)))
+    }
+
+    /// The disk holds a shared folder's name with its letters decomposed: its files are opened.
+    @Test func opensAFileInASharedFolderWithDecomposedLetters() throws {
+        let folder = "Bu\u{308}cher"
+        try #require(mkdir(real(folder), 0o755) == 0)
+        try #require(
+            FileManager.default.createFile(atPath: real(folder + "/plan.txt"), contents: nil))
+        let folders = OpenFileCheck(
+            share: MacShareScope(home: home.path, folders: ["B\u{FC}cher"]))
+        #expect(
+            folders.check(guestPath: "/mnt/mac/\(folder)/plan.txt")
+                == .success(.file(real(folder + "/plan.txt"), isDirectory: false)))
+    }
+
+    /// The home directory leads to the root directory, which has every file of the Mac below it:
+    /// nothing is opened.
+    @Test func refusesEveryFileWhenTheHomeDirectoryIsTheRoot() throws {
+        let link = home.appending(path: "root")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/")
+        let root = OpenFileCheck(share: MacShareScope(home: link.path))
+        for path in ["/mnt/mac/private/etc/hosts", "/mnt/mac"] {
+            #expect(
+                root.check(guestPath: path) == .failure(OpenRefusal(.openOutsideHome)), "\(path)")
+        }
+    }
+
     @Test func resolvesALinkInsideTheHomeDirectory() throws {
         try write("target.txt")
         try FileManager.default.createSymbolicLink(
@@ -229,6 +271,7 @@ import UniformTypeIdentifiers
 
     @Test(arguments: [
         "/tmp/x", "/mnt/macintosh", "/mnt/mac/../etc", "/mnt/mac/./x", "/mnt/mac//x", "relative",
+        "/mnt/mac/../\u{301}outside",
     ])
     func refusesWhatIsNotAPathUnderTheShare(_ path: String) {
         #expect(check.check(guestPath: path) == .failure(OpenRefusal(.notShared)))
@@ -283,6 +326,70 @@ import UniformTypeIdentifiers
             at: home.appending(path: name).appending(path: "Contents"),
             withIntermediateDirectories: true)
         #expect(check.check(guestPath: "/mnt/mac/" + name) == .failure(OpenRefusal(kind: .bundle)))
+    }
+
+    /// A folder that is no package is refused by its extension, as a file is.
+    @Test func refusesAFolderWithTheExtensionOfARefusedType() throws {
+        try FileManager.default.createDirectory(
+            at: home.appending(path: "x.cer"), withIntermediateDirectories: true)
+        #expect(
+            check.check(guestPath: "/mnt/mac/x.cer") == .failure(OpenRefusal(kind: .certificate)))
+    }
+
+    /// The Finder's flag makes any folder a package, whatever its name. Foundation says so twice,
+    /// as the folder's package attribute and as its content type.
+    @Test func refusesAFolderWithThePackageFlag() throws {
+        var folder = home.appending(path: "Papers", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(
+            check.check(guestPath: "/mnt/mac/Papers")
+                == .success(.file(real("Papers"), isDirectory: true)))
+        var values = URLResourceValues()
+        values.isPackage = true
+        try folder.setResourceValues(values)
+        #expect(
+            check.check(guestPath: "/mnt/mac/Papers") == .failure(OpenRefusal(kind: .bundle)))
+        let attributes = OpenFileCheck.attributes(
+            of: real("Papers"), descriptor: -1, mode: S_IFDIR | 0o755)
+        #expect(attributes.isPackage)
+        #expect(attributes.contentType?("com.apple.package") == true)
+    }
+
+    /// A Finder alias opens another location. Only its content type names it, which also counts
+    /// when its name has the extension of a document.
+    @Test(arguments: ["Alias", "notes.txt", "photo.png"])
+    func refusesAFinderAliasFile(_ name: String) throws {
+        try write("target.txt")
+        let bookmark = try home.appending(path: "target.txt").bookmarkData(
+            options: .suitableForBookmarkFile)
+        try URL.writeBookmarkData(bookmark, to: home.appending(path: name))
+        #expect(
+            check.check(guestPath: "/mnt/mac/" + name)
+                == .failure(OpenRefusal(kind: .locationFile)))
+    }
+
+    /// The file that was checked is no longer at its path when the check ends, with nothing or
+    /// another file in its place.
+    @Test(arguments: [false, true])
+    func refusesAFileThatMovesDuringTheCheck(anotherTakesItsPlace: Bool) throws {
+        try write("note.txt")
+        try write("other.txt")
+        let home = self.home
+        let moving = OpenFileCheck(MacShareScope(home: home.path)) { path, descriptor, mode in
+            let attributes = OpenFileCheck.attributes(
+                of: path, descriptor: descriptor, mode: mode)
+            #expect(rename(path, home.appending(path: "moved.txt").path) == 0)
+            if anotherTakesItsPlace {
+                #expect(rename(home.appending(path: "other.txt").path, path) == 0)
+            }
+            return attributes
+        }
+        #expect(
+            moving.check(guestPath: "/mnt/mac/note.txt")
+                == .failure(OpenRefusal(.openFailed, "the file was moved while it was checked")))
+        #expect(
+            check.check(guestPath: "/mnt/mac/moved.txt")
+                == .success(.file(real("moved.txt"), isDirectory: false)))
     }
 
     /// A Keynote document saved as one file is opened.

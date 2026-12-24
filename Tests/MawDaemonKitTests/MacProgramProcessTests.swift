@@ -166,6 +166,12 @@ func awaitExit(
         #expect(!MacProgramSpawnError(code: EACCES).isNotFound)
     }
 
+    /// A program with a slash is a path, as for `execvp`, also when a combining mark follows the
+    /// slash and makes one character of the two.
+    @Test func takesAProgramWithASlashBeforeACombiningMarkAsAPath() throws {
+        #expect(try MacProgramProcess.resolve("bin/\u{301}tool") == "bin/\u{301}tool")
+    }
+
     @Test func refusesAFileThatIsNotExecutable() {
         let pipes = Pipes()
         defer {
@@ -342,6 +348,85 @@ func awaitExit(
         #expect(stops.exit.withLock { $0 } == .signaled(.int, macNumber: SIGINT))
         await process.finish(grace: .milliseconds(100))
         #expect(kill(process.child, 0) != 0)
+    }
+
+    /// `/bin/cat` in a pseudo-terminal whose primary side only the program's process holds.
+    func startCatInATerminal() throws -> MacProgramProcess {
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(maw_open_pty(&primary, &secondary, 30, 100) == 0)
+        defer {
+            close(primary)
+            close(secondary)
+        }
+        let process = try MacProgramProcess.start(
+            MacProgramLaunch(
+                program: "/bin/cat", arguments: ["/bin/cat"], environment: [],
+                workingDirectory: "/", standardInput: secondary, standardOutput: secondary,
+                standardError: secondary, terminal: true))
+        process.setTerminalPrimary(primary)
+        return process
+    }
+
+    /// A terminal program that is stopped when it is ended leaves nothing behind. Its monitor
+    /// had stopped with it and did not see its end, so `finish` never returned. In every
+    /// second round, `finish` begins while the stop is still on its way to the monitor.
+    @Test func finishesAStoppedTerminalProgram() async throws {
+        for round in 1...20 {
+            let process = try startCatInATerminal()
+            let stops = Stops(process)
+            process.send(.stop)
+            if round % 2 == 1 {
+                #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+            }
+            let finished = OSAllocatedUnfairLock(initialState: false)
+            Task {
+                await process.finish(grace: .zero)
+                finished.withLock { $0 = true }
+            }
+            let inTime = await stops.wait { finished.withLock { $0 } }
+            if !inTime {
+                // Continued by the test, so that the monitor does not outlive it.
+                kill(process.child, SIGCONT)
+                _ = await stops.wait { finished.withLock { $0 } }
+            }
+            try #require(inTime, "round \(round): `finish` had not returned after ten seconds")
+            #expect(kill(process.child, 0) != 0)
+        }
+    }
+
+    /// Within the grace, the monitor of a stopped program goes on and reports how the program
+    /// ended, long before the grace has passed.
+    @Test func reportsTheEndOfAStoppedTerminalProgramWithinTheGrace() async throws {
+        let process = try startCatInATerminal()
+        let stops = Stops(process)
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        Task { await process.finish(grace: .seconds(30)) }
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Ended by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGKILL) }
+        #expect(ended, "the end was not seen within ten seconds")
+        #expect(stops.exit.withLock { $0 } == .signaled(.hup, macNumber: SIGHUP))
+        await process.finish(grace: .zero)
+    }
+
+    /// Another process on the Mac ended a terminal program that was stopped. Its monitor had
+    /// stopped with it, and once `finish` continues the monitor, it reports that end.
+    @Test func reportsHowAnotherProcessEndedAStoppedTerminalProgram() async throws {
+        let process = try startCatInATerminal()
+        let stops = Stops(process)
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        kill(process.pid, SIGTERM)
+        #expect(await stops.wait { MacProgramProcess.groupsWithMembers([process.pid]).isEmpty })
+        Task { await process.finish(grace: .seconds(30)) }
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Ended by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGKILL) }
+        #expect(ended, "the end was not seen within ten seconds")
+        #expect(stops.exit.withLock { $0 } == .signaled(.term, macNumber: SIGTERM))
+        await process.finish(grace: .zero)
     }
 
     @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
@@ -620,6 +705,23 @@ func awaitExit(
         await process.finish(grace: .milliseconds(100))
     }
 
+    /// Once the daemon has exited, nothing continues the monitor of a program that was stopped,
+    /// so the guard ends it too. It stayed behind, stopped, with the program's zombie.
+    @Test func leavesNoMonitorOfAStoppedProgramBehind() async throws {
+        let process = try MacProgramProcessTests().startCatInATerminal()
+        let stops = MacProgramProcessTests.Stops(process)
+        let link = MacProgramGuardLink(launch: Self.inProcessGuard)
+        #expect(link.add(process))
+        process.send(.stop)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        link.close()
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Continued by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGCONT) }
+        await process.finish(grace: .zero)
+        #expect(ended, "the monitor had not ended after ten seconds")
+    }
+
     @Test func neverSignalsAProcessWhoseStartTimeDiffers() async throws {
         let process = try sleeper()
         defer { process.send(.kill) }
@@ -653,23 +755,26 @@ func awaitExit(
     @Test func startsAGuardAgainWithEveryRecordWhenOneEnds() throws {
         let launches = Counter()
         let readers = Readers()
+        let writers = Readers()
         let link = MacProgramGuardLink {
             launches.increment()
             var ends: [Int32] = [-1, -1]
-            guard maw_pipe(&ends) == 0 else { return nil }
-            _ = maw_suppress_sigpipe(ends[1])
+            guard maw_socketpair(&ends) == 0 else { return nil }
             readers.append(ends[0])
+            writers.append(ends[1])
             return OwnedDescriptor(ends[1])
         }
         let first = try sleeper()
         defer { kill(first.pid, SIGKILL) }
         #expect(link.add(first))
-        // The first guard ends: its reader closes.
+        // The first guard ends: what is written to it fails. A pipe whose reader closed still took
+        // it while a program that another test was starting held a copy of the reader.
+        shutdown(writers.all[0], SHUT_WR)
         close(readers.all[0])
         let second = try sleeper()
         defer { kill(second.pid, SIGKILL) }
         #expect(link.add(second))
-        #expect(launches.value == 2)
+        try #require(launches.value == 2)
         let text = drain(readers.all[1])
         #expect(text.contains("add \(first.pid) "))
         #expect(text.contains("add \(second.pid) "))

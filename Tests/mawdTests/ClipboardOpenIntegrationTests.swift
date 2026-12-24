@@ -22,8 +22,8 @@ struct ClipboardOpenIntegrationTests {
     }
 
     /// Checks that nothing this test sent is in the test daemon's log (decision 11).
-    func expectNothingPrivateInTheLog(_ extra: [String] = []) {
-        let log = maw.daemonLog()
+    func expectNothingPrivateInTheLog(_ extra: [String] = []) throws {
+        let log = try maw.daemonLog()
         for secret in [marker] + extra where !secret.isEmpty {
             #expect(!log.contains(secret), "\(secret) is in the test daemon's log")
         }
@@ -43,8 +43,8 @@ struct ClipboardOpenIntegrationTests {
     }
 
     /// The lines of the test daemon's log about open requests, which must name no scheme.
-    func openLogLines() -> [Substring] {
-        maw.daemonLog().split(separator: "\n").filter { $0.contains(": open: ") }
+    func openLogLines() throws -> [Substring] {
+        try maw.daemonLog().split(separator: "\n").filter { $0.contains(": open: ") }
     }
 
     /// Whether the test pasteboard holds exactly `expected`; records what it holds otherwise.
@@ -91,7 +91,7 @@ struct ClipboardOpenIntegrationTests {
         #expect(
             result.standardError.contains("this daemon opens nothing on the Mac"), "\(text(result))"
         )
-        expectNothingPrivateInTheLog()
+        try expectNothingPrivateInTheLog()
     }
 
     // MARK: The clipboard
@@ -125,7 +125,7 @@ struct ClipboardOpenIntegrationTests {
             await maw.clearPasteboard()
             let empty = try await maw.guestShell("pbpaste | wc -c; echo \"s=$?\"")
             #expect(empty.output == "0\ns=0\n", "\(text(empty))")
-            expectNothingPrivateInTheLog()
+            try expectNothingPrivateInTheLog()
         }
     }
 
@@ -144,7 +144,7 @@ struct ClipboardOpenIntegrationTests {
                 "\(text(result))")
             let quiet = try await maw.guestShell("pbpaste 2>&-; echo \"s=$?\"")
             #expect(quiet.output == "s=1\n", "\(text(quiet))")
-            expectNothingPrivateInTheLog(["password"])
+            try expectNothingPrivateInTheLog(["password"])
         }
     }
 
@@ -177,7 +177,7 @@ struct ClipboardOpenIntegrationTests {
                     == "pbcopy: the text is not valid UTF-8; the clipboard is unchanged\n",
                 "\(text(invalid))")
             #expect(await pasteboardIs(Array("kept \(marker)".utf8)))
-            expectNothingPrivateInTheLog()
+            try expectNothingPrivateInTheLog()
         }
     }
 
@@ -235,7 +235,7 @@ struct ClipboardOpenIntegrationTests {
                     #expect(gone.standardError.isEmpty, "\(self.text(gone))")
                 }
             }
-            expectNothingPrivateInTheLog()
+            try expectNothingPrivateInTheLog()
         }
     }
 
@@ -303,8 +303,8 @@ struct ClipboardOpenIntegrationTests {
                     "\(base)/background", "\(base)/closed", "mailto:\(marker)@example.com",
                 ], "\(records.map { Self.hex(Array($0.value.utf8)) })")
             #expect(try maw.openRecords().allSatisfy { $0.kind == "url" })
-            expectNothingPrivateInTheLog()
-            for line in openLogLines() {
+            try expectNothingPrivateInTheLog()
+            for line in try openLogLines() {
                 for word in ["http", "mailto", "example"] {
                     #expect(!line.contains(word), "\(line)")
                 }
@@ -326,8 +326,8 @@ struct ClipboardOpenIntegrationTests {
                     separatedBy: "xdg-open: only http, https, and mailto URLs are opened on the Mac"
                 ).count == 5, "\(text(result))")
             #expect(try maw.openRecords().isEmpty)
-            expectNothingPrivateInTheLog()
-            for line in openLogLines() {
+            try expectNothingPrivateInTheLog()
+            for line in try openLogLines() {
                 for word in ["ftp", "javascript", "vnc", "x-apple"] {
                     #expect(!line.contains(word), "\(line)")
                 }
@@ -423,8 +423,8 @@ struct ClipboardOpenIntegrationTests {
                     #expect(refused.standardError.contains(line), "\(line): \(text(refused))")
                 }
                 #expect(try maw.openRecords().count == 5)
-                expectNothingPrivateInTheLog([real, linux])
-                for line in openLogLines() {
+                try expectNothingPrivateInTheLog([real, linux])
+                for line in try openLogLines() {
                     for word in ["Folder", "Tool.app", "run.command", "/etc/hosts"] {
                         #expect(!line.contains(word), "\(line)")
                     }
@@ -506,7 +506,7 @@ struct ClipboardOpenIntegrationTests {
             #expect(
                 session.output.components(separatedBy: "after fg \(marker)").count >= 3,
                 "\(session.output)")
-            expectNothingPrivateInTheLog()
+            try expectNothingPrivateInTheLog()
         }
     }
 }

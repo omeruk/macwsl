@@ -415,10 +415,11 @@ MAWENV=FOO FOO=bar mac env               # FOO is passed on; other variables are
   maw --manage Ubuntu-24.04 --set-interop true
   ```
 
-  Switching off ends the distribution's running Mac programs and refuses later ones. It is
-  your choice, not a boundary: the distribution's root and default user can switch it on again
-  by writing its `distro.json` through `/mnt/mac`. So `maw --import <name> <file> --set-interop
-  false` does not make an archive safe; importing an archive is running its programs as you.
+  Switching off ends the distribution's running Mac programs, refuses a `pbcopy`, `pbpaste`, or
+  `xdg-open` that is still in progress, and refuses later requests. It is your choice, not a
+  boundary: the distribution's root and default user can switch it on again by writing its
+  `distro.json` through `/mnt/mac`. So `maw --import <name> <file> --set-interop false` does not
+  make an archive safe; importing an archive is running its programs as you.
 - [docs/decisions/0025-mac-commands.md](docs/decisions/0025-mac-commands.md) describes the design,
   and [docs/security.md](docs/security.md), "Mac programs from Linux", what it allows.
 
@@ -583,7 +584,10 @@ uninstall --force` removes it anyway; `mawd install --force` replaces it in the 
 
 Logs are in `~/Library/Logs/maw`: `mawd.log` for the daemon, `<distribution>.log` for each
 distribution's console, including how each shutdown went, `install/<distribution>.log` for
-its installation or import, and `export/<distribution>.log` for its last export. [`docs/daemon.md`](docs/daemon.md) describes the daemon in detail.
+its installation or import, and `export/<distribution>.log` for its last export. Each has a
+limit: a log that has reached 10 MiB gets the ending `.1`, as in `mawd.log.1`, in place of an
+older one, and a new file begins. [`docs/daemon.md`](docs/daemon.md) describes the daemon in
+detail.
 
 ### Settings
 

@@ -219,7 +219,10 @@
                 } catch {
                     // Nothing that the agent sent after the violation is acted on.
                     link.close()
-                    note("closing the forwarding channel: \(error.reason)")
+                    // The reason can repeat text of the guest, such as an unknown message's name.
+                    let reason = DisplayableText.make(
+                        error.reason, replacement: "?", byteLimit: 500)
+                    note("closing the forwarding channel: \(reason)")
                     break
                 }
             }

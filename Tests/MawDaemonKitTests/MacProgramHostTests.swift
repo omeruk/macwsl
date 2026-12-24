@@ -91,6 +91,9 @@ enum MacProgramHostTests {
             var on = true
             /// While true, a read returns only once released, with the value it read first.
             var holdsReads = false
+            /// Ended with the switch, which its host holds, and so with the host.
+            var released: AsyncStream<Void>.Continuation?
+            deinit { released?.finish() }
             var reads = 0
             var isOn: Bool {
                 lock.withLock {
@@ -107,15 +110,19 @@ enum MacProgramHostTests {
             _ agent: FakeAgent, enabled: Switch = Switch(),
             programGuard: MacProgramGuardLink = MacProgramGuardLink(
                 launch: MacProgramGuardTests.inProcessGuard),
-            share: MacShareScope? = nil, endGrace: Duration = .milliseconds(500)
+            share: MacShareScope? = nil, outputGrace: Duration = .milliseconds(250),
+            endGrace: Duration = .milliseconds(500),
+            log: DaemonLog = DaemonLog(), logWindow: LogWindow = LogWindow(),
+            activity: MachineActivity? = nil
         ) -> MacProgramHost {
             MacProgramHost(
                 machine: .distribution(try! DistroName("Test")),
                 environment: MacProgramHost.Environment(
                     openChannel: agent.openChannel, gate: agent.gate, home: NSHomeDirectory(),
                     daemonEnvironment: ["HOME": NSHomeDirectory()], isEnabled: { enabled.isOn },
-                    programGuard: programGuard, endGrace: endGrace, share: share),
-                log: DaemonLog())
+                    programGuard: programGuard, outputGrace: outputGrace, endGrace: endGrace,
+                    activity: activity, share: share, logWindow: logWindow),
+                log: log)
         }
 
         /// A program that no delay within a run can end by itself: `/bin/sleep` for an hour, twice
@@ -359,10 +366,12 @@ enum MacProgramHostTests {
         /// A process's exit, watched through kqueue (`EVFILT_PROC`, `NOTE_EXIT`) from the moment
         /// it is made; a process that has exited already counts as exited.
         final class ProcessExit {
+            let pid: pid_t
             private let queue: Int32
             private let gone: Bool
 
             init(_ pid: pid_t) {
+                self.pid = pid
                 queue = kqueue()
                 var change = kevent(
                     ident: UInt(pid), filter: Int16(EVFILT_PROC),
@@ -539,6 +548,256 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
+        /// Interop is switched off while a program's output waits for its reader, as in
+        /// `mac yes | less`. The program is reaped before the grace for its output has passed;
+        /// its exit is still reported and logged, because the client in Linux waits for it.
+        @Test func reportsTheExitWhenInteropIsSwitchedOffWithOutputUnread() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let host = Self.host(agent, enabled: enabled, log: events.log)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            let pipe = try ProgramPipe()
+            // More than the stream's sockets hold, and less than they and the pipe hold together.
+            let script =
+                "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; exec "
+                + program.arguments.joined(separator: " ")
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            try #require(
+                pipe.wait(for: "written", within: Self.patience),
+                "the program did not write its output")
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            let line = try await events.first { $0.contains(": mac: sh uid 1000 pid ") }
+            #expect(line.hasSuffix(", signal HUP\n"), "\(line)")
+            withExtendedLifetime(streams) {}
+        }
+
+        /// Stops a host while `program` runs, and lets go of it, as a machine's stop does. The
+        /// stream ends once the host is gone.
+        private static func stopAHost(
+            whileRunning program: LastingProgram, log: DaemonLog,
+            logWindow: LogWindow = LogWindow()
+        ) async throws -> AsyncStream<Void> {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let (released, continuation) = AsyncStream.makeStream(of: Void.self)
+            enabled.released = continuation
+            let host = host(agent, enabled: enabled, log: log, logWindow: logWindow)
+            await host.start()
+            try agent.send(.macStart(start(program.arguments)))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return released
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            await host.stop()
+            withExtendedLifetime(streams) {}
+            return released
+        }
+
+        /// A machine's stop ends its programs and lets go of the host at once. Each program's
+        /// line still reaches the log, once the program has ended; then the host is gone.
+        @Test func logsAProgramThatEndsAfterItsMachineStopped() async throws {
+            let events = StopEvents()
+            let program = LastingProgram()
+            defer { program.end() }
+            let released = try await Self.stopAHost(whileRunning: program, log: events.log)
+            let line = try await events.first { $0.contains(": mac: sleep uid 1000 pid ") }
+            #expect(line.hasSuffix(", signal HUP\n"), "\(line)")
+            for await _ in released {}
+        }
+
+        /// A program counts toward the limit, and keeps its machine running, until it has been
+        /// reaped, after its exit has been reported: here a child that ignores the SIGHUP which
+        /// follows the exit.
+        @Test func countsAProgramUntilItIsReaped() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, endGrace: .seconds(3600), activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let child = LastingProgram()
+            defer { child.end() }
+            let script =
+                "trap '' HUP; " + child.arguments.joined(separator: " ")
+                + " < /dev/null > /dev/null 2>&1 &"
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            #expect(await host.programCount == 1)
+            child.end()
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(await host.programCount == 0)
+            withExtendedLifetime(streams) {}
+        }
+
+        /// Another agent may use a number again once its program is forgotten. That program's
+        /// output, which the agent reads only then, must not count for the second one, whose exit
+        /// waits for its own output, here to the end of the grace.
+        @Test func countsNoOutputOfAnEarlierProgramWithTheSameNumber() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let grace = Duration.seconds(1)
+            let host = Self.host(agent, outputGrace: grace, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            // Each leaves output that waits for its reader, as in the test before.
+            func start(_ script: String) throws -> [OwnedDescriptor] {
+                let pipe = try ProgramPipe()
+                let output = "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; "
+                try agent.send(
+                    .macStart(Self.start(["/bin/sh", "-c", output + script, pipe.path])))
+                guard case .macAccepted(1, let nonces) = try agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return []
+                }
+                let streams = try agent.dial(nonces)
+                #expect(try agent.next() == .macStarted(id: 1))
+                try #require(pipe.wait(for: "written", within: Self.patience))
+                return streams
+            }
+            let first = try start("exit 3")
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(3)))
+            for await isBusy in activity.changes where !isBusy { break }
+            let second = try start("exec " + program.arguments.joined(separator: " "))
+            // Its input, its output, and its error output.
+            try #require(first.count == 3 && second.count == 3)
+            #expect(try Self.readOutput(first[1]) { _ in false }.bytes.count == 40_000)
+            let ended = ContinuousClock.now
+            program.end()
+            guard case .macExited(1, .signal) = try agent.next() else {
+                Issue.record("expected the second program's exit")
+                return
+            }
+            #expect(ContinuousClock.now - ended >= grace)
+            withExtendedLifetime(second) {}
+        }
+
+        /// The lines of programs that end after their machine's stop count toward the log's
+        /// limit, and the count of those held back is logged when the window ends, long after
+        /// the stop let go of the host. A window without room holds back every line.
+        @Test func countsTheLinesHeldBackAfterTheMachinesStop() async throws {
+            let events = StopEvents()
+            let program = LastingProgram()
+            defer { program.end() }
+            let released = try await Self.stopAHost(
+                whileRunning: program, log: events.log,
+                logWindow: LogWindow(limit: 0, interval: .seconds(1)))
+            let line = try await events.first { $0.contains("were not logged") }
+            #expect(
+                line.hasSuffix("Test: 1 more lines about Mac programs were not logged\n"),
+                "\(line)")
+            for await _ in released {}
+        }
+
+        /// The line about a program that did not end names it as the line for a program's end does:
+        /// by the last component of its path, with control and format characters replaced. The
+        /// guest gives the name, or a path from which the daemon makes the full Mac path.
+        @Test(arguments: [false, true])
+        func namesAProgramThatDidNotEndWithoutItsPath(isShared: Bool) async throws {
+            let home = FileManager.default.temporaryDirectory
+                .appending(path: "maw-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: home) }
+            let name = "tool\u{1B}[2J\u{07}\n\u{202E}"
+            let path = home.path(percentEncoded: false) + name
+            try FileManager.default.createSymbolicLink(
+                atPath: path, withDestinationPath: "/bin/sh")
+
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let host = Self.host(
+                agent, enabled: enabled,
+                share: MacShareScope(home: home.path(percentEncoded: false)), log: events.log)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = try EndingWithOutputUnread()
+            var start = program.start
+            start.program = isShared ? .shared("/mnt/mac/" + name) : .named(path)
+            try agent.send(.macStart(start))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            try program.run(through: streams[0])
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+
+            let line = try await events.first { $0.contains("did not end; ") }
+            #expect(
+                line.hasSuffix(
+                    " mawd: Test: tool?[2J??? did not end; resetting its terminal\n"))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The line about a program that did not end counts toward the limit of the lines about
+        /// Mac programs. Two programs give two such lines and two about their ends: a window of
+        /// one line lets the first through, and the host's stop reports the other three.
+        @Test func countsAProgramThatDidNotEndTowardTheLimitOfTheLog() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let host = Self.host(
+                agent, enabled: enabled, log: events.log,
+                logWindow: LogWindow(limit: 1, interval: .seconds(3600)))
+            await host.start()
+            defer { Task { await host.stop() } }
+            var streams: [OwnedDescriptor] = []
+            for id in UInt32(1)...2 {
+                let program = try EndingWithOutputUnread()
+                var start = program.start
+                start.id = id
+                try agent.send(.macStart(start))
+                guard case .macAccepted(id, let nonces) = try agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+                let stream = try #require(try agent.dial(nonces).first)
+                streams.append(stream)
+                #expect(try agent.next() == .macStarted(id: id))
+                try program.run(through: stream)
+            }
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            for _ in streams {
+                guard case .macExited(_, exit: .code(0)) = try agent.next() else {
+                    Issue.record("expected macExited")
+                    return
+                }
+            }
+            await host.stop()
+            #expect(
+                events.all.map { $0.components(separatedBy: " mawd: ").last } == [
+                    "Test: interop was switched off; ending its Mac programs\n",
+                    "Test: sh did not end; resetting its terminal\n",
+                    "Test: 3 more lines about Mac programs were not logged\n",
+                ], "\(events.all)")
+            withExtendedLifetime(streams) {}
+        }
+
         /// The connection to the guest is reset while a program in a terminal waits for input:
         /// the terminal hangs up, the program reads its end, and what it writes then keeps no
         /// exit waiting. Before, its read waited for input that could no longer come.
@@ -688,6 +947,123 @@ enum MacProgramHostTests {
             for stream in streams { stream.close() }
         }
 
+        /// macOS reports a stop that comes during `exec` twice, and a client that heard of both
+        /// stopped once more right after `fg`. Here another process on the Mac continues the
+        /// program and stops it again: the client, which has not continued it, hears of nothing.
+        @Test func tellsAStopOnceUntilTheClientContinuesTheProgram() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let pipe = try ProgramPipe()
+            let script = "echo pid $$ > \"$0\"; read line"
+            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let program = try #require(
+                pipe.watchProcess(within: Self.patience), "the program did not name itself")
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+            // Several times, since the daemon can miss a stop that is over so soon.
+            for _ in 1...100 {
+                kill(program.pid, SIGCONT)
+                kill(program.pid, SIGSTOP)
+            }
+            // However late the daemon sees these, the client hears of one more stop, not of two.
+            try agent.send(.macSignal(id: 1, signal: .cont))
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+            try agent.send(.macSignal(id: 1, signal: .kill))
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.kill)))
+            withExtendedLifetime(streams) {}
+        }
+
+        /// What ends a program from outside.
+        enum End: CaseIterable { case switchedOff, clientEnded, machineStopped }
+
+        /// A program in a terminal is stopped, as by Ctrl-Z, when it is ended from outside: its
+        /// exit is reported, and it leaves the list. Its monitor stayed stopped, so the daemon
+        /// counted the program, and kept its machine running, for ever.
+        @Test(arguments: End.allCases)
+        func endsAStoppedProgramInATerminal(_ end: End) async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let events = StopEvents()
+            let activity = MachineActivity()
+            let host = Self.host(agent, enabled: enabled, log: events.log, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let pipe = try ProgramPipe()
+            // The program's parent is its monitor. The program runs no other: macOS can lose a
+            // stop that comes during `exec`.
+            let script = "echo pid $PPID > \"$0\"; read line"
+            try agent.send(.macStart(Self.inATerminal(["/bin/sh", "-c", script, pipe.path])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            let monitor = try #require(
+                pipe.watchProcess(within: Self.patience), "the program did not name its parent")
+            try agent.send(.macSignal(id: 1, signal: .stop))
+            #expect(try agent.next() == .macStopped(id: 1))
+
+            switch end {
+            case .switchedOff:
+                enabled.lock.withLock { enabled.on = false }
+                await host.switchedOff()
+            case .clientEnded: try agent.send(.macEnd(id: 1))
+            case .machineStopped: await host.stop()
+            }
+            let ended = monitor.wait(within: .seconds(5))
+            // Continued by the test, so that the monitor does not outlive it.
+            if !ended { kill(monitor.pid, SIGCONT) }
+            #expect(ended, "the monitor had not ended after five seconds")
+            _ = try await events.first { $0.contains(": mac: sh uid 1000 pid ") }
+            if end != .machineStopped {
+                #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            }
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(await host.programCount == 0)
+            withExtendedLifetime(streams) {}
+        }
+
+        /// The guard hears of a program in a terminal and of its monitor, which it ends as well,
+        /// and forgets both once they have been reaped.
+        @Test func recordsAProgramInATerminalAndItsMonitorWithTheGuard() async throws {
+            var ends: [Int32] = [-1, -1]
+            try #require(maw_pipe(&ends) == 0)
+            _ = maw_suppress_sigpipe(ends[1])
+            let writer = ends[1]
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(
+                agent, programGuard: MacProgramGuardLink(launch: { OwnedDescriptor(writer) }),
+                activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            try agent.send(.macStart(Self.inATerminal(["/usr/bin/true"])))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            for await isBusy in activity.changes where !isBusy { break }
+            let lines = MacProgramGuardTests().drain(ends[0]).split(separator: "\n")
+            let added = lines.filter { $0.hasPrefix("add ") }.map { $0.split(separator: " ")[1] }
+            let removed = lines.filter { $0.hasPrefix("remove ") }.map { $0.dropFirst(7) }
+            #expect(added.count == 2)
+            #expect(Set(added) == Set(removed))
+            withExtendedLifetime(streams) {}
+        }
+
         @Test func reportsAProgramThatDoesNotExist() async throws {
             let agent = FakeAgent()
             let host = Self.host(agent)
@@ -751,6 +1127,72 @@ enum MacProgramHostTests {
                 enabled.lock.broadcast()
             }
             #expect(try agent.next() == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
+        }
+
+        /// The switch is turned off after a request was accepted and before the agent has
+        /// dialed its streams: nothing has started, and the client in Linux still waits, so the
+        /// request is refused. Nobody waits after the guest's end: such a request is forgotten.
+        @Test func refusesAnAcceptedRequestWithoutStreamsWhenInteropIsSwitchedOff() async throws {
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let lines = LogLines()
+            let host = Self.host(agent, enabled: enabled, log: lines.log)
+            await host.start()
+            defer { Task { await host.stop() } }
+            for id in UInt32(1)...2 {
+                try agent.send(.macStart(Self.start(["/usr/bin/true"], id: id)))
+                guard case .macAccepted(id, _) = try agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+            }
+            try agent.send(.macEnd(id: 1))
+            // The end has been handled once a later request is answered.
+            var refused = Self.start(["/usr/bin/true"], id: 3)
+            refused.caller = nil
+            try agent.send(.macStart(refused))
+            #expect(
+                try agent.next() == .macRefused(id: 3, refusal: .userNotAllowed, reason: nil))
+            #expect(await host.programCount == 1)
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            #expect(await host.programCount == 0)
+            #expect(try agent.next() == .macRefused(id: 2, refusal: .switchedOff, reason: nil))
+            #expect(lines.count(containing: "mac: refused a request of uid 1000: switchedOff") == 1)
+            // No connection is waited for any more, for either.
+            #expect(agent.gate.admit(sourcePort: 1) == .noPendingRequest)
+        }
+
+        /// The switch is turned off once every stream of a request has arrived, while the
+        /// daemon starts its guard for the program: the program still starts, is ended at once,
+        /// and its end is reported.
+        @Test func endsAProgramWhoseStartIsUnderWayWhenInteropIsSwitchedOff() async throws {
+            let start = HeldStep()
+            defer { start.release() }
+            let programGuard = MacProgramGuardLink(launch: {
+                start.pass()
+                return MacProgramGuardTests.inProcessGuard()
+            })
+            let agent = FakeAgent()
+            let enabled = Switch()
+            let host = Self.host(agent, enabled: enabled, programGuard: programGuard)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            defer { program.end() }
+            try agent.send(.macStart(Self.start(program.arguments)))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let streams = try agent.dial(nonces)
+            await start.reached()
+            enabled.lock.withLock { enabled.on = false }
+            await host.switchedOff()
+            start.release()
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            withExtendedLifetime(streams) {}
         }
 
         /// A guard that cannot record the program: the program is ended and refused, since it

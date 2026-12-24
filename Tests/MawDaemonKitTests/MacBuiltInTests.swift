@@ -23,9 +23,24 @@ enum MacBuiltInTests {
             var copies: [[UInt8]] = []
             var pasted: ClipboardPaste = .text([])
             var copyRefusal: (MacRefusal, reason: String?)?
+            /// The clipboard's reads, and the steps in which a test holds a call: while it waits
+            /// for its turn, as for the main thread, and once the clipboard has it.
+            var reads = 0
+            var waiting: HeldStep?
+            var copying: HeldStep?
+            var pasting: HeldStep?
 
-            func copy(_ bytes: [UInt8]) async -> (MacRefusal, reason: String?)? {
-                lock.withLock {
+            func copy(
+                _ bytes: [UInt8], unless refusal: @escaping @Sendable () -> MacRefusal?
+            ) async -> (MacRefusal, reason: String?)? {
+                if let step = lock.withLock({ waiting }) {
+                    await runOnDedicatedThread { step.pass() }
+                }
+                if let refusal = refusal() { return (refusal, nil) }
+                if let step = lock.withLock({ copying }) {
+                    await runOnDedicatedThread { step.pass() }
+                }
+                return lock.withLock {
                     if let refusal = copyRefusal { return refusal }
                     if let refusal = ClipboardRules.copyRefusal(bytes) { return (refusal, nil) }
                     copies.append(bytes)
@@ -36,7 +51,17 @@ enum MacBuiltInTests {
             /// While set, a paste waits until the test releases it.
             var heldPaste: AsyncStream<Void>?
 
-            func paste() async -> ClipboardPaste {
+            func paste(
+                unless refusal: @escaping @Sendable () -> MacRefusal?
+            ) async -> ClipboardPaste {
+                if let step = lock.withLock({ waiting }) {
+                    await runOnDedicatedThread { step.pass() }
+                }
+                if let refusal = refusal() { return .refused(refusal, reason: nil) }
+                lock.withLock { reads += 1 }
+                if let step = lock.withLock({ pasting }) {
+                    await runOnDedicatedThread { step.pass() }
+                }
                 if let held = lock.withLock({ heldPaste }) {
                     for await _ in held { break }
                 }
@@ -50,8 +75,12 @@ enum MacBuiltInTests {
             var failure: String?
             /// While set, an open waits until the test releases it.
             var held: AsyncStream<Void>?
+            var opening: HeldStep?
 
             func open(_ item: OpenItem) async -> String? {
+                if let step = lock.withLock({ opening }) {
+                    await runOnDedicatedThread { step.pass() }
+                }
                 if let held = lock.withLock({ held }) {
                     for await _ in held { break }
                 }
@@ -69,18 +98,46 @@ enum MacBuiltInTests {
             func set(_ value: SessionReading?) { lock.withLock { reading = value } }
         }
 
+        /// Takes the work of each request in place of the step that starts it: the test
+        /// carries it out, and so knows when it has ended.
+        final class HeldWork: Sendable {
+            typealias Work = @Sendable () async -> Void
+            private let (works, continuation) = AsyncStream.makeStream(of: Work.self)
+
+            var steps: MacProgramHost.BuiltInSteps {
+                MacProgramHost.BuiltInSteps(start: { [continuation] in continuation.yield($0) })
+            }
+
+            /// The next request's work, once the host has taken the request.
+            func next() async throws -> Work {
+                for await work in works { return work }
+                throw CancellationError()
+            }
+
+            /// Starts the next request's work; the task ends with it.
+            func start() async throws -> Task<Void, Never> {
+                let work = try await next()
+                return Task { await work() }
+            }
+        }
+
         struct Fixture {
             let agent = FakeAgent()
             let clipboard = FakeClipboard()
             let opener = FakeOpener()
             let reader = Reader()
-            let lines = LogLines()
+            let lines: LogLines
             let deadline: AsyncStream<Void>
             let fireDeadline: AsyncStream<Void>.Continuation
             let host: MacProgramHost
 
             /// `slowLog` makes each log line take 50 ms to arrive, as a busy machine can.
-            init(home: String = NSHomeDirectory(), slowLog: Bool = false) {
+            init(
+                home: String = NSHomeDirectory(), lines: LogLines = LogLines(),
+                slowLog: Bool = false,
+                steps: MacProgramHost.BuiltInSteps = MacProgramHost.BuiltInSteps()
+            ) {
+                self.lines = lines
                 (deadline, fireDeadline) = AsyncStream.makeStream(of: Void.self)
                 let deadline = deadline
                 let services = MacServices(
@@ -90,14 +147,28 @@ enum MacBuiltInTests {
                         for await _ in deadline { return }
                     })
                 host = MacProgramHost(
-                    machine: .distribution(try! DistroName("Test")),
+                    .distribution(try! DistroName("Test")),
                     environment: MacProgramHost.Environment(
                         openChannel: agent.openChannel, gate: agent.gate, home: home,
                         daemonEnvironment: ["HOME": home], isEnabled: { true },
                         programGuard: MacProgramGuardLink(
                             launch: MacProgramGuardTests.inProcessGuard),
                         endGrace: .milliseconds(500), services: services),
-                    log: slowLog ? lines.slowLog : lines.log)
+                    log: slowLog ? lines.slowLog : lines.log, steps: steps)
+            }
+
+            /// Switches interop off: every request in progress is gone at once.
+            func switchOff() async {
+                await host.switchedOff()
+                #expect(await host.programCount == 0)
+            }
+
+            /// The request's refusal arrived and was logged, once.
+            func expectSwitchedOff(_ kind: String) throws {
+                #expect(
+                    try agent.next() == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
+                #expect(lines.count(containing: ": \(kind) uid 1000 ran ") == 1)
+                #expect(lines.count(containing: "switchedOff") == 1)
             }
         }
 
@@ -368,6 +439,396 @@ enum MacBuiltInTests {
                     == .macRefused(id: 1, refusal: .sessionLocked, reason: nil))
             #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
         }
+
+        /// The machine stops, and lets go of the host, before a request's work has begun: the
+        /// request is still logged.
+        @Test func logsARequestThatEndsAfterItsMachineStopped() async throws {
+            let work = HeldWork()
+            let lines = LogLines()
+            func stopAHost() async throws -> HeldWork.Work {
+                let fixture = Fixture(lines: lines, steps: work.steps)
+                await fixture.host.start()
+                try fixture.agent.send(Self.request(.clipboard(.paste)))
+                let paste = try await work.next()
+                await fixture.host.stop()
+                // The channel's task may hold the host a little longer, so it living on tells
+                // nothing.
+                #expect(await fixture.host.selfWhileBusy != nil)
+                return paste
+            }
+            let paste = try await stopAHost()
+            await paste()
+            #expect(lines.count(containing: "clipboard: paste uid 1000 ran ") == 1)
+        }
+
+        // MARK: The switch
+
+        /// A copy waits for its text when interop is switched off, whether the agent has dialed
+        /// its stream or not: it is refused at once, and its stream ends.
+        @Test(arguments: [false, true])
+        func refusesACopyThatWaitsForItsTextWhenInteropIsSwitchedOff(isDialed: Bool) async throws {
+            let work = HeldWork()
+            let fixture = Fixture(steps: work.steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            let copy = try await work.start()
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = isDialed ? try fixture.agent.dial(nonces).first : nil
+            if let stream { try Self.send(Array("typed".utf8), to: stream, ends: false) }
+            await fixture.switchOff()
+            try fixture.expectSwitchedOff("clipboard: copy")
+            if let stream {
+                #expect(Self.connectionEnds(stream))
+                stream.close()
+            }
+            await copy.value
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        /// Whether the daemon ends `stream`'s connection, whatever it sent before.
+        static func connectionEnds(_ stream: OwnedDescriptor) -> Bool {
+            let deadline = ContinuousClock.now + MacProgramHostTests.Load.patience
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while ContinuousClock.now < deadline {
+                var request = pollfd(fd: stream.rawValue, events: Int16(POLLIN), revents: 0)
+                guard poll(&request, 1, 100) > 0 else { continue }
+                if read(stream.rawValue, &buffer, buffer.count) <= 0 { return true }
+            }
+            return false
+        }
+
+        /// A copy's text has arrived in full when interop is switched off: nothing is written.
+        @Test func copiesNothingAfterInteropIsSwitchedOff() async throws {
+            let work = HeldWork()
+            let read = HeldStep()
+            defer { read.release() }
+            var steps = work.steps
+            let readText = steps.readText
+            steps.readText = { descriptor in
+                let text = readText(descriptor)
+                read.pass()
+                return text
+            }
+            let fixture = Fixture(steps: steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            let copy = try await work.start()
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            try Self.send(Array("typed".utf8), to: stream)
+            await read.reached()
+            await fixture.switchOff()
+            read.release()
+            await copy.value
+            try fixture.expectSwitchedOff("clipboard: copy")
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        /// Interop is switched off before a paste's work has begun: the clipboard is not read.
+        @Test func readsNoClipboardAfterInteropIsSwitchedOff() async throws {
+            let work = HeldWork()
+            let fixture = Fixture(steps: work.steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            let paste = try await work.next()
+            await fixture.switchOff()
+            await paste()
+            try fixture.expectSwitchedOff("clipboard: paste")
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.reads } == 0)
+        }
+
+        /// Interop is switched off while a request waits for the main thread, on which the
+        /// clipboard is used: it is neither written nor read.
+        @Test(arguments: [ClipboardOperation.copy, .paste])
+        func leavesTheClipboardAloneWhenInteropIsSwitchedOffBeforeItsTurn(
+            _ operation: ClipboardOperation
+        ) async throws {
+            let work = HeldWork()
+            let waiting = HeldStep()
+            defer { waiting.release() }
+            let fixture = Fixture(steps: work.steps)
+            fixture.clipboard.lock.withLock { fixture.clipboard.waiting = waiting }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(operation)))
+            let request = try await work.start()
+            var stream: OwnedDescriptor?
+            if operation == .copy {
+                guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+                stream = try fixture.agent.dial(nonces).first
+                try Self.send(Array("typed".utf8), to: try #require(stream))
+            }
+            await waiting.reached()
+            await fixture.switchOff()
+            waiting.release()
+            await request.value
+            try fixture.expectSwitchedOff("clipboard: \(operation.rawValue)")
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.reads } == 0)
+            withExtendedLifetime(stream) {}
+        }
+
+        /// A number belongs to one program or request at a time. A second one that got it would
+        /// take the first off the list, out of the reach of the switch and of the limit of 64.
+        @Test(arguments: [MacProgram.named("/bin/cat"), .clipboard(.copy)])
+        func refusesANumberThatIsInUse(_ first: MacProgram) async throws {
+            let work = HeldWork()
+            let fixture = Fixture(steps: work.steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(first))
+            // A request waits for its held work, and a program for its streams.
+            if !first.isBuiltIn {
+                guard case .macAccepted(1, _) = try fixture.agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+            }
+            for second in [MacProgram.named("/usr/bin/true"), .clipboard(.paste)] {
+                try fixture.agent.send(Self.request(second))
+                try #require(
+                    try fixture.agent.next()
+                        == .macRefused(id: 1, refusal: .invalidRequest, reason: nil))
+            }
+            #expect(await fixture.host.programCount == 1)
+            await fixture.switchOff()
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
+        }
+
+        /// Another agent may use a number again once its request was refused. The first one's
+        /// work, which ends only then, must not take the second one off the list, where the next
+        /// switch-off finds it: its text would reach the clipboard after all.
+        @Test func refusesACopyThatHasTheNumberOfAnEarlierRequest() async throws {
+            let work = HeldWork()
+            let waiting = HeldStep()
+            defer { waiting.release() }
+            let fixture = Fixture(steps: work.steps)
+            fixture.clipboard.lock.withLock { fixture.clipboard.waiting = waiting }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            let paste = try await work.start()
+            await waiting.reached()
+            await fixture.switchOff()
+            try fixture.expectSwitchedOff("clipboard: paste")
+            // Interop is on again: the host reads the switch for every request.
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            let copy = try await work.start()
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            waiting.release()
+            await paste.value
+            let listed = await fixture.host.programCount
+            try #require(listed == 1)
+            await fixture.switchOff()
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .switchedOff, reason: nil))
+            #expect(Self.connectionEnds(stream))
+            await copy.value
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+        }
+
+        /// The screen is locked while a request waits for the main thread: the clipboard is
+        /// neither written nor read behind it.
+        @Test(arguments: [ClipboardOperation.copy, .paste])
+        func leavesTheClipboardAloneWhenTheScreenIsLockedBeforeItsTurn(
+            _ operation: ClipboardOperation
+        ) async throws {
+            let work = HeldWork()
+            let waiting = HeldStep()
+            defer { waiting.release() }
+            let fixture = Fixture(steps: work.steps)
+            fixture.clipboard.lock.withLock { fixture.clipboard.waiting = waiting }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(operation)))
+            let request = try await work.start()
+            var stream: OwnedDescriptor?
+            if operation == .copy {
+                guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                    Issue.record("expected macAccepted")
+                    return
+                }
+                stream = try fixture.agent.dial(nonces).first
+                try Self.send(Array("typed".utf8), to: try #require(stream))
+            }
+            await waiting.reached()
+            fixture.reader.set(SessionReading(screenLocked: true, onConsole: true))
+            waiting.release()
+            // A paste that still read the clipboard would wait for its stream.
+            let answer = try fixture.agent.next()
+            #expect(answer == .macRefused(id: 1, refusal: .sessionLocked, reason: nil))
+            if case .macAccepted(_, let nonces) = answer { _ = try fixture.agent.dial(nonces) }
+            await request.value
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.copies }.isEmpty)
+            #expect(fixture.clipboard.lock.withLock { fixture.clipboard.reads } == 0)
+            withExtendedLifetime(stream) {}
+        }
+
+        /// The screen is locked while the file of a request is checked: nothing is opened.
+        @Test func opensNothingWhenTheScreenIsLockedDuringTheCheck() async throws {
+            let work = HeldWork()
+            let checking = HeldStep()
+            defer { checking.release() }
+            var steps = work.steps
+            steps.checkFile = { _, path in
+                checking.pass()
+                return .success(.file(path, isDirectory: false))
+            }
+            let fixture = Fixture(steps: steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("/mnt/mac/notes.txt")))
+            let request = try await work.start()
+            await checking.reached()
+            fixture.reader.set(SessionReading(screenLocked: true, onConsole: true))
+            checking.release()
+            await request.value
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 1, refusal: .sessionLocked, reason: nil))
+            #expect(fixture.opener.lock.withLock { fixture.opener.opened }.isEmpty)
+        }
+
+        /// Interop is switched off while a paste reads the clipboard: its text is not offered.
+        @Test func offersNoTextAfterInteropIsSwitchedOff() async throws {
+            let work = HeldWork()
+            let pasting = HeldStep()
+            defer { pasting.release() }
+            let fixture = Fixture(steps: work.steps)
+            fixture.clipboard.lock.withLock {
+                fixture.clipboard.pasted = .text(Array("secret".utf8))
+                fixture.clipboard.pasting = pasting
+            }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            let paste = try await work.start()
+            await pasting.reached()
+            await fixture.switchOff()
+            pasting.release()
+            await paste.value
+            try fixture.expectSwitchedOff("clipboard: paste")
+            // The work has ended: the next message is about the next request.
+            try fixture.agent.send(Self.request(.open("ftp://example.com"), id: 2))
+            await (try await work.start()).value
+            #expect(
+                try fixture.agent.next()
+                    == .macRefused(id: 2, refusal: .openSchemeRefused, reason: nil))
+        }
+
+        /// Interop is switched off while a paste's text, more than the stream's sockets hold,
+        /// waits for its reader: the rest never comes.
+        @Test func sendsNoMoreTextAfterInteropIsSwitchedOff() async throws {
+            let work = HeldWork()
+            let fixture = Fixture(steps: work.steps)
+            let text = [UInt8](repeating: UInt8(ascii: "m"), count: ClipboardText.maximumSize)
+            fixture.clipboard.lock.withLock { fixture.clipboard.pasted = .text(text) }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.paste)))
+            let paste = try await work.start()
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            // Some of the text has arrived.
+            var request = pollfd(fd: stream.rawValue, events: Int16(POLLIN), revents: 0)
+            try #require(poll(&request, 1, 20_000) == 1)
+            await fixture.switchOff()
+            let output = try MacProgramHostTests.Load.readOutput(stream) { _ in false }
+            #expect(output.ended && output.bytes.count < text.count)
+            try fixture.expectSwitchedOff("clipboard: paste")
+            stream.close()
+            await paste.value
+        }
+
+        /// Interop is switched off while a file is checked: it is not opened.
+        @Test func opensNothingAfterInteropIsSwitchedOff() async throws {
+            let home = FileManager.default.temporaryDirectory.appending(
+                path: "maw-builtin-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: home) }
+            try Data("x".utf8).write(to: home.appending(path: "note.txt"))
+            let work = HeldWork()
+            let check = HeldStep()
+            defer { check.release() }
+            var steps = work.steps
+            let checkFile = steps.checkFile
+            steps.checkFile = { fileCheck, path in
+                let result = checkFile(fileCheck, path)
+                check.pass()
+                return result
+            }
+            let fixture = Fixture(home: home.path, steps: steps)
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.open("/mnt/mac/note.txt")))
+            let open = try await work.start()
+            await check.reached()
+            await fixture.switchOff()
+            check.release()
+            await open.value
+            try fixture.expectSwitchedOff("open: file")
+            #expect(fixture.opener.lock.withLock { fixture.opener.opened }.isEmpty)
+        }
+
+        /// A copy that the clipboard has already, and an item that Launch Services has already,
+        /// report their own outcome.
+        @Test func reportsTheOutcomeOfWhatWasHandedOverBeforeTheSwitchOff() async throws {
+            let copying = HeldStep()
+            let opening = HeldStep()
+            defer {
+                copying.release()
+                opening.release()
+            }
+            let fixture = Fixture()
+            fixture.clipboard.lock.withLock { fixture.clipboard.copying = copying }
+            fixture.opener.lock.withLock { fixture.opener.opening = opening }
+            await fixture.host.start()
+            defer { Task { await fixture.host.stop() } }
+            try fixture.agent.send(Self.request(.clipboard(.copy)))
+            guard case .macAccepted(1, let nonces) = try fixture.agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            let stream = try #require(try fixture.agent.dial(nonces).first)
+            try Self.send(Array("typed".utf8), to: stream)
+            try fixture.agent.send(Self.request(.open("https://example.com"), id: 2))
+            await copying.reached()
+            await opening.reached()
+            await fixture.host.switchedOff()
+            copying.release()
+            #expect(try fixture.agent.next() == .macExited(id: 1, exit: .code(0)))
+            opening.release()
+            #expect(try fixture.agent.next() == .macAccepted(id: 2, nonces: []))
+            #expect(try fixture.agent.next() == .macExited(id: 2, exit: .code(0)))
+            #expect(
+                fixture.clipboard.lock.withLock { fixture.clipboard.copies }
+                    == [Array("typed".utf8)])
+            #expect(fixture.opener.lock.withLock { fixture.opener.opened.count } == 1)
+        }
+
+        // MARK: Opening
 
         @Test func opensAURL() async throws {
             let fixture = Fixture()

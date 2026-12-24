@@ -100,6 +100,23 @@ import Testing
         #expect(line?.reason == "it loops")
         #expect(ProvisioningScript.unresolvablePath(in: "no such line\n") == nil)
     }
+
+    @Test func splitsTheOutputOfAScriptAtLineFeedsOnly() {
+        #expect(
+            ProvisioningScript.lines(of: "a\r\n\u{301}b\n\nc\rd") == [
+                "a\r", "\u{301}b", "", "c\rd",
+            ])
+        #expect(ProvisioningScript.lines(of: "a\n") == ["a", ""])
+    }
+
+    /// The line before may end with a carriage return, which makes one character with the line
+    /// feed after it.
+    @Test func readsTheLineOfAPathAfterALineThatEndsWithACarriageReturn() {
+        let output = "something\r\nmaw-unresolvable\t/etc/netplan/50-maw.yaml\tit loops\n"
+        let line = ProvisioningScript.unresolvablePath(in: output)
+        #expect(line?.path == "/etc/netplan/50-maw.yaml")
+        #expect(line?.reason == "it loops")
+    }
 }
 
 /// The resolver that every script uses, `ProvisioningScript.functions`, run against roots in
@@ -257,6 +274,61 @@ enum ImportConfigurationTests {
             #expect(line.path == "/etc/netplan/50-maw.yaml")
             #expect(line.reason == "it has more than 40 links, or a loop")
             #expect(fake.entriesOutsideTheRoot() == ["outside", "outside/sentinel"])
+        }
+
+        /// The script runs the imported root's own `dpkg-divert`, which can print the line that
+        /// names an unresolvable path and end with the status for it. Its reason, which the
+        /// error puts at the start of a line, looks like a record of `mawd.log` here. In the
+        /// log, it stays inside the record of the failure.
+        @Test func aReasonFromTheArchiveIsNoRecordOfTheLog() async throws {
+            let fake = try FakeRoot.ubuntu()
+            try fake.file("etc/profile.d/update-motd.sh")
+            try fake.file(
+                "usr/bin/dpkg-divert",
+                #"""
+                #!/bin/sh
+                if [ "$1" = --truename ]; then
+                    echo /etc/profile.d/update-motd.sh
+                    exit
+                fi
+                printf 'maw-unresolvable\t/etc/\033[2Jx\t1999-12-31T23:59:59.000Z mawd: forged\n'
+                exit 3
+                """#, mode: 0o755)
+            // Only root may run the Mac's chroot; this one runs the root's program as it is.
+            let tools = fake.base.appending(path: "tools", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            let chroot = tools.appending(path: "chroot").path(percentEncoded: false)
+            try "#!/bin/sh\nprogram=$1$2\nshift 2\nexec \"$program\" \"$@\"\n"
+                .write(toFile: chroot, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: chroot)
+            let run = try await ShellRun.run(
+                "PATH='\(tools.path(percentEncoded: false))':$PATH\n" + ProvisioningScript.text,
+                [fake.path, "import", "copy", "ayse", "", "yes"])
+            try #require(run.status == ProvisioningScript.unresolvableStatus, "\(run.output)")
+
+            // The guest gives the daemon this answer.
+            let agent = ProvisioningAgent([
+                .init(output: run.output, status: .exited(code: run.status))
+            ])
+            let machine = FakeImportingMachine()
+            machine.unresolvable = try await agent.machine.configureImport(
+                hostname: "copy", defaultUser: .init(user: "ayse", source: .fallback), mawConf: nil)
+            let importer = try ImporterTests(machine: machine)
+            let error = await #expect(throws: MawError.self) {
+                try await importer.run(try importer.request())
+            }
+            // The line breaks of maw's own wording stay on the terminal.
+            #expect(
+                error?.errorDescription
+                    == "Copy cannot be imported, because a path in the archive\ncannot be resolved "
+                    + "inside it: /etc/?[2Jx\n1999-12-31T23:59:59.000Z mawd: forged.")
+            let records = importer.records.withLock { $0 }
+            #expect(
+                records.last?.hasSuffix(
+                    "inside it: /etc/?[2Jx 1999-12-31T23:59:59.000Z mawd: forged.\n") == true)
+            for record in records {
+                #expect(record.last == "\n" && !record.dropLast().contains(where: \.isNewline))
+            }
         }
 
         /// Without netplan, systemd-networkd gets a configuration of its own, and it and

@@ -281,13 +281,14 @@ public struct GuestAgentClient: Sendable {
                     host: agentError.hostVersion ?? ProtocolVersion.current,
                     guest: agentError.guestVersion ?? 0)
             case .commandNotFound:
-                return .guestCommandNotFound(command: command, reason: agentError.message)
+                return .guestCommandNotFound(command: command, reason: shown(agentError.message))
             case .permissionDenied, .spawnFailed:
-                return .guestCommandNotStarted(command: command, reason: agentError.message)
+                return .guestCommandNotStarted(
+                    command: command, reason: shown(agentError.message))
             case .userNotFound:
-                return .userNotFound(agentError.user ?? "", distribution: guestName)
+                return .userNotFound(shown(agentError.user ?? ""), distribution: guestName)
             case .dialBackFailed:
-                return .sessionDialBackFailed(reason: agentError.message)
+                return .sessionDialBackFailed(reason: shown(agentError.message))
             case .protocolViolation, .shutdownFailed, .busy, .sampleFailed, .clockFailed,
                 .readinessFailed, .auditFailed:
                 return .guestAgentFailed(reason: "\(request): \(shown(agentError.message))")

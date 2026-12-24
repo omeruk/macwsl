@@ -293,10 +293,15 @@ public final class LinuxSession: TerminalSession {
                 + "or the connections that were refused."
         case .sessionDialBackBusy:
             "Wait for other sessions to start, then press Enter to try again."
-        case .userNotFound(let user, let distribution):
+        // The user types the command on the Mac, and the guest chooses the name.
+        case .userNotFound(let user, let distribution) where (try? UserName(user)) != nil:
             "Sessions run as the default user, [user] default in /etc/maw.conf. Create the "
                 + "user with maw -d \(distribution) -u root -e adduser \(user), or name another "
                 + "one there."
+        case .userNotFound(_, let distribution):
+            "Sessions run as the default user, [user] default in /etc/maw.conf. Name a user "
+                + "there that the distribution has, as root through "
+                + "maw -d \(distribution) -u root."
         case .guestCommandNotFound:
             "The default user's login shell, which /etc/passwd names, or runuser is missing in "
                 + "the distribution. Install it, or give the user another shell with usermod -s, "

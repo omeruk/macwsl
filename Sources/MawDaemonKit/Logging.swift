@@ -9,8 +9,8 @@
     /// The daemon's log: every line goes to the unified log (subsystem `dev.maw`, category
     /// `daemon`) and, when the executable provides a sink, to `~/Library/Logs/maw/mawd.log`.
     ///
-    /// The library never writes to standard error itself; `mawd serve` passes a sink that does,
-    /// and launchd sends standard error to the log file.
+    /// The sink of `mawd serve` is `DaemonLogFile`, which writes to standard error; launchd sends
+    /// that to the log file.
     public struct DaemonLog: Sendable {
         public typealias Sink = @Sendable (String) -> Void
 
@@ -30,10 +30,12 @@
             sink?(Self.line("error: " + message))
         }
 
-        /// `2026-10-22T09:41:07.123Z mawd: <message>`.
+        /// `2026-10-22T09:41:07.123Z mawd: <message>`, always one line: each line break becomes a
+        /// space, so that no part of a message looks like a record of its own.
         static func line(_ message: String) -> String {
             let time = Date().formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-            return "\(time) mawd: \(message)\n"
+            let record = String(message.map { $0.isNewline ? " " : $0 })
+            return "\(time) mawd: \(record)\n"
         }
     }
 #endif

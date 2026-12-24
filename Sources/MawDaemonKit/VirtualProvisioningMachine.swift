@@ -22,24 +22,40 @@
         /// sessions and a login shell does not wait for it to start.
         static let lingers = true
 
+        /// Opens a connection to the agent of the machine that `boot` started; `nil` before it.
+        typealias Connect =
+            @Sendable (VirtualMachineHandle?) async throws(MawError) -> OwnedDescriptor
+
         private let kernelDirectory: URL
         private let consoleLog: URL
         private let log: DaemonLog
+        private let connect: Connect
         private let handle = OSAllocatedUnfairLock<VirtualMachineHandle?>(initialState: nil)
         /// Ends the extraction's `/usr/bin/tar` when the machine is discarded, also while it
         /// waits for its input.
         private let extraction = StreamingProcess.Stopper()
 
-        public init(kernelDirectory: URL, consoleLog: URL, log: DaemonLog = DaemonLog()) {
+        public convenience init(
+            kernelDirectory: URL, consoleLog: URL, log: DaemonLog = DaemonLog()
+        ) {
+            self.init(
+                kernelDirectory: kernelDirectory, consoleLog: consoleLog, log: log,
+                connect: Self.openConnection)
+        }
+
+        init(
+            kernelDirectory: URL, consoleLog: URL, log: DaemonLog, connect: @escaping Connect
+        ) {
             self.kernelDirectory = kernelDirectory
             self.consoleLog = consoleLog
             self.log = log
+            self.connect = connect
         }
 
         /// Starts the machine. Its console log starts afresh: the previous attempt's is removed
         /// first.
         public func boot(disk: URL) async throws(MawError) {
-            try? FileManager.default.removeItem(at: consoleLog)
+            try? LogFile.delete(consoleLog)
             let guest = try GuestFiles(directory: kernelDirectory)
             let configuration = Self.configuration(guest: guest, consoleLog: consoleLog, disk: disk)
             let machine = try VirtualMachineHandle(
@@ -202,19 +218,10 @@
             program: String = "/usr/bin/tar", tar: Result<StreamingProcess.Outcome, any Error>,
             bsdtar status: ExitStatus, bsdtarErrors: String
         ) -> String? {
-            var reasons: [String] = []
-            switch tar {
-            case .failure(let error):
-                reasons.append("\(program) cannot start: \(error.localizedDescription)")
-            case .success(let outcome) where outcome.status != 0:
-                reasons.append(
-                    "\(program) exited with status \(outcome.status): \(outcome.errors)")
-            case .success:
-                break
-            }
-            if status != .exited(code: 0) {
-                reasons.append("bsdtar \(status): \(bsdtarErrors)")
-            }
+            let reasons = [
+                StreamingProcess.failure(of: program, tar),
+                status == .exited(code: 0) ? nil : "bsdtar \(status): \(bsdtarErrors)",
+            ].compactMap { $0 }
             return reasons.isEmpty ? nil : reasons.joined(separator: "; ")
         }
 
@@ -266,7 +273,7 @@
             _ = try await process.waitForExit()
             // Only the exact marker line counts, as at a start (RootFileSystemCheckScanner).
             var scanner = RootFileSystemCheckScanner()
-            for line in output.text.split(separator: "\n", omittingEmptySubsequences: false) {
+            for line in ProvisioningScript.lines(of: output.text) {
                 scanner.read(String(line))
             }
             guard let check = scanner.check else {
@@ -361,7 +368,7 @@
 
         /// The text of the file at `path`, a path that the inspection resolved inside the root.
         public func readFile(_ path: String) async throws(MawError) -> String {
-            let step = "reading \(path)"
+            let step = "reading \(ArchiveText.name(path))"
             let output = BoundedOutput(limit: Self.importFileLimit)
             let status = try await run(
                 ["cat", "--", ProvisioningScript.root + path], input: nil, output: output)
@@ -377,7 +384,8 @@
 
         /// Runs `ProvisioningScript` in its `import` mode, and writes `mawConf` as
         /// `/etc/maw.conf` unless it is `nil`. Returns the path that could not be resolved
-        /// inside the root and the reason, or `nil` when everything was written.
+        /// inside the root and the reason, both as the script printed them, or `nil` when
+        /// everything was written.
         public func configureImport(
             hostname: String, defaultUser: DefaultUserChoice, mawConf: String?
         ) async throws(MawError) -> (path: String, reason: String)? {
@@ -417,15 +425,21 @@
 
         // MARK: Commands
 
-        private func client() throws(MawError) -> GuestAgentClient {
-            guard let machine = handle.withLock({ $0 }) else {
+        private func client() -> GuestAgentClient {
+            GuestAgentClient(guestName: "the provisioning machine") {
+                [connect, handle] () throws(MawError) in
+                try await connect(handle.withLock { $0 })
+            }
+        }
+
+        private static func openConnection(
+            to machine: VirtualMachineHandle?
+        ) async throws(MawError) -> OwnedDescriptor {
+            guard let machine else {
                 throw .provisioningFailed(
                     step: "provisioning", reason: "the provisioning machine is not running")
             }
-            return GuestAgentClient(guestName: "the provisioning machine") {
-                () throws(MawError) in
-                try await machine.openSessionConnection()
-            }
+            return try await machine.openSessionConnection()
         }
 
         /// Runs `argv` as root with `input` on its standard input, collects its standard output
@@ -441,8 +455,8 @@
             return try await process.waitForExit()
         }
 
-        /// Runs `argv` as root and throws `provisioningFailed` unless it exits with 0. The
-        /// command's standard output and error are kept for the error message, never logged.
+        /// Runs `argv` as root and throws `provisioningFailed` unless it exits with 0. The end of
+        /// what the command wrote is part of that error, as `ArchiveText`, and so of `mawd.log`.
         private func run(_ step: String, _ argv: [String], input: Data? = nil)
             async throws(MawError)
         {
@@ -476,14 +490,14 @@
             }
         }
 
-        /// The bytes kept, as text.
+        /// The bytes kept, as text that maw parses.
         var text: String {
             String(decoding: bytes.withLock { $0 }, as: UTF8.self)
         }
 
+        /// The bytes kept, for an error message.
         var tail: String {
-            let text = self.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? "no output" : text
+            ArchiveText.tail(of: text)
         }
     }
 
@@ -526,11 +540,8 @@
 
         /// The last 2 KiB, for an error message.
         var tail: String {
-            let text = String(
-                String(decoding: state.withLock { $0.bytes.suffix(2048) }, as: UTF8.self)
-            )
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? "no output" : text
+            ArchiveText.tail(
+                of: String(decoding: state.withLock { $0.bytes.suffix(2048) }, as: UTF8.self))
         }
     }
 #endif

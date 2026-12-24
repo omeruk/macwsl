@@ -114,12 +114,12 @@ public final class MacProgramProcess: @unchecked Sendable {
         startTime = (seconds, microseconds)
     }
 
-    /// The path that `program` names: itself if it contains `/`, otherwise the first match in
-    /// `MacEnvironment.path`, as `execvp` searches. A name that only matches files that are
-    /// not executable fails with `EACCES`, and one that matches nothing with `ENOENT`.
+    /// The path that `program` names: itself if it contains the byte `/`, otherwise the first
+    /// match in `MacEnvironment.path`, as `execvp` searches. A name that only matches files that
+    /// are not executable fails with `EACCES`, and one that matches nothing with `ENOENT`.
     public static func resolve(_ program: String) throws(MacProgramSpawnError) -> String {
         guard !program.isEmpty else { throw MacProgramSpawnError(code: ENOENT) }
-        if program.contains("/") { return program }
+        if program.utf8.contains(UInt8(ascii: "/")) { return program }
         var denied = false
         for directory in MacEnvironment.path.split(separator: ":") {
             let candidate = "\(directory)/\(program)"
@@ -300,14 +300,20 @@ public final class MacProgramProcess: @unchecked Sendable {
             targets = []
         }
         for group in targets { _ = killpg(group, SIGHUP) }
+        // A monitor that stopped with its program goes on, so that it sees the end.
+        if targets.isEmpty { lock.withLock { if child != pid, !reaped { kill(child, SIGCONT) } } }
         if !targets.isEmpty {
             let deadline = ContinuousClock.now + grace
             while ContinuousClock.now < deadline {
                 if hasExited, groupMembers()?.isEmpty == true { break }
+                lock.withLock { if child != pid, !reaped { kill(child, SIGCONT) } }
                 try? await Task.sleep(for: .milliseconds(50))
             }
             for group in Self.groupsWithMembers(targets) { _ = killpg(group, SIGKILL) }
         }
+        // The monitor as well, since macOS can lose a SIGCONT that comes just as a process stops.
+        if child != pid, !hasExited { try? await Task.sleep(for: .milliseconds(100)) }
+        lock.withLock { if child != pid, !reaped { kill(child, SIGKILL) } }
         _ = await runOnDedicatedThread { () -> MacProgramExit in self.waitForExit() }
         lock.withLock {
             guard !reaped else { return }

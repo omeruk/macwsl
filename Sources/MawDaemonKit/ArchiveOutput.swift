@@ -149,16 +149,9 @@
             compressorInput?.close()
             var compressorFailure: Failure?
             if let compressor {
-                switch await runOnDedicatedThread({ compressor.wait() }) {
-                case .failure(let error):
-                    compressorFailure = .compressorFailed(
-                        "/usr/bin/tar cannot start: \(error.localizedDescription)")
-                case .success(let outcome) where outcome.status != 0:
-                    compressorFailure = .compressorFailed(
-                        "/usr/bin/tar exited with status \(outcome.status): \(outcome.errors)")
-                case .success:
-                    break
-                }
+                let result = await runOnDedicatedThread { compressor.wait() }
+                compressorFailure = StreamingProcess.failure(of: "/usr/bin/tar", result)
+                    .map(Failure.compressorFailed)
             }
             let written = await writer.finish()
             if aborted.withLock({ $0 }) {

@@ -65,13 +65,18 @@ import Testing
                 != MawPaths.installLogFile(for: foo, in: logs))
     }
 
-    /// `maw --unregister` deletes these three logs, and no other.
+    /// `maw --unregister` deletes these three logs, each with its older file and with the new
+    /// one of a rotation that was interrupted, and no other.
     @Test func listsEveryLogOfOneDistribution() throws {
         let logs = URL(filePath: "/logs", directoryHint: .isDirectory)
         #expect(
             MawPaths.distributionLogFiles(for: try DistroName("Copy"), in: logs).map {
                 $0.path(percentEncoded: false)
-            } == ["/logs/Copy.log", "/logs/install/Copy.log", "/logs/export/Copy.log"])
+            } == [
+                "/logs/Copy.log", "/logs/install/Copy.log", "/logs/export/Copy.log",
+                "/logs/Copy.log.1", "/logs/install/Copy.log.1", "/logs/export/Copy.log.1",
+                "/logs/Copy.log.new", "/logs/install/Copy.log.new", "/logs/export/Copy.log.new",
+            ])
     }
 
     /// The provisioning machines' console logs have a directory of their own, so that the

@@ -28,6 +28,20 @@ import Testing
         #expect(paths.macPath(forGuestPath: "/mnt/mac/a\u{0}b") == nil)
     }
 
+    /// A slash and a combining mark after it are one character in Swift, but still two bytes, and
+    /// the slash still ends a name for the Mac's kernel.
+    @Test func endsANameAtASlashThatACombiningMarkFollows() {
+        for path in ["../\u{301}b", "a/../\u{301}b", "./\u{301}b", "a//\u{301}b", "/\u{301}b"] {
+            #expect(paths.macPath(forGuestPath: "/mnt/mac/" + path) == nil, "\(path)")
+        }
+        #expect(paths.macPath(forGuestPath: "/mnt/mac\u{301}/b") == nil)
+        for path in ["\u{301}b", "a/\u{301}b"] {
+            #expect(
+                paths.macPath(forGuestPath: "/mnt/mac/" + path).map { Array($0.utf8) }
+                    == Array("/Users/alice/\(path)".utf8), "\(path)")
+        }
+    }
+
     @Test func keepsTheBytesOfNamesInEitherNormalizationForm() {
         let composed = "/mnt/mac/caf\u{e9}"
         let decomposed = "/mnt/mac/cafe\u{301}"

@@ -174,6 +174,8 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
     let events = OSAllocatedUnfairLock(initialState: [String]())
     let startError = OSAllocatedUnfairLock(initialState: MawError?.none)
     let available = OSAllocatedUnfairLock(initialState: UInt64(1) << 40)
+    /// What the importer writes to `mawd.log`, one element per record.
+    let records = OSAllocatedUnfairLock(initialState: [String]())
     let logs: URL
 
     init() throws {
@@ -193,6 +195,7 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
         let events = self.events
         let startError = self.startError
         let available = self.available
+        let records = self.records
         return Importer(
             store: distros.store, operations: operations,
             makeMachine: { (_: DistroName) throws(MawError) -> any ImportingMachine in
@@ -208,7 +211,8 @@ final class FakeImportingMachine: ImportingMachine, @unchecked Sendable {
                 }
             },
             makeMACAddress: { "02:00:00:00:00:42" },
-            registered: { events.withLock { $0.append("registered") } }, logDirectory: logs)
+            registered: { events.withLock { $0.append("registered") } }, logDirectory: logs,
+            log: DaemonLog { record in records.withLock { $0.append(record) } })
     }
 
     func request(

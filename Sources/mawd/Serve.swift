@@ -166,13 +166,15 @@ struct Serve: AsyncParsableCommand {
     func run() async throws {
         // A client that disappears must not take the daemon with it.
         signal(SIGPIPE, SIG_IGN)
-        let log = DaemonLog { line in FileHandle.standardError.write(Data(line.utf8)) }
         let label = settings.label
         let daemonLabel = try DaemonLabel(label)
         let paths = MawPaths()
         guard let lock = try DaemonLock.acquire(at: paths.daemonLockFile(label: label)) else {
             throw ValidationError("Another mawd serve already runs for \(label).")
         }
+        // After the lock: a second daemon must not rename the log of the one that runs.
+        let logFile = DaemonLogFile(in: settings.logDirectoryURL)
+        let log = DaemonLog { logFile.write($0) }
 
         let canRunVirtualMachines = VirtualizationErrors.processHasEntitlement()
         log.notice(

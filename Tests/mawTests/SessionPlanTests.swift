@@ -74,6 +74,14 @@ import Testing
         #expect(throws: MawError.self) { try given.directory(under: unmounted) }
     }
 
+    /// A folder inside a shared one is shared, also when its name begins with a combining mark,
+    /// which makes one character of it and the slash before it.
+    @Test func keepsASharedDirectoryWhoseNameBeginsWithACombiningMark() throws {
+        let shared = MacShareState(mode: .folders, folders: ["Projects"])
+        let given = try plan("--cd", "/Users/alice/Projects/\u{301}app")
+        #expect(try given.directory(under: shared) == ("/mnt/mac/Projects/\u{301}app", nil))
+    }
+
     @Test func runsACommandThroughTheUsersShell() throws {
         #expect(try plan("uname", "-a").program == .shellCommand("uname -a"))
         #expect(try plan("--", "uname", "-a").program == .shellCommand("uname -a"))
@@ -105,11 +113,28 @@ import Testing
         #expect(try plan("--cd", "/Users/alice/x").fallsBackToHome == false)
     }
 
+    /// A folder directly in the home directory whose name begins with a combining mark, which
+    /// makes one character of it and the slash before it.
+    @Test func translatesANameThatBeginsWithACombiningMark() throws {
+        let folder = "/Users/alice/\u{301}app"
+        #expect(try plan("--cd", folder).workingDirectory == "/mnt/mac/\u{301}app")
+        let session = try plan("-e", "pwd", mac: .fixed(current: folder))
+        #expect(session.workingDirectory == "/mnt/mac/\u{301}app" && session.notice == nil)
+    }
+
     @Test func resolvesARelativePathAgainstTheCurrentDirectory() throws {
         #expect(
             try plan("--cd", "src", "-e", "pwd").workingDirectory == "/mnt/mac/Projects/app/src")
         #expect(try plan("--cd", "..").workingDirectory == "/mnt/mac/Projects")
         #expect(try plan("--cd", ".").workingDirectory == "/mnt/mac/Projects/app")
+    }
+
+    /// Two dots in an absolute path lead to the folder that they name, or out of the share.
+    @Test func resolvesTwoDotsInAnAbsolutePath() throws {
+        #expect(try plan("--cd", "/Users/alice/x/../y").workingDirectory == "/mnt/mac/y")
+        #expect(throws: MawError.directoryNotShared("/Users/alice/../bob")) {
+            try plan("--cd", "/Users/alice/../bob")
+        }
     }
 
     @Test(arguments: ["/Users/alice2", "/Volumes/USB", "/private/tmp", "/Users/bob/x"])

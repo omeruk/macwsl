@@ -371,10 +371,18 @@
             return [root, mode.rawValue, hostname, user.rawValue, locale, linger ? "yes" : "no"]
         }
 
+        /// The lines of what a script in the guest wrote. They end at the byte of the line feed:
+        /// as a character, it includes a carriage return before it, with which a file's name may
+        /// end, and which stays in the line.
+        static func lines(of output: String) -> [Substring] {
+            output.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+                .map { Substring($0) }
+        }
+
         /// The path and the reason of the line that a script prints when a path cannot be
         /// resolved, or `nil` if `output` has no such line.
         static func unresolvablePath(in output: String) -> (path: String, reason: String)? {
-            for line in output.split(separator: "\n") {
+            for line in lines(of: output) {
                 let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
                 if fields.count == 3, fields[0] == unresolvableMarker {
                     return (String(fields[1]), String(fields[2]))

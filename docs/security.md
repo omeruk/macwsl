@@ -120,9 +120,9 @@ code signing requirement
   The daemon accepts the descriptor only if it is open for reading, refuses a terminal, and
   closes its copy before it replies. It never opens a path for an import: the request names the
   archive's path only so that `distro.json` can record it, as an absolute path of at most 1,024
-  bytes or `standard input`, and `mawd.log` shows it with control characters escaped. The new
-  name passes the installation's checks, and an import never writes into an existing entry of
-  `distros/`.
+  bytes or `standard input`, and `mawd.log` shows its first 500 bytes, with control characters
+  escaped and format characters as `?`. The new name passes the installation's checks, and an
+  import never writes into an existing entry of `distros/`.
 - **The simulated sleep (interface version 15).** A test daemon registered with the hidden
   `--allow-simulated-sleep` carries out `simulateSleep`, which pauses one of its running
   machines for at most 600 seconds and then resumes it
@@ -280,6 +280,23 @@ Virtualization.framework's virtiofs device, and the initramfs mounts it at `/mnt
   setting itself
   names the program that a local tab runs as the owner, so a guest that writes
   `settings.json` can already run a program on the Mac, as through `~/Library/LaunchAgents`.
+- **Titles, working directories, and program names that programs report.** A program in a
+  pane, local or Linux, sets the pane's title with OSC 0 or 2 and its working directory with
+  OSC 7, and the question before a tab or the app closes names the foreground program. The app
+  keeps each with its control, format, separator, surrogate, private-use, and unassigned
+  scalars replaced by `?`, and at most 256 bytes, so that the window's title, the title bar, the
+  pane grid, the key-hint bar, and the question show no escape sequence, line break, or
+  character that overrides the direction of text
+  (`TerminalEscapePolicyTests.titleWithRightToLeftOverrideIsFiltered`,
+  `workingDirectoryWithControlCharactersIsFiltered`, `programNameWithFormatCharactersIsFiltered`).
+  Right-to-left letters and combining marks are ordinary text and stay, and nothing sets the
+  text apart from what stands around it. Such a text can therefore still change the order in
+  which its line is shown, and many marks on one letter make it higher than the line.
+  The rule costs ordinary text two things: the joiners U+200C and U+200D are format characters
+  too, so an emoji sequence or a Persian or Indic name shows a `?` where they were, and a longer
+  text is cut between two scalars, without a mark. A title or a name keeps its first 256 bytes;
+  a directory keeps its last 256, because the tab shows a directory's last folders
+  (`aLongDirectoryKeepsTheFolderThatTheTabNames`).
 
 ### The guest agent over vsock
 
@@ -323,8 +340,16 @@ as root without a password. An integration test now checks that a guest process 
   before closing a Linux tab, is guest input as well. The host keeps at most 64 bytes of whole
   Unicode scalars and replaces control, format, separator, surrogate, private-use, and
   unassigned scalars with U+FFFD (`ForegroundAnswer.displayableName`, through
-  `DisplayableText`), so that a name cannot move the cursor, change colors, reorder the text of
-  a dialog, or show as an icon of a font's own.
+  `DisplayableText`), so that a name cannot move the cursor, change colors, override the
+  direction of a dialog's text, or show as an icon of a font's own. Its right-to-left letters
+  and combining marks stay, as in the titles that programs report.
+- The message of each of the agent's errors, and the user that `userNotFound` names, are guest
+  input that `maw`, the app, and `mawd.log` show. `GuestAgentClient.map` replaces their control,
+  format, separator, surrogate, private-use, and unassigned scalars with `?` and keeps at most
+  500 bytes, for every code (`GuestAgentErrorTextTests.everyAgentTextIsShownSafely`). When the
+  default user is missing, the app suggests a command to type on the Mac, and names the user in
+  it only if the name is a valid `UserName`, which holds nothing that a shell would interpret
+  (`LinuxSessionTests.namesNoInvalidUserInTheCommandThatItSuggests`).
 - The kernel release in the agent's `info` reply is guest input too. The daemon keeps it for the
   distribution figures only after the same treatment (`ForegroundAnswer.displayableName`, in
   `VirtualMachineHandle.start()`), so that a client shows it as text.
@@ -517,6 +542,22 @@ provisioning machine by `bsdtar`, as root, with `--numeric-owner`, into the new 
   `chroot`: `dpkg-divert`, if the archive has it, to divert the message of the day. They run as
   root inside the provisioning machine, which has no access to the Mac's files and no other
   disk; during the configuration, at worst they damage the new distribution.
+- **What an archive holds, and what programs print, reaches the terminal, the app, and `mawd.log`
+  as text only.** The errors of an installation, an import, and an export name files and links
+  of the archive or the distribution, and quote the programs that maw runs for them, some of
+  which are the archive's own. No control or format character and no line break from there gets
+  through: `ArchiveText` replaces them with `?`. A name, a path, or the reason why a path cannot
+  be resolved keeps its first 500 bytes. A program's output keeps its last 2 KiB, with its lines
+  joined by `; `. maw applies the rule where such a text goes into an error or a line of the
+  log, because it parses some of these texts itself (`ArchiveTextTests`). Right-to-left letters
+  and combining marks stay, as in the titles that programs report.
+- **Each record of `mawd.log` is one line.** `DaemonLog.line`, which forms every record, writes
+  each line break inside a message as a space, those of maw's own wording included; the terminal
+  and the app keep the latter. The filter alone would not be enough: the archive's `dpkg-divert`
+  can print the line with which maw's script names a path that cannot be resolved, with a reason
+  of its choice, and the error puts that reason at the start of a line, where it could look like
+  a record with a time and `mawd:` (`aRecordOfTheLogIsOneLine`,
+  `ImportConfigurationTests.Load.aReasonFromTheArchiveIsNoRecordOfTheLog`).
 - **The import's first start, and every later start, boots the archive's programs with the
   share of the home directory mounted.** The import ends by starting the new distribution, so
   that its first session is warm; from then on, the archive's units, generators, and login
@@ -624,6 +665,28 @@ as untrusted input:
   logs, the provisioning machines' in `~/Library/Logs/maw/install/` included, contain what the
   guest prints on its console: the kernel log, systemd's status messages, and the agent's log,
   which records commands' process IDs but not their arguments or input.
+- **Each log has a limit, because a guest decides how much its console prints, and its requests
+  add lines to `mawd.log`.** A log that has reached 10 MiB becomes `<log>.1`, such as
+  `mawd.log.1`, in place of an older one, and a new file begins (docs/daemon.md, "Log files"). The
+  daemon renames only the file that is both its standard error and the `mawd.log` of its log
+  directory, and creates the new one with the same mode (`DaemonLogFileTests`:
+  `leavesALogThatIsNotItsStandardError`, `keepsTheModeOfTheLog`). Whoever can write in the log
+  directory, as a guest with a writable share of it, could put something else in place of a log.
+  The daemon follows no symbolic link in place of a new file (`followsNoLinkInPlaceOfTheNewFile`),
+  of a console's log (`ConsoleTests.writesThroughNoLink`), or of the directories `install` and
+  `export`, neither to write a log (`writesIntoNoLinkedDirectory`,
+  `rotatesInTheDirectoryThatItOpened`) nor to delete one (`deletesNoLogBehindALinkedDirectory`,
+  `removesNoLogBehindALinkedDirectory`). The log directory itself may be a link, unless it has
+  one of these two names; the daemon follows it, whoever put it there. It waits for no pipe's
+  reader (`putsALogInPlaceOfAPipe`), and refuses what it cannot remove
+  (`refusesWhatCannotBeRemoved`). Only a console's own file becomes its older log
+  (`keepsTheOlderLogWhenSomethingElseHasItsName`). A folder in place of a console's log or of its
+  new file costs the console's output, but no machine's start
+  (`startsWhenAFolderHasTheNameOfTheLog`, `startsWithAFullLogWhenNoNewOneCanBegin`). The
+  `mawd.log` that is there when the daemon starts is opened by launchd, not by the daemon. A line
+  that cannot be written, as on a full disk, does not end the daemon, which every running
+  distribution needs (`dropsALineThatCannotBeWritten`). `maw --unregister` deletes a
+  distribution's older logs with the others (`deletesTheLogsOfTheRemovedDistributionOnly`).
 - An installation never writes into an existing entry of `distros/`. It refuses a name under
   which anything is left there, in any case, such as a directory with a disk image but no
   `distro.json` after a partial manual removal, and leaves that entry as it is. It builds the
@@ -716,6 +779,10 @@ forwarding channel, and the daemon binds nothing on the Mac for it
     else closes the channel. They choose only which port to bind, never an address. The daemon
     forwards at most 128 ports per distribution and logs at most 20 lines about ports per
     machine per 10 seconds.
+  - **A message that cannot be decoded** closes the channel too. The line of `mawd.log` that
+    says why repeats part of the message, such as an unknown name, code, or address: with `?`
+    for each control, format, separator, surrogate, private-use, and unassigned scalar, and cut
+    to 500 bytes (`PortForwarderTests.logsAMessageThatItCannotDecodeAsPlainText`).
   - **Connection bytes** travel as a framed byte stream (docs/protocol.md, "Framed byte
     streams"). The daemon parses only the five-byte header of each frame from the guest, in
     place, without copying or interpreting the payload: a `streamData` frame of 1 to
@@ -841,7 +908,10 @@ docs/daemon.md).
   - **Frames**: a `dnsQuery` carries a 4-byte tag and 1 to 65,535 bytes; any other size, or any
     other frame on the channel, closes it.
   - **Logs**: the daemon never logs a name, an address, or a type; it counts the answers by
-    kind, once a minute.
+    kind, once a minute. When the channel ends, it writes at most two lines, why it closed the
+    channel and how the channel ended, and it opens the next channel only after one second. An
+    agent that ends every channel at once thus causes at most 20 lines per 10 seconds, the same
+    rate as the limit for the lines about ports and about Mac programs.
 - **The channel** is a connection that the agent dialed through port 19800, as the forwarding
   channel is; a guest process cannot open it. Guest root can replace the agent and send
   queries within the limits above, which any guest process can do through the agent's server.
@@ -871,9 +941,9 @@ Since phase 09, a process in a running distribution can start a program on the M
   `binfmt_misc` entries or the agent's socket. A switch inside the distribution, which phase 12
   adds, does not hold against guest root, and neither does the switch on the Mac, `maw --manage
   <name> --set-interop false`. It works on a stopped distribution, ends every running Mac
-  program of the distribution, and makes the daemon refuse later requests, so it expresses the
-  owner's choice and stops guest processes that leave `distro.json` alone; but guest root and
-  the default user can write that file through `/mnt/mac` (phase 12 in
+  program of the distribution, and makes the daemon refuse its requests in progress and later
+  ones, so it expresses the owner's choice and stops guest processes that leave `distro.json`
+  alone; but guest root and the default user can write that file through `/mnt/mac` (phase 12 in
   [known-limitations.md](known-limitations.md)).
 - **What a request cannot do**, whoever sends it:
   - choose the Mac user: every program runs as the daemon's user;
@@ -977,13 +1047,33 @@ Since phase 09, a process in a running distribution can start a program on the M
   `/dev/null` as its standard output and error, and no other descriptor of the daemon's; it
   holds no right but `kill(2)` on the processes whose ID and start time the daemon recorded, and
   it checks the start time in the kernel's process table (`sysctl` `KERN_PROC_PID`) before it
-  signals one.
+  signals one. After the switch is turned off, every command in Linux still gets its answer: the
+  exit of its program, also when the program's output has not been read
+  (`MacProgramHostTests.Load.reportsTheExitWhenInteropIsSwitchedOffWithOutputUnread`,
+  `InteropIntegrationTests.endsACommandWithUnreadOutputWhenInteropIsSwitchedOff`), or a refusal
+  if its streams had not arrived
+  (`refusesAnAcceptedRequestWithoutStreamsWhenInteropIsSwitchedOff`). A program whose start was
+  under way starts and is ended at once
+  (`endsAProgramWhoseStartIsUnderWayWhenInteropIsSwitchedOff`). The daemon forgets a program, and
+  lets its machine stop for idleness, only once it has been reaped
+  (`countsAProgramUntilItIsReaped`). The agent chooses the number of a program or a request. The
+  daemon refuses one that is in use (`MacBuiltInTests.Load.refusesANumberThatIsInUse`), and what
+  it learns late about an ended one changes no later one with that number
+  (`countsNoOutputOfAnEarlierProgramWithTheSameNumber`,
+  `refusesACopyThatHasTheNumberOfAnEarlierRequest`), so that the switch and the limit reach each.
 - **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
   10 seconds: the executable's name, the last component of its path with control and format
   characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.
   Arguments, environment values, the working directory, the executable's full path, and the
   streams' bytes are never logged; a unit test and an integration test check the log for each
-  of them.
+  of them. The line is written when the exit is reported, also after the machine has stopped
+  (`logsAProgramThatEndsAfterItsMachineStopped`; for a clipboard or open request,
+  `logsARequestThatEndsAfterItsMachineStopped`), as is the count of the lines beyond the limit
+  (`countsTheLinesHeldBackAfterTheMachinesStop`); a program that has not ended when the daemon
+  itself exits gets none. After interop is switched off, a second line about a program in a
+  terminal that did not end names the executable in the same way and counts toward the same
+  limit (`MacProgramHostTests.Load.namesAProgramThatDidNotEndWithoutItsPath`,
+  `countsAProgramThatDidNotEndTowardTheLimitOfTheLog`).
 
 ### The clipboard and opening, from Linux
 
@@ -1030,11 +1120,25 @@ started.
   is locked, by either of two signals: the distributed `com.apple.screenIsLocked` notifications
   that the daemon observes, and the undocumented `CGSSessionScreenIsLocked` key of
   `CGSessionCopyCurrentDictionary`, read for each request. A session that is not on the console
-  (`kCGSessionOnConsoleKey`), or a missing session dictionary, refuses too. macOS itself opens
+  (`kCGSessionOnConsoleKey`), or a missing session dictionary, refuses too. The daemon looks when
+  a request arrives, and again right before it uses the clipboard
+  (`leavesTheClipboardAloneWhenTheScreenIsLockedBeforeItsTurn`) or opens the item
+  (`opensNothingWhenTheScreenIsLockedDuringTheCheck`). macOS itself opens
   URLs while the screen is locked (decision record 0026). When the two signals disagree for
   5 seconds or more, `mawd.log` says so. When the screen locks with a sleep, these requests are
   refused until the unlock, as phase 12 measured for paste; fast user switching, and a copy or
   open request across a sleep on its own, were not measured.
+- **Switching interop off** also refuses the clipboard and open requests in progress and ends
+  their streams (`MacBuiltInTests.Load`). From then on, such a request does not write the
+  clipboard (`refusesACopyThatWaitsForItsTextWhenInteropIsSwitchedOff`,
+  `copiesNothingAfterInteropIsSwitchedOff`), does not read it
+  (`readsNoClipboardAfterInteropIsSwitchedOff`), also if it waited for the daemon's main thread
+  (`leavesTheClipboardAloneWhenInteropIsSwitchedOffBeforeItsTurn`), sends no more of its text to
+  Linux
+  (`offersNoTextAfterInteropIsSwitchedOff`, `sendsNoMoreTextAfterInteropIsSwitchedOff`), and
+  opens nothing (`opensNothingAfterInteropIsSwitchedOff`). A copy that the clipboard has already,
+  and an item that Launch Services has already, still report their own outcome
+  (`reportsTheOutcomeOfWhatWasHandedOverBeforeTheSwitchOff`).
 - **The opener reads a file as `mawd`.** To find a Mach-O header, the daemon reads the first
   bytes of the file it is asked to open, with the privacy permissions that the owner gave
   `mawd`, as `/mnt/mac` does.

@@ -25,8 +25,9 @@ public enum ForegroundAnswer: Hashable, Sendable {
     }
 
     /// `name`, which comes from the guest, made safe to show (`DisplayableText`): characters
-    /// that could move the cursor, change colors, or reorder text become U+FFFD, and at most
-    /// `nameLimit` bytes of whole Unicode scalars are kept.
+    /// that could move the cursor, change colors, or override the direction of text become
+    /// U+FFFD, and at most `nameLimit` bytes of whole Unicode scalars are kept. Right-to-left
+    /// letters and combining marks stay.
     public static func displayableName(_ name: String) -> String {
         DisplayableText.make(name, replacement: "\u{FFFD}", byteLimit: nameLimit)
     }

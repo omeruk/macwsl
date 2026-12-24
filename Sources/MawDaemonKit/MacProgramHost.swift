@@ -2,6 +2,7 @@
     import CMawSystem
     import Darwin
     import MawCore
+    import MawMacFiles
     import MawProtocol
     import MawVirtualization
     import os
@@ -39,6 +40,8 @@
             public var services: MacServices?
             /// Counts the running programs and requests, which keep the machine running.
             public var activity: MachineActivity?
+            /// The limit of the log's lines about programs and requests (`note`).
+            public var logWindow: LogWindow
 
             public init(
                 openChannel: @escaping @Sendable () async throws(MawError) -> OwnedDescriptor,
@@ -47,8 +50,9 @@
                 reopenDelay: Duration = .seconds(1), outputGrace: Duration = .milliseconds(250),
                 endGrace: Duration = .seconds(2), limits: InteropPolicy.Limits = .init(),
                 services: MacServices? = nil, activity: MachineActivity? = nil,
-                share: MacShareScope? = nil
+                share: MacShareScope? = nil, logWindow: LogWindow = LogWindow()
             ) {
+                self.logWindow = logWindow
                 self.share = share ?? MacShareScope(home: home)
                 self.activity = activity
                 self.services = services
@@ -65,12 +69,12 @@
             }
         }
 
-        /// One request, from `macStart` until its program has been reaped and its streams
-        /// have ended.
+        /// One request, from `macStart` until its program is reaped and its exit is reported.
         private final class Program: @unchecked Sendable {
             let start: MacStart
             let executable: String
             let link: ChannelLink
+            /// The streams' connections yet to be dialed; empty once the program's start has begun.
             var pending: [DialBackGate.Pending] = []
             var process: MacProgramProcess?
             var terminal: OwnedDescriptor?
@@ -85,7 +89,9 @@
             var startedAt = ContinuousClock.now
             var exit: MacProgramExit?
             var reported = false
+            var stopIsTold = false
             var ended = false
+            var isBeingReaped = false
             var reaped = false
 
             init(start: MacStart, executable: String, link: ChannelLink) {
@@ -98,17 +104,21 @@
         private let machine: MachineID
         private let environment: Environment
         private let log: DaemonLog
+        private let steps: BuiltInSteps
         private var policy: InteropPolicy
-        private var logWindow = LogWindow()
+        private var logWindow: LogWindow
         /// Counts the switch's turns off; see `switchedOff()`.
         private var switchGeneration = 0
         private var programs: [UInt32: Program] = [:] {
-            didSet { environment.activity?.add(programs.count - oldValue.count) }
+            didSet { countChanged(by: programs.count - oldValue.count) }
         }
         /// The clipboard and open requests in progress.
         private var builtIns: [UInt32: BuiltIn] = [:] {
-            didSet { environment.activity?.add(builtIns.count - oldValue.count) }
+            didSet { countChanged(by: builtIns.count - oldValue.count) }
         }
+        /// The host itself while it has a program or a request: a machine's stop lets go of the
+        /// host, and each of them must still be reported and logged.
+        private(set) var selfWhileBusy: MacProgramHost?
         private var link: ChannelLink?
         private var channelTask: Task<Void, Never>?
         private var isStopped = false
@@ -116,10 +126,24 @@
         static let channelOpenTimeout = Duration.seconds(10)
 
         public init(machine: MachineID, environment: Environment, log: DaemonLog) {
+            self.init(machine, environment: environment, log: log)
+        }
+
+        init(
+            _ machine: MachineID, environment: Environment, log: DaemonLog,
+            steps: BuiltInSteps = BuiltInSteps()
+        ) {
             self.machine = machine
             self.environment = environment
             self.log = log
+            self.steps = steps
             policy = InteropPolicy(limits: environment.limits)
+            logWindow = environment.logWindow
+        }
+
+        private func countChanged(by delta: Int) {
+            environment.activity?.add(delta)
+            selfWhileBusy = programs.isEmpty && builtIns.isEmpty ? nil : self
         }
 
         /// The programs that run or start now, built-in requests included; for tests.
@@ -143,12 +167,17 @@
             reportHeldBackLines()
         }
 
-        /// The distribution's switch was turned off: every program ends, and new requests are
-        /// refused by the policy, which reads the switch.
+        /// The distribution's switch was turned off: every program ends, every clipboard and
+        /// open request is refused unless the clipboard or Launch Services has it already, and
+        /// new requests are refused by the policy, which reads the switch.
         public func switchedOff() {
             // A request that read the switch before it was turned off, and is not among the
             // programs yet, sees the change when it resumes (`begin`).
             switchGeneration += 1
+            for (id, builtIn) in builtIns where builtIn.withdraw() {
+                finish(id, builtIn, .refused(.switchedOff, reason: nil))
+                endBuiltIn(builtIn)
+            }
             guard !programs.isEmpty else { return }
             log.notice("\(machine): interop was switched off; ending its Mac programs")
             endAll()
@@ -276,6 +305,7 @@
             case .macStart(let start):
                 await begin(start, on: link)
             case .macSignal(let id, let signal):
+                if signal == .cont { programs[id]?.stopIsTold = false }
                 programs[id]?.process?.send(signal)
             case .macResize(let id, let size):
                 // Once started, through the process's copy: the relay closes its descriptor.
@@ -374,22 +404,25 @@
                 for item in pending {
                     connections.append(await gate.connection(for: item))
                 }
-                await self?.connected(start.id, connections.compactMap { $0 }, all: pending.count)
+                await self?.connected(program, connections.compactMap { $0 })
             }
         }
 
-        private func connected(_ id: UInt32, _ connections: [OwnedDescriptor], all: Int) async {
-            guard let program = programs[id] else {
+        private func connected(_ program: Program, _ connections: [OwnedDescriptor]) async {
+            let id = program.start.id
+            guard !program.ended else {
+                // `end` has forgotten it, and the guest may use its number again.
                 for connection in connections { connection.close() }
                 return
             }
-            guard !program.ended, connections.count == all else {
-                // The guest ended first, or a stream's connection did not arrive in time.
+            guard connections.count == program.pending.count else {
+                // A stream's connection did not arrive in time.
                 for connection in connections { connection.close() }
                 programs[id] = nil
-                if !program.ended { refuse(program.start, .unreachable, on: program.link) }
+                refuse(program.start, .unreachable, on: program.link)
                 return
             }
+            program.pending = []
             // The guard's start and its pipe's writes run on a thread of their own.
             let programGuard = environment.programGuard
             guard await runOnDedicatedThread({ () -> Bool in programGuard.ensureRunning() }) else {
@@ -401,7 +434,6 @@
                     on: program.link)
                 return
             }
-            program.pending = []
             let start = program.start
             let streams = start.streams
             // A directory that the machine does not share starts the program in the home
@@ -546,13 +578,13 @@
                 // connection carries the terminal's input, whose end the client sends only after
                 // `macExited`, so the relay's own end would come only after the output grace.
                 let counted = OSAllocatedUnfairLock(initialState: false)
-                let outputEnded: @Sendable () -> Void = { [weak self] in
+                let outputEnded: @Sendable () -> Void = { [weak self, weak program] in
                     let first = counted.withLock { counted in
                         defer { counted = true }
                         return !counted
                     }
-                    guard first else { return }
-                    Task { await self?.outputEnded(id) }
+                    guard first, let program else { return }
+                    Task { await self?.outputEnded(id, program) }
                 }
                 // A terminal's relay that has ended, as when the guest's connection is lost, reads
                 // no more: the terminal hangs up, so that no exit waits for output.
@@ -581,32 +613,36 @@
                 end(id, program, resetStreams: true)
             }
             let stopped: @Sendable () -> Void = { [weak self] in
-                Task { await self?.stopped(id) }
+                Task { await self?.stopped(id, program) }
             }
             Task { [weak self] in
                 let exit = await runOnDedicatedThread { () -> MacProgramExit in
                     process.waitForExit(stopped: stopped)
                 }
-                await self?.exited(id, exit)
+                await self?.exited(id, program, exit)
             }
         }
 
         // MARK: A program's end
+        //
+        // What is told late may concern a program that is forgotten, whose number another has.
 
         /// The program stopped, as by Ctrl-Z: the client stops too, as a Linux program would.
-        private func stopped(_ id: UInt32) {
-            guard let program = programs[id], program.exit == nil else { return }
+        /// Told once until the client continues it, since macOS reports a stop in `exec` twice.
+        private func stopped(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program, program.exit == nil, !program.stopIsTold else { return }
+            program.stopIsTold = true
             program.link.send(.control(.macStopped(id: id)))
         }
 
-        private func outputEnded(_ id: UInt32) {
-            guard let program = programs[id] else { return }
+        private func outputEnded(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program else { return }
             program.openOutputs -= 1
             if program.openOutputs <= 0, program.exit != nil { report(id, program) }
         }
 
-        private func exited(_ id: UInt32, _ exit: MacProgramExit) {
-            guard let program = programs[id] else { return }
+        private func exited(_ id: UInt32, _ program: Program, _ exit: MacProgramExit) {
+            guard programs[id] === program else { return }
             program.exit = exit
             // The relay has read the last output, or the monitor's exit would not have come. The
             // exit has revoked the terminal already; the copy's number is closed here.
@@ -618,12 +654,12 @@
             let grace = environment.outputGrace
             Task { [weak self] in
                 try? await Task.sleep(for: grace)
-                await self?.reportIfPending(id)
+                await self?.reportIfPending(id, program)
             }
         }
 
-        private func reportIfPending(_ id: UInt32) {
-            guard let program = programs[id] else { return }
+        private func reportIfPending(_ id: UInt32, _ program: Program) {
+            guard programs[id] === program else { return }
             report(id, program)
         }
 
@@ -647,14 +683,20 @@
                     guestUser: program.start.user, pid: process.pid,
                     duration: .now - program.startedAt, exit: exit))
             reap(id, program, process)
+            forgetIfDone(id, program)
         }
 
         /// The guest process ended, the machine stops, or the switch was turned off: SIGHUP,
         /// then SIGKILL after the grace period, and every stream reset.
         private func end(_ id: UInt32, _ program: Program, resetStreams: Bool) {
             program.ended = true
-            for pending in program.pending { environment.gate.cancel(pending) }
-            program.pending = []
+            guard program.pending.isEmpty else {
+                // Nothing has started. After the switch alone, the client still waits.
+                for pending in program.pending { environment.gate.cancel(pending) }
+                programs[id] = nil
+                if !resetStreams { refuse(program.start, .switchedOff, on: program.link) }
+                return
+            }
             // With its streams reset, nothing reads the terminal any more, and the exit must not
             // wait for it. Otherwise the relays go on, and the copy keeps what the program writes
             // as it ends, as on SIGHUP, until they have read it or end themselves.
@@ -676,7 +718,8 @@
 
         private func resetIfStillRunning(_ id: UInt32, _ program: Program) {
             guard programs[id] === program, program.exit == nil else { return }
-            log.notice("\(machine): \(program.executable) did not end; resetting its terminal")
+            let name = MacProgramLogLine.executableName(program.executable)
+            note("\(machine): \(name) did not end; resetting its terminal")
             for entry in program.relays { entry.relay.abort() }
         }
 
@@ -690,14 +733,14 @@
         }
 
         private func reap(_ id: UInt32, _ program: Program, _ process: MacProgramProcess) {
-            guard !program.reaped else { return }
-            program.reaped = true
+            guard !program.isBeingReaped else { return }
+            program.isBeingReaped = true
             let grace = environment.endGrace
             let programGuard = environment.programGuard
             Task { [weak self] in
                 await process.finish(grace: grace)
-                let pid = process.pid
-                await runOnDedicatedThread { programGuard.remove(pid) }
+                let recorded = Set([process.pid, process.child])
+                await runOnDedicatedThread { recorded.forEach(programGuard.remove) }
                 await self?.reaped(id, program)
             }
         }
@@ -707,7 +750,15 @@
             // guest has read the rest, and must not be cut short. Standard input has no reader
             // any longer: its relay is reset.
             for entry in program.relays where !entry.isOutput { entry.relay.abort() }
-            if programs[id] === program { programs[id] = nil }
+            program.reaped = true
+            forgetIfDone(id, program)
+        }
+
+        /// Takes a program off the list once it has been reaped and its exit has been reported,
+        /// whichever comes last: the report looks the program up there.
+        private func forgetIfDone(_ id: UInt32, _ program: Program) {
+            guard program.reaped, program.reported, programs[id] === program else { return }
+            programs[id] = nil
         }
 
         private func note(_ line: String) {
@@ -716,12 +767,12 @@
                 log.notice(admitted)
             }
             // The count of the lines held back is logged when the window ends, even if no
-            // later line comes to carry it.
+            // later line comes to carry it and the machine has stopped.
             if !heldBack, logWindow.holdsBackLines {
                 let interval = logWindow.interval
-                Task { [weak self] in
+                Task {
                     try? await Task.sleep(for: interval)
-                    await self?.reportHeldBackLines()
+                    reportHeldBackLines()
                 }
             }
         }
@@ -768,10 +819,48 @@
             var ended = false
             let startedAt = ContinuousClock.now
 
+            private enum Turn { case waits, handedOver, withdrawn }
+            /// Locked, because the clipboard takes a request on the main thread.
+            private let turn = OSAllocatedUnfairLock(initialState: Turn.waits)
+
             init(start: MacStart, link: ChannelLink, kind: String) {
                 self.start = start
                 self.link = link
                 self.kind = kind
+            }
+
+            var isWithdrawn: Bool { turn.withLock { $0 == .withdrawn } }
+
+            /// The clipboard or Launch Services takes the request, which then reports its own
+            /// outcome, also after the switch was turned off. `false` if it was withdrawn first.
+            func handOver() -> Bool {
+                turn.withLock { turn in
+                    if turn == .waits { turn = .handedOver }
+                    return turn == .handedOver
+                }
+            }
+
+            /// The switch was turned off. `false` if the request was handed over first.
+            func withdraw() -> Bool {
+                turn.withLock { turn in
+                    if turn == .waits { turn = .withdrawn }
+                    return turn == .withdrawn
+                }
+            }
+        }
+
+        /// The steps of a clipboard or open request that take time; the tests hold them.
+        struct BuiltInSteps: Sendable {
+            /// Carries the request out on a task of its own.
+            var start: @Sendable (@escaping @Sendable () async -> Void) -> Void = { work in
+                Task { await work() }
+            }
+            /// Both run on a thread of their own.
+            var checkFile: @Sendable (OpenFileCheck, String) -> Result<OpenItem, OpenRefusal> = {
+                $0.check(guestPath: $1)
+            }
+            var readText: @Sendable (Int32) -> (bytes: [UInt8], exceeded: Bool) = {
+                MacProgramHost.readAll($0, limit: ClipboardText.maximumSize)
             }
         }
 
@@ -821,15 +910,21 @@
                 }
             }
             builtIns[start.id] = builtIn
-            Task { [weak self] in await self?.runBuiltIn(start.id, builtIn, services) }
+            steps.start { [weak self] in await self?.runBuiltIn(start.id, builtIn, services) }
         }
 
+        /// Between its steps, a request looks whether it is still in progress: the switch may
+        /// have been turned off, which refuses it (`switchedOff`).
         private func runBuiltIn(_ id: UInt32, _ builtIn: BuiltIn, _ services: MacServices) async {
+            guard builtIns[id] === builtIn else { return }
             switch builtIn.start.program {
             case .open(let target):
                 await open(id, builtIn, target, services)
             case .clipboard(.paste):
-                switch await services.clipboard.paste() {
+                let content = await services.clipboard.paste {
+                    builtIn.isWithdrawn ? .switchedOff : services.session.check()
+                }
+                switch content {
                 case .refused(let refusal, let reason):
                     finish(id, builtIn, .refused(refusal, reason: reason))
                 case .text(let bytes):
@@ -851,12 +946,13 @@
                 case .url(let url):
                     item = .url(url)
                 case .path(let path):
+                    builtIn.kind = "open: file"
                     let check = OpenFileCheck(share: environment.share)
-                    let result = await runOnDedicatedThread { check.check(guestPath: path) }
+                    let checkFile = steps.checkFile
+                    let result = await runOnDedicatedThread { checkFile(check, path) }
                     switch result {
                     case .success(let checked): item = checked
                     case .failure(let refusal):
-                        builtIn.kind = "open: file"
                         finish(id, builtIn, .refused(refusal.refusal, reason: refusal.reason))
                         return
                     }
@@ -872,6 +968,12 @@
                 return
             }
             builtIn.kind = Self.logKind(builtIn.start.program, item: item)
+            // The screen may have been locked while the file was checked.
+            if let refusal = services.session.check() {
+                finish(id, builtIn, .refused(refusal, reason: nil))
+                return
+            }
+            guard builtIn.handOver() else { return }
             let failure = await Self.open(
                 item, with: services.opener, deadline: services.openDeadline)
             if let failure {
@@ -989,9 +1091,8 @@
             let descriptor = ours.rawValue
             // Nothing goes back to the guest: that direction ends at once.
             _ = shutdown(descriptor, SHUT_WR)
-            let (bytes, exceeded) = await runOnDedicatedThread {
-                Self.readAll(descriptor, limit: ClipboardText.maximumSize)
-            }
+            let readText = steps.readText
+            let (bytes, exceeded) = await runOnDedicatedThread { readText(descriptor) }
             if exceeded { builtIn.relay?.abort() }
             let ending = await Self.ending(endings)
             ours.close()
@@ -1010,11 +1111,10 @@
                 return
             }
             // The session may have been locked while the text was typed.
-            if let refusal = services.session.check() {
-                finish(id, builtIn, .refused(refusal, reason: nil))
-                return
+            let copied = await services.clipboard.copy(bytes) {
+                services.session.check() ?? (builtIn.handOver() ? nil : .switchedOff)
             }
-            if let (refusal, reason) = await services.clipboard.copy(bytes) {
+            if let (refusal, reason) = copied {
                 finish(id, builtIn, .refused(refusal, reason: reason))
                 return
             }
@@ -1064,8 +1164,8 @@
             if !builtIn.ended { builtIn.link.send(.control(message)) }
         }
 
-        /// The guest's end, the channel's, or the machine's stop: nothing more is reported,
-        /// and the stream is reset.
+        /// The guest's end, the channel's, the machine's stop, or the switch's turn off once
+        /// the request has been refused: nothing more is reported, and the stream is reset.
         fileprivate func endBuiltIn(_ builtIn: BuiltIn) {
             builtIn.ended = true
             if let pending = builtIn.pending { environment.gate.cancel(pending) }

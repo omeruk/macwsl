@@ -67,6 +67,18 @@ import Testing
         #expect(MacPath.absolute("b/../c", in: "/x/y") == "/x/y/c")
         #expect(MacPath.absolute("/z", in: "/x/y") == "/z")
     }
+
+    /// A name ends at the byte `/`, also before a combining mark, and one with its letters
+    /// decomposed is the same name.
+    @Test func namesWhatIsBelowADirectory() {
+        let folder = "/Users/ayse/B\u{FC}cher"
+        #expect(MacPath.names(of: folder, below: folder) == [])
+        #expect(
+            MacPath.names(of: "/Users/ayse/Bu\u{308}cher/\u{301}a/b", below: folder)
+                == ["\u{301}a", "b"])
+        #expect(MacPath.names(of: "/Users/ayse/B\u{FC}cherei/a", below: folder) == nil)
+        #expect(MacPath.names(of: "/Users/ayse", below: folder) == nil)
+    }
 }
 
 @Suite struct MacShareHomeArgumentTests {

@@ -2,6 +2,7 @@
     import Darwin
     import Foundation
     import MawCore
+    import MawProtocol
     import os
 
     /// The guest's console: the host side of the virtio console (hvc0).
@@ -16,18 +17,18 @@
     ///
     /// Back-pressure policy:
     ///
-    /// - **The log and `output` never drop data.** The thread writes to them synchronously.
-    ///   When either is slow, the thread reads more slowly, the pipe fills, and the guest
-    ///   blocks on its next console write until there is room again.
+    /// - **The log and `output` drop nothing for being slow.** The thread writes to them
+    ///   synchronously. When either is slow, the thread reads more slowly, the pipe fills, and
+    ///   the guest blocks on its next console write until there is room again.
     /// - **`lines` is bounded.** It holds at most `lineBufferLimit` lines that no consumer has
     ///   taken yet, and discards the oldest when a consumer falls behind or never reads
     ///   (`bufferingNewest`). A line longer than `maximumLineLength` is delivered in pieces.
     ///   Memory therefore stays bounded whatever the consumer does, and the log still contains
-    ///   every line.
+    ///   every line, unless its file cannot take it (`LogFile`).
     ///
     /// If an `input` handle is given, a second thread copies it to the guest.
     final class Console: Sendable {
-        static let defaultRotationSize: UInt64 = 10 << 20
+        static let defaultRotationSize = MawPaths.logSizeLimit
         static let defaultLineBufferLimit = 1_000
         static let maximumLineLength = 64 << 10
 
@@ -155,7 +156,7 @@
     }
 
     /// The console log file, with a single rotation.
-    struct LogFile {
+    public struct LogFile {
         let url: URL
         let rotatedURL: URL
         let rotationSize: UInt64
@@ -166,12 +167,11 @@
 
         init(url: URL, rotationSize: UInt64) throws(MawError) {
             self.url = url
-            self.rotatedURL = url.appendingPathExtension("1")
+            self.rotatedURL = MawPaths.olderLogFile(of: url)
             self.rotationSize = rotationSize
-            (handle, size) = try Self.open(url)
-            if size >= rotationSize {
-                try rotate()
-            }
+            (handle, size, _) = try Self.open(url)
+            // A machine starts also when no new log can begin: its next output tries again.
+            if size >= rotationSize { try? rotate() }
         }
 
         /// Writes `data`, rotating first if the log has reached `rotationSize`. A failure is
@@ -194,39 +194,89 @@
             }
         }
 
+        /// Makes the full log the older one, and begins a new one. The new one is opened first,
+        /// under a name of its own: without it, both files stay as they are, and the next
+        /// output tries again. The rest happens in the directory of the new one, whatever takes
+        /// its place meanwhile.
         private mutating func rotate() throws(MawError) {
-            try? handle.close()
-            let fileManager = FileManager.default
-            do {
-                if fileManager.fileExists(atPath: rotatedURL.path(percentEncoded: false)) {
-                    try fileManager.removeItem(at: rotatedURL)
-                }
-                try fileManager.moveItem(at: url, to: rotatedURL)
-            } catch {
-                throw failure(error)
+            let name = url.lastPathComponent
+            let begun = MawPaths.newLogFile(of: url)
+            let new = try Self.open(begun, isNew: true)
+            defer { new.directory.close() }
+            let directory = new.directory.rawValue
+            // Only the console's own file becomes the older log. Someone may have deleted it, or
+            // put something else in its place, which makes way for the new log.
+            var own = stat()
+            var named = stat()
+            let isInPlace =
+                fstat(handle.fileDescriptor, &own) == 0
+                && fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW) == 0
+                && own.st_dev == named.st_dev && own.st_ino == named.st_ino
+            guard
+                !isInPlace
+                    || renameat(directory, name, directory, rotatedURL.lastPathComponent) == 0,
+                renameat(directory, begun.lastPathComponent, directory, name) == 0
+            else {
+                let reason = SystemError("rename").description
+                unlinkat(directory, begun.lastPathComponent, 0)
+                throw .consoleLogFailed(path: url.path(percentEncoded: false), reason: reason)
             }
-            (handle, size) = try Self.open(url)
+            try? handle.close()
+            (handle, size) = (new.handle, new.size)
             isAtLineStart = true
         }
 
-        private static func open(_ url: URL) throws(MawError) -> (FileHandle, UInt64) {
-            let fileManager = FileManager.default
+        /// Deletes the log file at `url`, in the directory in which `open` would open it.
+        public static func delete(_ url: URL) throws(SystemError) {
+            let directory = try directory(of: url)
+            defer { directory.close() }
+            guard unlinkat(directory.rawValue, url.lastPathComponent, 0) == 0 else {
+                throw SystemError("unlink")
+            }
+        }
+
+        /// Opens the directory of the log at `url`. A link with the name of a directory that maw
+        /// makes is refused; the log directory itself may otherwise be one.
+        private static func directory(of url: URL) throws(SystemError) -> OwnedDescriptor {
+            let directory = url.deletingLastPathComponent()
+            let isMade = [MawPaths.installLogDirectoryName, MawPaths.exportLogDirectoryName]
+                .contains(directory.lastPathComponent)
+            // `URL.path` has no slash at its end, with which a link would be followed.
+            let descriptor = Darwin.open(
+                directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (isMade ? O_NOFOLLOW : 0))
+            guard descriptor >= 0 else { throw SystemError("open \(directory.lastPathComponent)") }
+            return OwnedDescriptor(descriptor)
+        }
+
+        /// Opens the file at its end, and creates it and its directory if needed. Whoever can
+        /// write in the log directory can put something else there: a link or a pipe in place of
+        /// the file goes, so that none is followed or waited for. In place of a folder, which
+        /// stays, the log counts as full, so that each output tries again. `isNew` also removes
+        /// a file, which an interrupted rotation has left.
+        private static func open(_ url: URL, isNew: Bool = false) throws(MawError)
+            -> (handle: FileHandle, size: UInt64, directory: OwnedDescriptor)
+        {
+            let name = url.lastPathComponent
             do {
-                try fileManager.createDirectory(
+                try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if !fileManager.fileExists(atPath: url.path(percentEncoded: false)) {
-                    guard
-                        fileManager.createFile(
-                            atPath: url.path(percentEncoded: false), contents: nil)
-                    else {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
+                let directory = try directory(of: url)
+                var status = stat()
+                if fstatat(directory.rawValue, name, &status, AT_SYMLINK_NOFOLLOW) == 0,
+                    isNew || status.st_mode & S_IFMT != S_IFREG
+                {
+                    unlinkat(directory.rawValue, name, 0)
                 }
-                let handle = try FileHandle(forWritingTo: url)
-                return (handle, try handle.seekToEnd())
+                let descriptor = openat(
+                    directory.rawValue, name,
+                    O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o644)
+                if descriptor < 0, errno == EISDIR, !isNew { return (.nullDevice, .max, directory) }
+                guard descriptor >= 0 else { throw SystemError("open") }
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                return (handle, try handle.seekToEnd(), directory)
             } catch {
-                throw .consoleLogFailed(
-                    path: url.path(percentEncoded: false), reason: error.localizedDescription)
+                let reason = (error as? SystemError)?.description ?? error.localizedDescription
+                throw .consoleLogFailed(path: url.path(percentEncoded: false), reason: reason)
             }
         }
 
