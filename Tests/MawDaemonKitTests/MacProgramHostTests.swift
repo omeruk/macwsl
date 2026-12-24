@@ -798,19 +798,20 @@ enum MacProgramHostTests {
                 start.terminal = MacTerminal(
                     rows: 24, columns: 80, type: "xterm", standardError: false)
             }
-            let isRunning = { @Sendable in
-                Self.run("/usr/bin/pgrep", ["-f", "\(lasting.arguments[1])$"]) == 0
+            // 0 while the descendant runs, 1 once it does not; nil says neither.
+            let pgrep = { @Sendable in
+                Self.run("/usr/bin/pgrep", ["-f", "\(lasting.arguments[1])$"])
             }
             let streams = try Self.begin(start, on: agent)
             #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
-            #expect(isRunning())
+            #expect(pgrep() == 0)
             for output in streams[(kind == .holdsATerminalProgramsErrors ? 0 : 1)...] {
                 _ = try Self.drain(output)
             }
             if kind == .writes {
-                try await eventually("the writing descendant ends") { !isRunning() }
+                try await eventually("the writing descendant ends") { pgrep() == 1 }
             } else {
-                #expect(isRunning())
+                #expect(pgrep() == 0)
             }
         }
 
