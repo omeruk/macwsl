@@ -30,6 +30,7 @@ let package = Package(
                 .product(name: "MawXPC", package: "maw"),
                 .product(name: "MawCore", package: "maw"),
                 .product(name: "MawProtocol", package: "maw"),
+                .product(name: "CMawSystem", package: "maw"),
             ]
         ),
         // The app's measurements of phase 11c, which scripts/measure-figures.sh builds, signs
@@ -41,7 +42,10 @@ let package = Package(
         ),
         .testTarget(
             name: "MawTerminalKitTests",
-            dependencies: ["MawTerminalKit", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: [
+                "MawTerminalKit", .product(name: "SwiftTerm", package: "SwiftTerm"),
+                .product(name: "CMawSystem", package: "maw"),
+            ]
         ),
     ]
 )

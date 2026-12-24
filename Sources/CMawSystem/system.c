@@ -158,8 +158,18 @@ ssize_t maw_send(int fd, const void *buffer, size_t count) {
 
 // MARK: Terminals
 
+#if defined(__APPLE__)
+int maw_open_ptmx(int flags, int (*open_ptmx)(int flags)) {
+    return open_ptmx(flags);
+}
+#endif
+
 int maw_open_pty(int *primary, int *secondary, uint16_t rows, uint16_t columns) {
+#if defined(__APPLE__)
+    int p = maw_open_ptmx(O_RDWR | O_NOCTTY, posix_openpt);
+#else
     int p = posix_openpt(O_RDWR | O_NOCTTY);
+#endif
     if (p < 0) {
         return errno;
     }

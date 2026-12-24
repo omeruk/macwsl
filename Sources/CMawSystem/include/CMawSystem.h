@@ -141,6 +141,12 @@ ssize_t maw_receive_with_descriptors(int fd, void *buffer, size_t count, int *de
 /// The process's environment, `NAME=value` strings ending with NULL.
 char *const *maw_environment(void);
 
+#if defined(__APPLE__)
+/// Opens the primary side of a new pseudo-terminal with `open_ptmx(flags)`, such as
+/// `posix_openpt`. Returns the descriptor, or -1 with errno set.
+int maw_open_ptmx(int flags, int (*open_ptmx)(int flags));
+#endif
+
 /// Opens a pseudo-terminal pair with the given window size. Both descriptors are close-on-exec,
 /// and neither becomes the caller's controlling terminal.
 int maw_open_pty(int *primary, int *secondary, uint16_t rows, uint16_t columns);

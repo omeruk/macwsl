@@ -24,6 +24,8 @@ let package = Package(
         // The checks of a Mac file that a guest or a terminal asks to open, which the daemon and
         // the terminal app share (docs/decisions/0032-mac-file-checks.md).
         .library(name: "MawMacFiles", targets: ["MawMacFiles"]),
+        // For the terminal app, whose local shells open their pseudo-terminals as the daemon does.
+        .library(name: "CMawSystem", targets: ["CMawSystem"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
