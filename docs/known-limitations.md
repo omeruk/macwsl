@@ -335,6 +335,26 @@ from `main`.
     extra threads end harmlessly, because the terminal is taken only once. An outside review
     of commit `b235675` found it.
   - **Phase:** 12b, in the next pull request that changes the guest agent.
+- **A folder whose name begins with a combining mark is taken for a part of the folder above it.**
+  - **Seen:** Where a path is split at the character `/`, a slash includes the characters after it
+    that Swift joins to it: combining marks, such as U+0301, and others, such as U+200D. With X as
+    a folder whose name begins so, `maw --cd ..` from inside X goes one folder too high, at any
+    depth: in `~/a/X` the session starts in `/mnt/mac` instead of `/mnt/mac/a`, without a notice.
+    From an X directly in the home folder it ends with an error. `mawpath` makes the same mistake
+    with `..` after X. In Linux, an X directly in the home folder also counts as not shared:
+    `mawpath` gives no path for it in either direction; `mac` says that the folder is not shared
+    and that it starts in the Mac's home directory, although the program starts in X; `xdg-open`
+    refuses X and what is in it; and the Mac programs in it do not start. With
+    `macShare = folders`, `mawpath` also refuses an X directly inside a shared folder. A program
+    whose name begins so is not found as `maw -e ./<name>`.
+  - **Evidence:** `MacPath.normalized`, `MacPath.remainder`, and `MacShare.contains(linuxPath:)` in
+    `Sources/MawCore`; `MawPathCommand.isShared`, `MacClient.sharedPath`, and `ChildProcess.resolve`
+    in `Sources/MawAgentKit`. The checks on the Mac, and the directory in which a session starts
+    without `--cd`, split at the byte instead, as the kernel does (`MacPath.names(of:below:)`).
+  - **Until it is fixed:** Give `--cd` an absolute path without `..`, or rename the folder.
+  - **Phase:** 12b, in the next pull request that changes the guest agent, and at the latest WP-04
+    of `prompts/quality-program.md`, which changes the protocol. The guest files contain these
+    functions, so their fix needs a new protocol version and new guest files.
 
 - **A link that another network manager configures can keep the NAT network's DNS server.**
   - **Seen:** maw turns off the DHCP and router-advertised DNS servers through a drop-in for
