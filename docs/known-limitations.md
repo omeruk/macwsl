@@ -352,7 +352,8 @@ from `main`.
     `Sources/MawCore`; `MawPathCommand.isShared`, `MacClient.sharedPath`, and `ChildProcess.resolve`
     in `Sources/MawAgentKit`. By reading, such a name reaches these places there too:
     `InRootFile.components(of:)` in `MacShareMount.swift`, through a link at `/etc/maw.conf` or
-    `/etc/passwd` that leads into such a folder; `SessionPlanner.expandingHome`, which looks for
+    `/etc/passwd` that leads into such a folder; `NetworkDNS.Files.live`, which creates the folder
+    of a network file's drop-in part by part; `SessionPlanner.expandingHome`, which looks for
     `~/`; the name of a login shell in `SessionPlanner.swift` and `LoginShellHelper.swift`; and,
     for a folder directly in `/`, each check for an absolute path, `hasPrefix("/")`. The checks on
     the Mac, and the directory in which a session starts without `--cd`, split at the byte instead,

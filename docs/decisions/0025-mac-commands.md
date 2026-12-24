@@ -326,10 +326,10 @@ belong to pull request B and are recorded in decision record 0026.
       nothing in the first version; sudo has a monitor for the same reason. The monitor holds only
       a pipe to the daemon, in which it tells each stop of the program with one byte. It never
       stops itself ("Correction of 2026-12-24"), and ends by the program's status or signal.
-      Signals and the guard reach the program's group; `waitid` and the reap reach the monitor.
-      The daemon and the guard end the monitor as well: another process may have stopped it, and
-      at its end macOS sends SIGHUP to the terminal's foreground group, which also reaches a
-      program that they may not signal, such as one that runs as root through `sudo`.
+      Signals reach the program's group; `waitid` and the reap reach the monitor. The daemon and the
+      guard reach the group, and end the monitor as well: another process may have stopped it, and
+      at its end macOS sends SIGHUP to the terminal's foreground group, which also reaches a program
+      that they may not signal, such as one that runs as root through `sudo`.
     - **Its exit.** The daemon keeps its child unreaped once it exits (`waitid` with
       `WNOWAIT`), so that its process ID, and the process group's, cannot be reused. It waits
       for the program's output to end, or 250 ms after the exit if a descendant keeps it open,
@@ -357,13 +357,13 @@ belong to pull request B and are recorded in decision record 0026.
     - **The daemon's exit, clean or a crash.** Before the first Mac program of its run, the
       daemon starts a guard, `mawd guard-mac-programs`, the same signed binary, in a session of
       its own, with a pipe as its standard input and `/dev/null` as its standard output and
-      error, and no other descriptor of the daemon's. The daemon writes to the pipe the process
-      ID, the process group, and the start time of each Mac program as it starts and ends. When
-      the pipe reaches its end, because the daemon exited in any way, the guard checks each
-      recorded process's start time in the kernel's process table (`sysctl`
-      `KERN_PROC_PID`), sends SIGHUP to its process group, and SIGKILL 2 seconds later, then
-      exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends
-      while the daemon runs, the daemon starts it again and sends the list again.
+      error, and no other descriptor of the daemon's. The daemon writes to the pipe the process ID
+      and the start time of each Mac program, and in terminal mode of its monitor, as they start,
+      and the ID again once they have been reaped. When the pipe reaches its end, because the daemon
+      exited in any way, the guard checks each recorded process's start time in the kernel's process
+      table (`sysctl` `KERN_PROC_PID`), sends SIGHUP to its process group, and SIGKILL 2 seconds
+      later, then exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends while the daemon runs,
+      the daemon starts it again and sends the list again.
     - A Mac descendant that starts a session or a process group of its own escapes all of
       this, as one does on Linux with `setsid`.
 
@@ -668,7 +668,10 @@ monitor now never stops. macOS wakes its `waitid` at each stop and at the end of
 until then it takes no processor time. The pipe in which it tells a stop is nonblocking, so that a
 full one does not hold it up. The daemon reads the pipe on a thread of its own, beside the one that
 waits for the monitor's exit, because another program that is starting can hold a copy of the pipe.
-A second watch in the daemon, on the program itself, would have left the cause in place.
+A second watch in the daemon, on the program itself, would have left the cause in place. One case
+is worse than before: while another process on the Mac has stopped the monitor itself, the daemon
+hears of no stop and no end, and `fg` no longer continues the monitor. The program's place is free
+again once the client ends, or that process continues the monitor.
 
 **A refused terminal.** macOS chooses the number of a new pseudo-terminal before it takes it, with
 no lock held in between (`ptmx_clone` and `ptmx_get_ioctl` in `bsd/kern/tty_ptmx.c`). An opening
