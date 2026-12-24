@@ -1053,7 +1053,11 @@ Since phase 09, a process in a running distribution can start a program on the M
   under way starts and is ended at once
   (`endsAProgramWhoseStartIsUnderWayWhenInteropIsSwitchedOff`). The daemon forgets a program, and
   lets its machine stop for idleness, only once it has been reaped
-  (`countsAProgramUntilItIsReaped`).
+  (`countsAProgramUntilItIsReaped`). The agent chooses the number of a program or a request. The
+  daemon refuses one that is in use (`MacBuiltInTests.Load.refusesANumberThatIsInUse`), and what
+  it learns late about an ended one changes no later one with that number
+  (`countsNoOutputOfAnEarlierProgramWithTheSameNumber`,
+  `refusesACopyThatHasTheNumberOfAnEarlierRequest`), so that the switch and the limit reach each.
 - **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
   10 seconds: the executable's name, the last component of its path with control and format
   characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.
