@@ -103,10 +103,38 @@ import Testing
             #expect(Helpers.eventually { relay.receivedEnd })
             try writeAll([1, 2, 3], to: macOutput.write.rawValue)
             #expect(Helpers.isReadable(client, within: 10_000))
+            #expect(!relay.guestHasGone)
             #expect(host.now == nil)
             client.close()
             #expect(host.wait() == .aborted)
             #expect(write(macOutput.write.rawValue, [4], 1) == -1 && errno == EPIPE)
+        }
+
+        /// Before the guest's end, bytes that wait in the connection are input that the program
+        /// has not taken yet: the guest is still there.
+        @Test func takesWaitingInputForNoSignOfAGuestThatHasGone() throws {
+            let macInput = try Self.pipePair()
+            let macOutput = try Self.pipePair()
+            let (hostStream, client) = try Helpers.pair()
+            let host = Helpers.Ending()
+            try #require(maw_set_nonblocking(macInput.write.rawValue) == 0)
+            let full = Self.bytes(4096)
+            while write(macInput.write.rawValue, full, full.count) > 0 {}
+            // The relay takes 16 bytes at a time, and the program's pipe has no room for them.
+            try writeAll(Helpers.dataFrame(Self.bytes(64)), to: client.rawValue)
+            let relay = try #require(
+                ByteRelay.start(
+                    .pipes(reader: macOutput.read, writer: macInput.write), stream: hostStream,
+                    role: .host, bufferSize: 16, finished: host.report))
+            #expect(!relay.guestHasGone)
+            try writeAll([1, 2, 3], to: macOutput.write.rawValue)
+            var frame = [UInt8](repeating: 0, count: 8)
+            #expect(Helpers.isReadable(client, within: 10_000))
+            #expect(read(client.rawValue, &frame, frame.count) == frame.count)
+            #expect(frame == Helpers.dataFrame([1, 2, 3]))
+            #expect(host.now == nil)
+            relay.abort()
+            #expect(host.wait() == .aborted)
         }
     #endif
 

@@ -400,7 +400,8 @@ public final class ByteRelay: @unchecked Sendable {
         /// killed. The host reads no more after that end, and a program's descendant that keeps
         /// the output open without a word would hold the relay for good. Nothing follows that
         /// end, and the host closes first, so all but "no bytes yet" means that it has gone.
-        private var guestHasGone: Bool {
+        /// Internal for tests.
+        var guestHasGone: Bool {
             guard role == .host, plainKind == .pipes, receivedEnd else { return false }
             var byte: UInt8 = 0
             let count = recv(stream.rawValue, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
