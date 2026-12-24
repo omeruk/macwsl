@@ -680,13 +680,14 @@ as untrusted input:
   one of these two names; the daemon follows it, whoever put it there. It waits for no pipe's
   reader (`putsALogInPlaceOfAPipe`), and refuses what it cannot remove
   (`refusesWhatCannotBeRemoved`). Only a console's own file becomes its older log
-  (`keepsTheOlderLogWhenSomethingElseHasItsName`). A folder in place of a console's log or of its
-  new file costs the console's output, but no machine's start
-  (`startsWhenAFolderHasTheNameOfTheLog`, `startsWithAFullLogWhenNoNewOneCanBegin`). The
-  `mawd.log` that is there when the daemon starts is opened by launchd, not by the daemon. A line
-  that cannot be written, as on a full disk, does not end the daemon, which every running
-  distribution needs (`dropsALineThatCannotBeWritten`). `maw --unregister` deletes a
-  distribution's older logs with the others (`deletesTheLogsOfTheRemovedDistributionOnly`).
+  (`keepsTheOlderLogWhenSomethingElseHasItsName`). A folder in place of a console's log costs the
+  console's output, and so does one in place of its new file or of its older log once the log is
+  full, but none costs a machine's start (`startsWhenAFolderHasTheNameOfTheLog`,
+  `startsWithAFullLogWhenNoNewOneCanBegin`). The `mawd.log` that is there when the daemon starts is
+  opened by launchd, not by the daemon. A line that cannot be written, as on a full disk, does not
+  end the daemon, which every running distribution needs (`dropsALineThatCannotBeWritten`).
+  `maw --unregister` deletes a distribution's older logs with the others
+  (`deletesTheLogsOfTheRemovedDistributionOnly`).
 - An installation never writes into an existing entry of `distros/`. It refuses a name under
   which anything is left there, in any case, such as a directory with a disk image but no
   `distro.json` after a partial manual removal, and leaves that entry as it is. It builds the
@@ -1027,7 +1028,7 @@ Since phase 09, a process in a running distribution can start a program on the M
 
   | Input | Bound and check |
   |---|---|
-  | The request | one control message within the 1 MiB frame limit, decoded strictly; 64 programs per distribution, 100 starts per second in bursts of 200 |
+  | The request | one control message within the 1 MiB frame limit, decoded strictly; 64 programs per distribution, each until its streams have ended, 100 starts per second in bursts of 200 |
   | The argument vector | 4,096 arguments and 256 KiB in all, valid UTF-8; passed as a vector, never to a shell |
   | The environment | only the names in `MAWENV`: 64 names of `[A-Za-z_][A-Za-z0-9_]*`, 64 KiB of values |
   | The working directory, a Mach-O file's path | a path under `/mnt/mac` only, translated from the daemon's home directory |
@@ -1056,10 +1057,12 @@ Since phase 09, a process in a running distribution can start a program on the M
   under way starts and is ended at once
   (`endsAProgramWhoseStartIsUnderWayWhenInteropIsSwitchedOff`). The daemon forgets a program, and
   lets its machine stop for idleness, only once it has been reaped
-  (`countsAProgramUntilItIsReaped`). The agent chooses the number of a program or a request. The
-  daemon refuses one that is in use (`MacBuiltInTests.Load.refusesANumberThatIsInUse`), and what
-  it learns late about an ended one changes no later one with that number
-  (`countsNoOutputOfAnEarlierProgramWithTheSameNumber`,
+  (`countsAProgramUntilItIsReaped`). It then still counts toward the limit while the guest holds
+  one of its streams open, so that no process in Linux can collect the threads and terminals of
+  ended programs (`countsAnEndedProgramUntilItsStreamsHaveEnded`). The agent chooses the number of
+  a program or a request. The daemon refuses one that is in use
+  (`MacBuiltInTests.Load.refusesANumberThatIsInUse`), and what it learns late about an ended one
+  changes no later one with that number (`countsNoOutputOfAnEarlierProgramWithTheSameNumber`,
   `refusesACopyThatHasTheNumberOfAnEarlierRequest`), so that the switch and the limit reach each.
 - **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
   10 seconds: the executable's name, the last component of its path with control and format

@@ -258,12 +258,13 @@ func awaitExit(
         pipes.closeChildEnds()
         defer { pipes.closeAll() }
         defer { process.send(.kill) }
-        // A stopped process keeps SIGHUP pending, so only the SIGKILL ends it.
+        // SIGHUP ends a stopped program at once. Nothing waits for this one's exit, though, so
+        // `finish` learns of it only after the grace.
         #expect(kill(process.pid, SIGSTOP) == 0)
         let start = ContinuousClock.now
         await process.finish(grace: .milliseconds(500))
         #expect(ContinuousClock.now - start >= .milliseconds(450))
-        // SIGKILL resumes it; macOS then reports the SIGHUP that was pending, or SIGKILL.
+        // macOS reports SIGHUP here. SIGKILL, which follows the grace, would do as well.
         let exit = await awaitExit(of: process)
         #expect(
             exit == .signaled(.kill, macNumber: SIGKILL)

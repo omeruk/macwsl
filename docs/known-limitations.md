@@ -338,19 +338,25 @@ from `main`.
 - **A folder whose name begins with a combining mark is taken for a part of the folder above it.**
   - **Seen:** Where a path is split at the character `/`, a slash includes the characters after it
     that Swift joins to it: combining marks, such as U+0301, and others, such as U+200D. With X as
-    a folder whose name begins so, `maw --cd ..` from inside X goes one folder too high, at any
-    depth: in `~/a/X` the session starts in `/mnt/mac` instead of `/mnt/mac/a`, without a notice.
-    From an X directly in the home folder it ends with an error. `mawpath` makes the same mistake
-    with `..` after X. In Linux, an X directly in the home folder also counts as not shared:
-    `mawpath` gives no path for it in either direction; `mac` says that the folder is not shared
-    and that it starts in the Mac's home directory, although the program starts in X; `xdg-open`
-    refuses X and what is in it; and a Mac program in it starts with `mac ./<program>` but not as
-    `./<program>`. With `macShare = folders`, `mawpath` also refuses an X directly inside a shared
-    folder. A program whose name begins so is not found as `maw -e ./<name>`.
+    a folder whose name begins so, `maw --cd ..` from X goes one folder too high, wherever X is: in
+    `~/a/X` the session starts in `/mnt/mac` instead of `/mnt/mac/a`, without a notice. From an X
+    directly in the home folder it ends with an error, and from a subfolder of X it is right.
+    `mawpath` makes the same mistake with `..` after X. In Linux, an X directly in the home folder
+    also counts as not shared: `mawpath` gives no path for it in either direction; `mac` says that
+    the folder is not shared and that it starts in the Mac's home directory, although the program
+    starts in X; `xdg-open` refuses X and what is in it; and a Mac program in it starts with
+    `mac ./<program>` but not as `./<program>`. With `macShare = folders`, `mawpath` also refuses an
+    X directly inside a shared folder. A program whose name begins so is not found as
+    `maw -e ./<name>` or as `maw -e <folder>/<name>`.
   - **Evidence:** `MacPath.normalized`, `MacPath.remainder`, and `MacShare.contains(linuxPath:)` in
     `Sources/MawCore`; `MawPathCommand.isShared`, `MacClient.sharedPath`, and `ChildProcess.resolve`
-    in `Sources/MawAgentKit`. The checks on the Mac, and the directory in which a session starts
-    without `--cd`, split at the byte instead, as the kernel does (`MacPath.names(of:below:)`).
+    in `Sources/MawAgentKit`. By reading, such a name reaches these places there too:
+    `InRootFile.components(of:)` in `MacShareMount.swift`, through a link at `/etc/maw.conf` or
+    `/etc/passwd` that leads into such a folder; `SessionPlanner.expandingHome`, which looks for
+    `~/`; the name of a login shell in `SessionPlanner.swift` and `LoginShellHelper.swift`; and,
+    for a folder directly in `/`, each check for an absolute path, `hasPrefix("/")`. The checks on
+    the Mac, and the directory in which a session starts without `--cd`, split at the byte instead,
+    as the kernel does (`MacPath.names(of:below:)`).
   - **Until it is fixed:** Give `--cd` an absolute path without `..`, or rename the folder.
   - **Phase:** 12b, in the next pull request that changes the guest agent, and at the latest WP-04
     of `prompts/quality-program.md`, which changes the protocol. The guest files contain these
