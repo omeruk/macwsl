@@ -698,6 +698,43 @@ enum MacProgramHostTests {
             Issue.record("the place was not free again")
         }
 
+        /// A descendant with a process group of its own outlives its program and can keep the
+        /// output open without a word. Once the client in Linux has gone, nobody reads that
+        /// stream any more, and it keeps no place.
+        @Test func countsNoStreamWhoseClientHasGone() async throws {
+            let agent = FakeAgent()
+            var limits = InteropPolicy.Limits()
+            limits.maximumRunning = 1
+            let host = Self.host(agent, limits: limits)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let descendant = LastingProgram()
+            defer { descendant.end() }
+            let start = Self.start(
+                ["/bin/sh", "-c", "set -m; \"$0\" \"$@\" &"] + descendant.arguments)
+            try agent.send(.macStart(start))
+            guard case .macAccepted(1, let nonces) = try agent.next() else {
+                Issue.record("expected macAccepted")
+                return
+            }
+            var streams = try agent.dial(nonces)
+            // A client has nothing to send on an output's connection, and ends it at once.
+            for output in streams[1...] { try writeAll(FramedStream.endFrame, to: output.rawValue) }
+            #expect(try agent.next() == .macStarted(id: 1))
+            #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
+            streams = []
+            // The program is still on the list until it has been reaped.
+            for id in 2...1_000 as ClosedRange<UInt32> {
+                try agent.send(.macStart(Self.start(["/usr/bin/true"], id: id)))
+                let answer = try agent.next()
+                if case .macAccepted(id, _) = answer { return }
+                try #require(
+                    answer == .macRefused(id: id, refusal: .tooManyPrograms, reason: nil))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("the place was not free again")
+        }
+
         /// Another agent may use a number again once its program is forgotten. That program's
         /// output, which the agent reads only then, must not count for the second one, whose exit
         /// waits for its own output, here to the end of the grace.

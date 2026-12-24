@@ -396,6 +396,19 @@ func awaitExit(
         await process.finish(grace: .zero)
     }
 
+    /// The pipe alone tells a stop, so that none is missed when the daemon has no descriptor
+    /// left for a watch of the monitor. Here none is possible: no process has the monitor's ID.
+    @Test func hearsOfAStopThroughThePipeAlone() async throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(maw_pipe(&ends) == 0)
+        let writer = OwnedDescriptor(ends[1])
+        let process = MacProgramProcess(
+            pid: .max, child: .max, terminal: true, stops: OwnedDescriptor(ends[0]))
+        try #require(write(writer.rawValue, "", 1) == 1)
+        let stops = Stops(process)
+        #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+    }
+
     /// What becomes of the pipe into which a monitor tells the stops of its program.
     enum StopsPipe: CaseIterable { case full, withoutReader, copied }
 
@@ -854,6 +867,26 @@ func awaitExit(
         #expect(link.add(process))
         process.send(.stop)
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
+        link.close()
+        let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
+        // Ended by the test, so that the monitor does not outlive it.
+        if !ended { kill(process.child, SIGKILL) }
+        await process.finish(grace: .zero)
+        #expect(ended, "the monitor had not ended after ten seconds")
+    }
+
+    /// The guard ends the monitor as well. One that another process has stopped sees no end of
+    /// its program, and both would stay behind. The monitor's end is also what hangs up the
+    /// terminal of a program that the daemon may not signal, such as one that runs as root.
+    @Test func endsTheMonitorThatAnotherProcessHasStopped() async throws {
+        let process = try MacProgramProcessTests().startCatInATerminal()
+        let stops = MacProgramProcessTests.Stops(process)
+        let link = MacProgramGuardLink(launch: Self.inProcessGuard)
+        #expect(link.add(process))
+        // Until then it holds copies of the descriptors of every test in this process.
+        #expect(await stops.wait { MacProgramProcessTests.descriptors(process.child).count == 1 })
+        kill(process.child, SIGSTOP)
+        #expect(await stops.wait { MacProgramProcessTests.isStopped(process.child) })
         link.close()
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
         // Ended by the test, so that the monitor does not outlive it.

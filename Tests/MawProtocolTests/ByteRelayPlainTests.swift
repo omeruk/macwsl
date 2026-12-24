@@ -85,6 +85,31 @@ import Testing
         #expect(guest.wait() == .completed)
     }
 
+    #if canImport(Darwin)
+        /// A guest's client that is killed closes its connection. The relay of a pipe whose
+        /// writer lives on without a word, as a program's descendant can, ends then, and closes
+        /// the pipe. A client that is still there keeps it.
+        @Test func endsAPipesRelayOnceTheGuestHasGone() throws {
+            let macOutput = try Self.pipePair()
+            try #require(maw_suppress_sigpipe(macOutput.write.rawValue) == 0)
+            let (hostStream, client) = try Helpers.pair()
+            let host = Helpers.Ending()
+            let relay = try #require(
+                ByteRelay.start(
+                    .pipes(reader: macOutput.read, writer: nil), stream: hostStream, role: .host,
+                    finished: host.report))
+            // A client has nothing to send for an output, and ends its direction at once.
+            try writeAll(FramedStream.endFrame, to: client.rawValue)
+            #expect(Helpers.eventually { relay.receivedEnd })
+            try writeAll([1, 2, 3], to: macOutput.write.rawValue)
+            #expect(Helpers.isReadable(client, within: 10_000))
+            #expect(host.now == nil)
+            client.close()
+            #expect(host.wait() == .aborted)
+            #expect(write(macOutput.write.rawValue, [4], 1) == -1 && errno == EPIPE)
+        }
+    #endif
+
     /// A write to the plain side that fails is recorded with its `errno` before the relay
     /// aborts, so that a Mac program's client can tell a reader that has gone from another
     /// failure (docs/decisions/0025-mac-commands.md, "Correction of 2026-12-19"): a pipe
