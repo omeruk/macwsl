@@ -486,8 +486,8 @@ func awaitExit(
     @Test func givesThePipeToTheMonitorAlone() async throws {
         let process = try startCatInATerminal()
         let stops = Stops(process)
-        #expect(Self.descriptors(process.pid) == [0, 1, 2])
-        // It closes the others while the program starts.
+        // Both close the others while the program starts, the program at its `exec`.
+        #expect(await stops.wait { Self.descriptors(process.pid) == [0, 1, 2] })
         #expect(await stops.wait { Self.descriptors(process.child).count == 1 })
         process.send(.stop)
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
