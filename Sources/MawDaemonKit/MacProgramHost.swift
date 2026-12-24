@@ -69,14 +69,12 @@
             }
         }
 
-        /// One request, from `macStart` until its program has been reaped and its exit has been
-        /// reported.
+        /// One request, from `macStart` until its program is reaped and its exit is reported.
         private final class Program: @unchecked Sendable {
             let start: MacStart
             let executable: String
             let link: ChannelLink
-            /// The streams' connections that the agent has yet to dial; empty once the program's
-            /// start is under way.
+            /// The streams' connections yet to be dialed; empty once the program's start has begun.
             var pending: [DialBackGate.Pending] = []
             var process: MacProgramProcess?
             var terminal: OwnedDescriptor?
