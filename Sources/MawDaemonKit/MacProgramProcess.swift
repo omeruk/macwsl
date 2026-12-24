@@ -150,7 +150,6 @@ public final class MacProgramProcess: @unchecked Sendable {
             var ends: [Int32] = [-1, -1]
             let error = maw_pipe(&ends)
             guard error == 0 else { throw MacProgramSpawnError(code: error) }
-            _ = maw_set_nonblocking(ends[0])
             stops = OwnedDescriptor(ends[0])
             monitored.stops = ends[1]
         }
@@ -242,11 +241,16 @@ public final class MacProgramProcess: @unchecked Sendable {
 
     /// Waits, blocking, until the program exits, without reaping it, and calls `stopped` each
     /// time it stops. macOS's `waitid` reports a stop even without `WSTOPPED`, so each stop
-    /// is taken, with a call that never reaps, before the next wait. In terminal mode it only
-    /// reads the exit of the monitor, which tells the stops itself.
-    public func waitForExit(stopped: () -> Void = {}) -> MacProgramExit {
+    /// is taken, with a call that never reaps, before the next wait. In terminal mode the
+    /// monitor tells the stops through its pipe, which a thread of its own reads: the pipe's end
+    /// is not the monitor's, since a program that is just starting can hold a copy of it.
+    public func waitForExit(stopped: (@Sendable () -> Void)? = nil) -> MacProgramExit {
         if let status = lock.withLock({ exitStatus }) { return status }
-        if let stops { waitForMonitor(stops, stopped: stopped) }
+        if let stops, let stopped {
+            let tell: @Sendable () -> Void = { Self.tellStops(from: stops, to: stopped) }
+            // Without a thread, the exit comes later rather than a stop never.
+            if !startDetachedThread(tell) { tell() }
+        }
         var info = siginfo_t()
         while true {
             if waitid(P_PID, id_t(child), &info, WEXITED | WSTOPPED | WNOWAIT) < 0 {
@@ -259,7 +263,7 @@ public final class MacProgramProcess: @unchecked Sendable {
             guard info.si_code == CLD_STOPPED || info.si_code == CLD_CONTINUED else { break }
             var taken = siginfo_t()
             _ = waitid(P_PID, id_t(child), &taken, WSTOPPED | WCONTINUED | WNOHANG)
-            if taken.si_code == CLD_STOPPED { stopped() }
+            if taken.si_code == CLD_STOPPED, stops == nil { stopped?() }
         }
         let status: MacProgramExit =
             info.si_code == CLD_EXITED
@@ -269,26 +273,19 @@ public final class MacProgramProcess: @unchecked Sendable {
         return status
     }
 
-    /// Terminal mode: calls `stopped` for the stops that the monitor tells, until the monitor
-    /// ends. Its end is watched on its own: the pipe's comes later while a program that was
-    /// starting beside this one, and that waits for a privacy question, holds a copy of the pipe.
-    private func waitForMonitor(_ stops: OwnedDescriptor, stopped: () -> Void) {
-        let end = maw_open_exit_watch(child)
-        // The monitor has ended. Or the daemon has no descriptor left: it then hears of no stop.
-        guard end >= 0 else { return }
-        defer { close(end) }
-        var events = [end, stops.rawValue].map {
-            pollfd(fd: $0, events: Int16(POLLIN), revents: 0)
-        }
+    /// Terminal mode: calls `stopped` for the stops that the monitor writes into `pipe`, until
+    /// the pipe ends, and closes it.
+    private static func tellStops(from pipe: OwnedDescriptor, to stopped: @Sendable () -> Void) {
         var bytes = [UInt8](repeating: 0, count: 64)
         while true {
-            guard poll(&events, nfds_t(events.count), -1) > 0 else { continue }
-            if events[0].revents != 0 { return }
-            let count = read(stops.rawValue, &bytes, bytes.count)
-            if count == 0 { return }
-            // Less than 0: another thread that waits for this program has read the byte.
-            if count > 0 { stopped() }
+            let count = read(pipe.rawValue, &bytes, bytes.count)
+            if count > 0 {
+                stopped()
+            } else if count == 0 || errno != EINTR {
+                break
+            }
         }
+        pipe.close()
     }
 
     /// Whether the program has exited, as far as `waitForExit` has seen.
