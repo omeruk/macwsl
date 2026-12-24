@@ -1044,9 +1044,9 @@ Since phase 09, a process in a running distribution can start a program on the M
   process ends, when its machine stops however it stops, when the switch is turned off, and
   when the daemon exits. What remains of its process group when it exits ends in the same way,
   its background children included. A child that has left the group goes on, but its command in
-  Linux does not wait for it, because the daemon closes the program's pipes
-  (`endsTheStreamsOfAProgramWhoseDescendantLivesOn`). The daemon's exit, a crash included, is
-  covered by a guard,
+  Linux does not wait for it: the daemon ends the program's streams once it has reaped the
+  program (`endsTheStreamsOfAProgramWhoseDescendantLivesOn`), and closes each pipe once the
+  command has ended its side too. The daemon's exit, a crash included, is covered by a guard,
   `mawd guard-mac-programs`: it inherits only a pipe from the daemon as its standard input and
   `/dev/null` as its standard output and error, and no other descriptor of the daemon's; it
   holds no right but `kill(2)` on the processes whose ID and start time the daemon recorded, and

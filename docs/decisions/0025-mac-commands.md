@@ -338,15 +338,15 @@ belong to pull request B and are recorded in decision record 0026.
       exec sessions; reports the exit; sends SIGHUP to what remains of the process group and
       SIGKILL 2 seconds later; reaps its child; and then ends the streams. An output that
       goes through a pipe still delivers what the pipe holds at that moment, however late
-      the guest reads it, and then its `streamEnd`; the daemon closes the pipe, so that a
-      descendant outside the group that writes later gets SIGPIPE ("Correction of
-      2026-12-25"). The output has ended once the daemon has written the `streamEnd` frame
-      of each output direction. In terminal mode the same connection also carries the
-      terminal's input, which the client ends only after `macExited`; the first version
-      waited for the whole connection, and so cost every program in terminal mode the full
-      250 ms. **The signals also end the Mac program's background children** that stayed in
-      its process group, such as those of `mac sh -c 'sleep 100 &'`, unlike on Linux, where
-      they would go on.
+      the guest reads it, and then its `streamEnd`; the daemon closes the pipe once the
+      client has ended its side too, at the latest as it exits, so that a descendant outside
+      the group that writes later gets SIGPIPE ("Correction of 2026-12-25"). The output has
+      ended once the daemon has written the `streamEnd` frame of each output direction. In
+      terminal mode the same connection also carries the terminal's input, which the client
+      ends only after `macExited`; the first version waited for the whole connection, and so
+      cost every program in terminal mode the full 250 ms. **The signals also end the Mac
+      program's background children** that stayed in its process group, such as those of
+      `mac sh -c 'sleep 100 &'`, unlike on Linux, where they would go on.
     - **The guest process's end**, when the client ends or its connection to the agent
       closes: the agent sends `macEnd`, and the daemon sends SIGHUP to the process group, and
       in terminal mode to the terminal's foreground process group, and SIGKILL 2 seconds
@@ -712,11 +712,11 @@ interop was switched off. Ctrl-C did not end `mac` either, since its program was
 
 The daemon now asks for the end once it has reaped the program, and not before, because the process
 group may still write at SIGHUP. The relay of a pipe then asks once how many bytes the pipe holds
-(`FIONREAD`), delivers exactly that many, and sends its `streamEnd`, within a second. To wait for an
-empty pipe would not do: a descendant that goes on writing never leaves it empty. `mac` ends by
-itself, with its program's own status. A pseudo-terminal's relay is unchanged: the monitor's exit
-ends its output. To let Ctrl-C end `mac` would have left a script waiting, and needed new guest
-files.
+(`FIONREAD`), delivers exactly that many as the guest reads them, and sends its `streamEnd`; with
+nothing to deliver, that takes at most a second. To wait for an empty pipe would not do: a
+descendant that goes on writing never leaves it empty. `mac` ends by itself, with its program's own
+status. A pseudo-terminal's relay is unchanged: the monitor's exit ends its output. To let Ctrl-C
+end `mac` would have left a script waiting, and needed new guest files.
 
 **A program that the guard could not record** is ended and refused. Its record, and its monitor's,
 now leave the daemon's list once it has been reaped; before, a later guard was still given them.
