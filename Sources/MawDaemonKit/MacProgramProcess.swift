@@ -345,7 +345,9 @@ public final class MacProgramProcess: @unchecked Sendable {
             }
             for group in Self.groupsWithMembers(targets) { _ = killpg(group, SIGKILL) }
         }
-        // The monitor now ends as the program did, unless another process has stopped it.
+        // The monitor now ends as the program did, unless another process has stopped it, or the
+        // program may not be signaled, as one that runs as root: only the monitor's end, which
+        // hangs up the terminal, reaches it.
         let last = Task {
             try await Task.sleep(for: Self.monitorLimit)
             lock.withLock { if child != pid, !reaped { kill(child, SIGKILL) } }

@@ -753,7 +753,8 @@
             let programGuard = environment.programGuard
             Task { [weak self] in
                 await process.finish(grace: grace)
-                await runOnDedicatedThread { programGuard.remove(process.pid) }
+                let recorded = Set([process.pid, process.child])
+                await runOnDedicatedThread { recorded.forEach(programGuard.remove) }
                 await self?.reaped(id, program)
             }
         }

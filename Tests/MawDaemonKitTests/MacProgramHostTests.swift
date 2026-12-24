@@ -1149,19 +1149,18 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
-        /// The guard hears of a program in a terminal, and not of its monitor, which ends with
-        /// it, and forgets the program once it has been reaped.
-        @Test func recordsAProgramInATerminalWithTheGuard() async throws {
+        /// The guard hears of a program in a terminal and of its monitor, which it ends as well,
+        /// and forgets both once they have been reaped.
+        @Test func recordsAProgramInATerminalAndItsMonitorWithTheGuard() async throws {
             var ends: [Int32] = [-1, -1]
             try #require(maw_pipe(&ends) == 0)
             _ = maw_suppress_sigpipe(ends[1])
             let writer = ends[1]
             let agent = FakeAgent()
-            let events = StopEvents()
             let activity = MachineActivity()
             let host = Self.host(
                 agent, programGuard: MacProgramGuardLink(launch: { OwnedDescriptor(writer) }),
-                log: events.log, activity: activity)
+                activity: activity)
             await host.start()
             defer { Task { await host.stop() } }
             try agent.send(.macStart(Self.inATerminal(["/usr/bin/true"])))
@@ -1176,9 +1175,8 @@ enum MacProgramHostTests {
             let lines = MacProgramGuardTests().drain(ends[0]).split(separator: "\n")
             let added = lines.filter { $0.hasPrefix("add ") }.map { $0.split(separator: " ")[1] }
             let removed = lines.filter { $0.hasPrefix("remove ") }.map { $0.dropFirst(7) }
-            let logged = try await events.first { $0.contains(": mac: true uid 1000 pid ") }
-            #expect(added.count == 1 && added == removed)
-            #expect(logged.contains(" pid \(added.first ?? "none") ran "))
+            #expect(added.count == 2)
+            #expect(Set(added) == Set(removed))
             withExtendedLifetime(streams) {}
         }
 
