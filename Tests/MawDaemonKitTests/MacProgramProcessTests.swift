@@ -447,6 +447,24 @@ func awaitExit(
         #expect(process.waitForExit() == .signaled(.kill, macNumber: SIGKILL))
     }
 
+    /// macOS can report one stop twice, as when it comes during `exec`. A client that hears of
+    /// it twice would stop again right after `fg`, so it is told once, and the next stop only
+    /// after the client has continued the program. The monitor goes on after each report.
+    @Test func tellsAStopOnceUntilTheProgramIsContinued() async throws {
+        let process = try startCatInATerminal()
+        // Nothing waits for the process here, so each stop of the monitor lasts until it is taken.
+        for isNew in [true, false] {
+            kill(process.child, SIGSTOP)
+            #expect(isStopped(process.child))
+            #expect(process.takeStop() == isNew)
+            #expect(!isStopped(process.child))
+        }
+        process.send(.cont)
+        #expect(process.takeStop())
+        await process.finish(grace: .zero)
+        #expect(kill(process.child, 0) != 0)
+    }
+
     @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
         let pipes = Pipes()
         let process = try MacProgramProcess.start(launch("/bin/sleep", ["0.3"], pipes: pipes))

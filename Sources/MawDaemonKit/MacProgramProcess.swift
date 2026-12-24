@@ -100,6 +100,7 @@ public final class MacProgramProcess: @unchecked Sendable {
     private let lock = ConditionLock()
     private var exitStatus: MacProgramExit?
     private var reaped = false
+    private var stopIsTold = false
     private var terminalPrimary: Int32 = -1
     /// The terminal's foreground group when `hangUpTerminal` closed the primary side.
     private var foregroundAtHangUp: pid_t = 0
@@ -242,7 +243,7 @@ public final class MacProgramProcess: @unchecked Sendable {
             guard info.si_code == CLD_STOPPED || info.si_code == CLD_CONTINUED else { break }
             var taken = siginfo_t()
             _ = waitid(P_PID, id_t(child), &taken, WSTOPPED | WCONTINUED | WNOHANG)
-            if taken.si_code == CLD_STOPPED { stopped() }
+            if taken.si_code == CLD_STOPPED, takeStop() { stopped() }
         }
         let status: MacProgramExit =
             info.si_code == CLD_EXITED
@@ -252,17 +253,26 @@ public final class MacProgramProcess: @unchecked Sendable {
         return status
     }
 
+    /// Continues the monitor, whose stop only tells its program's, so that it also sees the end.
+    /// Returns whether to tell the stop: macOS can report one twice, as during `exec`.
+    func takeStop() -> Bool {
+        lock.withLock {
+            if child != pid, !reaped { kill(child, SIGCONT) }
+            defer { stopIsTold = true }
+            return !stopIsTold
+        }
+    }
+
     /// Whether the program has exited, as far as `waitForExit` has seen.
     public var hasExited: Bool { lock.withLock { exitStatus != nil } }
 
     /// Sends `signal` to the program's process group, and in terminal mode to the terminal's
     /// foreground process group as well, as the agent does for exec sessions.
     public func send(_ signal: Signal) {
+        if signal == .cont { lock.withLock { stopIsTold = false } }
         for group in groups() {
             _ = killpg(group, signal.localNumber)
         }
-        // A monitor stops with its program, and continues with it.
-        if signal == .cont, child != pid, !lock.withLock({ reaped }) { kill(child, SIGCONT) }
     }
 
     /// The process groups that signals reach: the program's own, and in terminal mode the
