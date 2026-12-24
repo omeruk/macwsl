@@ -751,23 +751,26 @@ func awaitExit(
     @Test func startsAGuardAgainWithEveryRecordWhenOneEnds() throws {
         let launches = Counter()
         let readers = Readers()
+        let writers = Readers()
         let link = MacProgramGuardLink {
             launches.increment()
             var ends: [Int32] = [-1, -1]
-            guard maw_pipe(&ends) == 0 else { return nil }
-            _ = maw_suppress_sigpipe(ends[1])
+            guard maw_socketpair(&ends) == 0 else { return nil }
             readers.append(ends[0])
+            writers.append(ends[1])
             return OwnedDescriptor(ends[1])
         }
         let first = try sleeper()
         defer { kill(first.pid, SIGKILL) }
         #expect(link.add(first))
-        // The first guard ends: its reader closes.
+        // The first guard ends: what is written to it fails. A pipe whose reader closed still took
+        // it while a program that another test was starting held a copy of the reader.
+        shutdown(writers.all[0], SHUT_WR)
         close(readers.all[0])
         let second = try sleeper()
         defer { kill(second.pid, SIGKILL) }
         #expect(link.add(second))
-        #expect(launches.value == 2)
+        try #require(launches.value == 2)
         let text = drain(readers.all[1])
         #expect(text.contains("add \(first.pid) "))
         #expect(text.contains("add \(second.pid) "))
