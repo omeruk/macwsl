@@ -1137,6 +1137,11 @@ int maw_unsent_bytes(int fd) {
 #endif
 }
 
+int maw_readable_bytes(int fd) {
+    int value = 0;
+    return ioctl(fd, FIONREAD, &value) == 0 ? value : -1;
+}
+
 // MARK: Socket diagnostics
 
 #if defined(__linux__)

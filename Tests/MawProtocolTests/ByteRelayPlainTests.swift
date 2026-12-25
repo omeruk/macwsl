@@ -85,58 +85,105 @@ import Testing
         #expect(guest.wait() == .completed)
     }
 
-    #if canImport(Darwin)
-        /// A guest's client that is killed closes its connection. The relay of a pipe whose
-        /// writer lives on without a word, as a program's descendant can, ends then, and closes
-        /// the pipe. A client that is still there keeps it.
-        @Test func endsAPipesRelayOnceTheGuestHasGone() throws {
-            let macOutput = try Self.pipePair()
-            try #require(maw_suppress_sigpipe(macOutput.write.rawValue) == 0)
-            let (hostStream, client) = try Helpers.pair()
-            let host = Helpers.Ending()
-            let relay = try #require(
-                ByteRelay.start(
-                    .pipes(reader: macOutput.read, writer: nil), stream: hostStream, role: .host,
-                    finished: host.report))
-            // A client has nothing to send for an output, and ends its direction at once.
-            try writeAll(FramedStream.endFrame, to: client.rawValue)
-            #expect(Helpers.eventually { relay.receivedEnd })
-            try writeAll([1, 2, 3], to: macOutput.write.rawValue)
-            #expect(Helpers.isReadable(client, within: 10_000))
-            #expect(!relay.guestHasGone)
-            #expect(host.now == nil)
-            client.close()
-            #expect(host.wait() == .aborted)
-            #expect(write(macOutput.write.rawValue, [4], 1) == -1 && errno == EPIPE)
+    /// A guest's client that is killed closes its connection. The relay of a pipe whose writer
+    /// still runs, and writes nothing now, ends then and closes the pipe, so that the program's
+    /// next write tells it that its reader has gone. A client that is still there keeps it.
+    @Test func endsAPipesRelayOnceTheGuestHasGone() throws {
+        let macOutput = try Self.pipePair()
+        try #require(maw_suppress_sigpipe(macOutput.write.rawValue) == 0)
+        let (hostStream, client) = try Helpers.pair()
+        let host = Helpers.Ending()
+        let relay = try #require(
+            ByteRelay.start(
+                .pipes(reader: macOutput.read, writer: nil), stream: hostStream, role: .host,
+                finished: host.report))
+        // A client has nothing to send for an output, and ends its direction at once.
+        try writeAll(FramedStream.endFrame, to: client.rawValue)
+        #expect(Helpers.eventually { relay.receivedEnd })
+        try writeAll([1, 2, 3], to: macOutput.write.rawValue)
+        #expect(Helpers.isReadable(client, within: 10_000))
+        #expect(!relay.guestHasGone)
+        #expect(host.now == nil)
+        client.close()
+        #expect(host.wait() == .aborted)
+        #expect(write(macOutput.write.rawValue, [4], 1) == -1 && errno == EPIPE)
+    }
+
+    /// Before the guest's end, bytes that wait in the connection are input that the program
+    /// has not taken yet: the guest is still there.
+    @Test func takesWaitingInputForNoSignOfAGuestThatHasGone() throws {
+        let macInput = try Self.pipePair()
+        let macOutput = try Self.pipePair()
+        let (hostStream, client) = try Helpers.pair()
+        let host = Helpers.Ending()
+        try #require(maw_set_nonblocking(macInput.write.rawValue) == 0)
+        let full = Self.bytes(4096)
+        while write(macInput.write.rawValue, full, full.count) > 0 {}
+        // The relay takes 16 bytes at a time, and the program's pipe has no room for them.
+        try writeAll(Helpers.dataFrame(Self.bytes(64)), to: client.rawValue)
+        let relay = try #require(
+            ByteRelay.start(
+                .pipes(reader: macOutput.read, writer: macInput.write), stream: hostStream,
+                role: .host, bufferSize: 16, finished: host.report))
+        #expect(!relay.guestHasGone)
+        try writeAll([1, 2, 3], to: macOutput.write.rawValue)
+        var frame = [UInt8](repeating: 0, count: 8)
+        #expect(Helpers.isReadable(client, within: 10_000))
+        #expect(read(client.rawValue, &frame, frame.count) == frame.count)
+        #expect(frame == Helpers.dataFrame([1, 2, 3]))
+        #expect(host.now == nil)
+        relay.abort()
+        #expect(host.wait() == .aborted)
+    }
+
+    /// A write function in which another writer of the pipe adds 16 bytes before each data frame
+    /// goes out. The first frame waits until the test releases it.
+    private final class OtherWriter: @unchecked Sendable {
+        private let lock = ConditionLock()
+        private let pipe: OwnedDescriptor
+        private var reached = false
+        private var released = false
+
+        init(_ pipe: OwnedDescriptor) { self.pipe = pipe }
+
+        var send: ByteRelay.Send {
+            { descriptor, bytes, size in
+                if size > FramedStream.endFrame.count {
+                    try? writeAll([UInt8](repeating: 0, count: 16), to: self.pipe.rawValue)
+                    self.lock.withLock { self.reached = true }
+                    _ = Helpers.eventually { self.lock.withLock { self.released } }
+                }
+                return maw_send(descriptor, bytes, size)
+            }
         }
 
-        /// Before the guest's end, bytes that wait in the connection are input that the program
-        /// has not taken yet: the guest is still there.
-        @Test func takesWaitingInputForNoSignOfAGuestThatHasGone() throws {
-            let macInput = try Self.pipePair()
-            let macOutput = try Self.pipePair()
-            let (hostStream, client) = try Helpers.pair()
-            let host = Helpers.Ending()
-            try #require(maw_set_nonblocking(macInput.write.rawValue) == 0)
-            let full = Self.bytes(4096)
-            while write(macInput.write.rawValue, full, full.count) > 0 {}
-            // The relay takes 16 bytes at a time, and the program's pipe has no room for them.
-            try writeAll(Helpers.dataFrame(Self.bytes(64)), to: client.rawValue)
-            let relay = try #require(
-                ByteRelay.start(
-                    .pipes(reader: macOutput.read, writer: macInput.write), stream: hostStream,
-                    role: .host, bufferSize: 16, finished: host.report))
-            #expect(!relay.guestHasGone)
-            try writeAll([1, 2, 3], to: macOutput.write.rawValue)
-            var frame = [UInt8](repeating: 0, count: 8)
-            #expect(Helpers.isReadable(client, within: 10_000))
-            #expect(read(client.rawValue, &frame, frame.count) == frame.count)
-            #expect(frame == Helpers.dataFrame([1, 2, 3]))
-            #expect(host.now == nil)
-            relay.abort()
-            #expect(host.wait() == .aborted)
-        }
-    #endif
+        var isReached: Bool { lock.withLock { reached } }
+        func release() { lock.withLock { released = true } }
+    }
+
+    /// Asked to end, a pipe's relay sends the bytes that the pipe holds at that moment, and its
+    /// end, although a descendant of the program has the pipe open and goes on writing.
+    @Test func endsAPipesStreamAfterWhatThePipeHolds() throws {
+        let macOutput = try Self.pipePair()
+        try writeAll(Self.bytes(64), to: macOutput.write.rawValue)
+        let (hostStream, client) = try Helpers.pair()
+        let host = Helpers.Ending()
+        let other = OtherWriter(macOutput.write)
+        let relay = try #require(
+            ByteRelay.start(
+                .pipes(reader: macOutput.read, writer: nil), stream: hostStream, role: .host,
+                bufferSize: 16, send: other.send, finished: host.report))
+        // The relay has taken 16 bytes, and the pipe holds 48 and the other writer's first 16.
+        try #require(Helpers.eventually { other.isReached })
+        relay.finishSending()
+        other.release()
+        let frames = try #require(try Helpers.readFramesToEnd(client))
+        let data = frames.filter { $0.type == .streamData }.flatMap(\.payload)
+        #expect(data == Self.bytes(64) + [UInt8](repeating: 0, count: 16))
+        try writeAll(FramedStream.endFrame, to: client.rawValue)
+        #expect(host.wait() == .completed)
+        macOutput.write.close()
+    }
 
     /// A write to the plain side that fails is recorded with its `errno` before the relay
     /// aborts, so that a Mac program's client can tell a reader that has gone from another

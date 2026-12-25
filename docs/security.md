@@ -1043,7 +1043,10 @@ Since phase 09, a process in a running distribution can start a program on the M
 - **The end.** A Mac program receives SIGHUP, and SIGKILL 2 seconds later, when its guest
   process ends, when its machine stops however it stops, when the switch is turned off, and
   when the daemon exits. What remains of its process group when it exits ends in the same way,
-  its background children included. The daemon's exit, a crash included, is covered by a guard,
+  its background children included. A child that has left the group goes on, but its command in
+  Linux does not wait for it: the daemon ends the program's streams once it has reaped the
+  program (`endsTheStreamsOfAProgramWhoseDescendantLivesOn`), and closes each output pipe once
+  the command has ended its side too. The daemon's exit, a crash included, is covered by a guard,
   `mawd guard-mac-programs`: it inherits only a pipe from the daemon as its standard input and
   `/dev/null` as its standard output and error, and no other descriptor of the daemon's; it
   holds no right but `kill(2)` on the processes whose ID and start time the daemon recorded, and
@@ -1065,6 +1068,16 @@ Since phase 09, a process in a running distribution can start a program on the M
   (`MacBuiltInTests.Load.refusesANumberThatIsInUse`), and what it learns late about an ended one
   changes no later one with that number (`countsNoOutputOfAnEarlierProgramWithTheSameNumber`,
   `refusesACopyThatHasTheNumberOfAnEarlierRequest`), so that the switch and the limit reach each.
+- **A Mac program that runs as root**, as through `sudo` where that asks for no password, gets no
+  signal from the daemon or the guard, because `mawd` runs as the owner.
+  - **In a terminal,** they end its monitor instead, and macOS then sends SIGHUP to the terminal's
+    foreground group.
+  - **Without a terminal,** only its pipes reach it, and a signal that its command in Linux
+    forwards, as at Ctrl-C, does not. The pipes close when that command, its machine, or the daemon
+    ends: its input ends, and its next write gives SIGPIPE. A program that neither reads nor
+    writes goes on until it ends by itself or the owner ends it with `sudo kill` on the Mac.
+  - **Switching interop off** alone ends no such program without a terminal, and its command in
+    Linux goes on waiting for its exit.
 - **Logging.** `mawd.log` records one line per Mac program, at most 20 per distribution per
   10 seconds: the executable's name, the last component of its path with control and format
   characters replaced, the guest user ID, the Mac process ID, the duration, and the exit status.
@@ -1214,7 +1227,8 @@ any Rosetta argument ([decision record 0029](decisions/0029-settings.md)).
 - Guest files come from CI artifacts rather than signed releases; phase 13.
 - The password's copies in memory are not wiped (see above).
 - A Mac program's descendant that starts a session or a process group of its own outlives its
-  distribution's machine (see "Mac programs from Linux").
+  distribution's machine, and so can a program that runs as root without a terminal (see "Mac
+  programs from Linux").
 - The refusal of processes in containers was shown with `unshare` only; Docker was not
   available in the image.
 - The screen lock is read partly from an undocumented key, fast user switching was not

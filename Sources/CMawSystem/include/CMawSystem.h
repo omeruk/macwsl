@@ -254,6 +254,10 @@ int maw_socket_option(int fd, int level, int name, int *value);
 /// (ENOTSUP outside Linux).
 int maw_unsent_bytes(int fd);
 
+/// The bytes that wait to be read from a pipe (`FIONREAD`, which Swift does not import on macOS).
+/// Returns the count, or -1 with errno set.
+int maw_readable_bytes(int fd);
+
 /// Opens a close-on-exec netlink socket for NETLINK_SOCK_DIAG, which lists the guest's sockets
 /// for `localhost` forwarding. Returns the descriptor, or -1 with errno set (ENOSYS outside
 /// Linux).

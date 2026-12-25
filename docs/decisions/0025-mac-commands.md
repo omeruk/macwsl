@@ -331,16 +331,22 @@ belong to pull request B and are recorded in decision record 0026.
       at its end macOS sends SIGHUP to the terminal's foreground group, which also reaches a program
       that they may not signal, such as one that runs as root through `sudo`.
     - **Its exit.** The daemon keeps its child unreaped once it exits (`waitid` with
-      `WNOWAIT`), so that its process ID, and the process group's, cannot be reused. It waits
-      for the program's output to end, or 250 ms after the exit if a descendant keeps it open,
-      as the agent does for exec sessions; ends the streams; reports the exit; sends SIGHUP to
-      what remains of the process group and SIGKILL 2 seconds later; and then reaps the
-      leader. The output has ended once the daemon has written the `streamEnd` frame of each
-      output direction. In terminal mode the same connection also carries the terminal's
-      input, which the client ends only after `macExited`; the first version waited for the
-      whole connection, and so cost every program in terminal mode the full 250 ms. **This also ends the Mac program's background children** that stayed in its
-      process group, such as those of `mac sh -c 'sleep 100 &'`, unlike on Linux, where they
-      would go on.
+      `WNOWAIT`), so that its process ID cannot be reused. In pipe mode that is the
+      program's own and its group's; in terminal mode it is the monitor's, which reaps the
+      program at once (docs/known-limitations.md). The daemon waits for the program's output
+      to end, or 250 ms after the exit if a descendant keeps it open, as the agent does for
+      exec sessions; reports the exit; sends SIGHUP to what remains of the process group and
+      SIGKILL 2 seconds later; reaps its child; and then ends the streams. An output that
+      goes through a pipe still delivers what the pipe holds at that moment, however late
+      the guest reads it, and then its `streamEnd`; the daemon closes the pipe once the
+      client has ended its side too, at the latest as it exits, so that a descendant outside
+      the group that writes later gets SIGPIPE ("Correction of 2026-12-25"). The output has
+      ended once the daemon has written the `streamEnd` frame of each output direction. In
+      terminal mode the same connection also carries the terminal's input, which the client
+      ends only after `macExited`; the first version waited for the whole connection, and so
+      cost every program in terminal mode the full 250 ms. **The signals also end the Mac
+      program's background children** that stayed in its process group, such as those of
+      `mac sh -c 'sleep 100 &'`, unlike on Linux, where they would go on.
     - **The guest process's end**, when the client ends or its connection to the agent
       closes: the agent sends `macEnd`, and the daemon sends SIGHUP to the process group, and
       in terminal mode to the terminal's foreground process group, and SIGKILL 2 seconds
@@ -366,6 +372,14 @@ belong to pull request B and are recorded in decision record 0026.
       the daemon starts it again and sends the list again.
     - A Mac descendant that starts a session or a process group of its own escapes all of
       this, as one does on Linux with `setsid`.
+    - **A program that runs as root**, as through `sudo`, gets none of these signals, nor those of
+      its client: the daemon and the guard run as the owner, and macOS refuses them. In a terminal,
+      the monitor's end hangs it up (above). Without one, it ends by itself, or by the close of its
+      pipes, which follows the end of its client, its machine, or the daemon: its input ends, and
+      its next write gives SIGPIPE. One that neither reads nor writes goes on. The switch alone
+      closes nothing, because the client still waits for the exit. Until the program ends, it keeps
+      its place among the 64, and its machine does not stop for idleness. This is by reading; no
+      test runs `sudo`.
 
 13. **The switch.** `maw --manage <Distro> --set-interop <true|false>`, after WSL's `wsl
     --manage <Distro> --set-sparse`, stores `interop` in `distro.json` (absent means on,
@@ -686,4 +700,27 @@ that kept them open could so collect threads and terminals: 80 ended programs he
 pseudo-terminals. A program now counts until its streams have ended too. It keeps its machine
 running only until it is reaped, as before, so that the machine can still stop for idleness. The
 relay of a pipe now also ends once its client in Linux has gone. It learned that only from its next
-write, so a descendant that holds the output open without a word would have kept the place.
+write; now a program that still runs learns within a second that its output has no reader.
+
+## Correction of 2026-12-25
+
+**The end of the streams.** Decision 12 said that the daemon ends an ended program's streams, but it
+left the end of a pipe to the pipe's last writer. A descendant in a process group of its own could
+therefore keep `mac` waiting for as long as it lived, without a word or while it went on writing,
+also when it held only the redirected standard error of a program in a terminal, and also after
+interop was switched off. Ctrl-C did not end `mac` either, since its program was gone.
+
+The daemon now asks for the end once it has reaped the program, and not before, because the process
+group may still write at SIGHUP. The relay of a pipe then asks once how many bytes the pipe holds
+(`FIONREAD`), delivers exactly that many as the guest reads them, and sends its `streamEnd`; with
+nothing to deliver, that takes at most a second. To wait for an empty pipe would not do: a
+descendant that goes on writing never leaves it empty. `mac` ends by itself, with its program's own
+status. A pseudo-terminal's relay is unchanged: the monitor's exit ends its output. To let Ctrl-C
+end `mac` would have left a script waiting, and needed new guest files.
+
+**A program that the guard could not record** is ended and refused. Its record, and its monitor's,
+now leave the daemon's list once it has been reaped; before, a later guard was still given them.
+
+**Not corrected:** a program that macOS holds at its start for a privacy question keeps copies of
+the daemon's descriptors until the answer (docs/known-limitations.md, "Accepted trade-offs"). No
+test may cause such a question, so no test could fail before a correction.

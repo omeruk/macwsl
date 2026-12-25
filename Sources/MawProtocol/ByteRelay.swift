@@ -34,6 +34,8 @@ import MawCore
 ///   `streamEnd` frame, or `abort()` ends both directions, and both sockets are closed with a
 ///   reset, so that each peer sees the connection fail rather than end. So does, for a Mac
 ///   program's pipes, a guest that has gone after that frame.
+/// - A Mac program's pipe also ends once the host asks for it (`finishSending()`), although a
+///   descendant of the program still has it open.
 /// - Each direction holds at most `bufferSize` bytes: it reads only once the previous read is
 ///   written, so a slow reader holds the writer back through the sockets' flow control.
 /// - Neither direction blocks in `read(2)` or `write(2)`. Both sockets are nonblocking, and a
@@ -146,7 +148,7 @@ public final class ByteRelay: @unchecked Sendable {
     private let send: Send
     private var running = 2
     private var aborted = false
-    /// Set by `finishSending()`: an inherited reader stops and sends its end.
+    /// Set by `finishSending()`: an inherited reader or a pipe's stops and sends its end.
     private var finishRequested = false
     /// An inherited reader's wake pipe, polled with the reader, so that `finishSending()` and
     /// `abort()` end its wait at once instead of after its poll interval. A Mac program's
@@ -323,9 +325,12 @@ public final class ByteRelay: @unchecked Sendable {
 
     private var isAborted: Bool { lock.withLock { aborted } }
 
-    /// Ends the direction from an inherited reader with its `streamEnd` frame, without reading
-    /// more, as when the Mac program has exited and its input has no reader any longer. It
-    /// applies to `Plain.Kind.inherited` only, within one inherited poll interval.
+    /// Ends the direction from the plain side with its `streamEnd` frame. An inherited reader reads
+    /// no more, as when the Mac program has exited and its input has no reader any longer, and
+    /// ends within one inherited poll interval. A pipe's reader sees it before its next read, at
+    /// most one poll interval after the last frame has gone, and first sends what the pipe holds
+    /// then: a program that has been reaped has written that, while a descendant may never stop.
+    /// A socket and a pseudo-terminal ignore it.
     public func finishSending() {
         lock.withLock { finishRequested = true }
         wakeInheritedReader()
@@ -352,7 +357,17 @@ public final class ByteRelay: @unchecked Sendable {
             directionEnded()
             return
         }
+        // Set once a pipe is asked to end: how much of what it held then is still to be sent.
+        var left: Int?
         while true {
+            if plainKind == .pipes, left == nil, lock.withLock({ finishRequested }) {
+                let held = maw_readable_bytes(reader.rawValue)
+                guard held >= 0 else {
+                    abort()
+                    break
+                }
+                left = Int(held)
+            }
             if plainKind == .inherited {
                 guard waitForInheritedInput(reader) else { break }
                 if lock.withLock({ finishRequested }) {
@@ -360,8 +375,11 @@ public final class ByteRelay: @unchecked Sendable {
                     break
                 }
             }
-            let count = read(reader.rawValue, buffer + Frame.headerSize, bufferSize)
+            // With nothing left to send, the pipe counts as ended.
+            let most = min(bufferSize, left ?? bufferSize)
+            let count = most == 0 ? 0 : read(reader.rawValue, buffer + Frame.headerSize, most)
             if count > 0 {
+                left? -= count
                 FramedStream.writeDataHeader(count: count, to: buffer)
                 guard sendAll(buffer, Frame.headerSize + count, to: stream) else {
                     abort()
@@ -380,12 +398,10 @@ public final class ByteRelay: @unchecked Sendable {
                 // Only a socket's reading side is shut down by `abort()`; pipes and a
                 // pseudo-terminal see it here, within one poll interval.
                 if isAborted { break }
-                #if canImport(Darwin)
-                    if guestHasGone {
-                        abort()
-                        break
-                    }
-                #endif
+                if guestHasGone {
+                    abort()
+                    break
+                }
                 Self.wait(for: reader, Int32(POLLIN))
             } else {
                 abort()
@@ -395,19 +411,17 @@ public final class ByteRelay: @unchecked Sendable {
         directionEnded()
     }
 
-    #if canImport(Darwin)
-        /// Whether the guest has gone after its own end, as when a Mac program's client was
-        /// killed. The host reads no more after that end, and a program's descendant that keeps
-        /// the output open without a word would hold the relay for good. Nothing follows that
-        /// end, and the host closes first, so all but "no bytes yet" means that it has gone.
-        /// Internal for tests.
-        var guestHasGone: Bool {
-            guard role == .host, plainKind == .pipes, receivedEnd else { return false }
-            var byte: UInt8 = 0
-            let count = recv(stream.rawValue, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
-            return count >= 0 || !Self.mustWait(errno)
-        }
-    #endif
+    /// Whether the guest has gone after its own end, as when a Mac program's client was killed.
+    /// The host reads no more after that end, and would learn it only from its next write; so a
+    /// program that still runs learns within a second that its output has no reader. Nothing
+    /// follows the guest's end, and the host closes first, so all but "no bytes yet" means that
+    /// it has gone. Internal for tests.
+    var guestHasGone: Bool {
+        guard role == .host, plainKind == .pipes, receivedEnd else { return false }
+        var byte: UInt8 = 0
+        let count = recv(stream.rawValue, &byte, 1, Int32(MSG_PEEK) | Int32(MSG_DONTWAIT))
+        return count >= 0 || !Self.mustWait(errno)
+    }
 
     /// Sends the `streamEnd` frame and records it, or aborts. The host first waits until the
     /// connection is writable, which on a Unix socket means that its send low-water mark,

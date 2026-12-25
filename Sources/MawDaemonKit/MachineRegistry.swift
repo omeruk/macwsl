@@ -356,8 +356,11 @@
 
         private func scheduleIdleStopIfUnused(_ machine: MachineID) {
             guard var slot = slots[machine], slot.leases.isEmpty,
-                case .running(let handle, _) = slot.state, !isBusy(slot, handle)
+                case .running(let handle, _) = slot.state
             else { return }
+            // Read first: whatever begins from here on counts as a use after the timer was set.
+            let begins = handle.activity?.begins
+            guard !isBusy(slot, handle) else { return }
             slot.idleTimer?.cancel()
             slot.idleTimer = nil
             guard let timeout = idleTimeout(of: handle) else {
@@ -371,7 +374,8 @@
                 } catch {
                     return
                 }
-                await idleTimerFired(machine, generation: generation, after: timeout)
+                await idleTimerFired(
+                    machine, generation: generation, begins: begins, after: timeout)
             }
             slots[machine] = slot
         }
@@ -380,13 +384,15 @@
         /// it if not. Otherwise the idle timer starts again: a guest that is busy, or does not
         /// answer, is never forced off (docs/decisions/0031-stopping-a-busy-guest.md).
         private func idleTimerFired(
-            _ machine: MachineID, generation: UInt64, after timeout: Duration
+            _ machine: MachineID, generation: UInt64, begins: Int?, after timeout: Duration
         ) async {
-            guard let handle = unusedHandle(of: machine, generation: generation) else { return }
+            guard let handle = unusedHandle(of: machine, generation: generation, since: begins)
+            else { return }
             // This task stays the slot's idle timer meanwhile, so that a new session or activity
             // cancels it and the answer no longer counts.
             let answer = await handle.stopReadiness()
-            guard !Task.isCancelled, unusedHandle(of: machine, generation: generation) != nil
+            guard !Task.isCancelled,
+                unusedHandle(of: machine, generation: generation, since: begins) != nil
             else { return }
             slots[machine]?.idleTimer = nil
             let reason: String
@@ -417,12 +423,15 @@
         }
 
         /// The handle of a machine that runs, in the given run, with nothing that keeps it
-        /// running.
-        private func unusedHandle(of machine: MachineID, generation: UInt64)
+        /// running, and nothing that did since the idle timer was set, when the activity had
+        /// counted `begins`. A use that has ended again may not have reached the registry yet: its
+        /// changes are on their way (`busyChanged`), and start the timer again.
+        private func unusedHandle(of machine: MachineID, generation: UInt64, since begins: Int?)
             -> (any MachineHandle)?
         {
             guard let slot = slots[machine], slot.generation == generation, slot.leases.isEmpty,
-                case .running(let handle, _) = slot.state, !isBusy(slot, handle)
+                case .running(let handle, _) = slot.state, !isBusy(slot, handle),
+                handle.activity?.begins == begins
             else { return nil }
             return handle
         }

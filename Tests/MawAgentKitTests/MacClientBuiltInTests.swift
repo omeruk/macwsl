@@ -247,14 +247,21 @@ import Testing
         }
     }
 
-    /// `pbpaste | head -c 1`: a pipe whose reader has gone.
+    /// `pbpaste | head -c 1`: a pipe whose reader has gone. A program that another test starts at
+    /// this moment holds a copy of the read end until its `exec`, so the test looks again until
+    /// the copy has closed too, at most 10,000 times.
     @Test func seesAnOutputWhoseReaderHasGone() throws {
         var fds: [Int32] = [-1, -1]
         try #require(maw_pipe(&fds) == 0)
         defer { close(fds[1]) }
         #expect(!MacClient.outputIsBroken(fds[1]))
         close(fds[0])
-        #expect(MacClient.outputIsBroken(fds[1]))
+        var looks = 0
+        while !MacClient.outputIsBroken(fds[1]), looks < 10_000 {
+            usleep(1_000)
+            looks += 1
+        }
+        #expect(looks < 10_000, "the pipe still has a reader")
     }
 }
 

@@ -222,6 +222,30 @@ import Testing
         #expect(ended.all.isEmpty)
     }
 
+    /// A use that begins and ends after the idle timer was set keeps the machine running, although
+    /// the registry has not heard of it when the guest answers "not busy": it begins and ends
+    /// while the registry decides. The idle timer then starts again.
+    @Test func aUseThatTheRegistryHasNotHeardOfKeepsTheMachineRunning() async throws {
+        let machine = try await idleMachine(.notBusy)
+        machine.holdStopAnswers()
+        clock.advance(by: .seconds(60))
+        try await eventually("the guest is asked") { machine.stopQuestionCount == 1 }
+        machine.whenActivityIsRead = {
+            $0.add(1)
+            $0.add(-1)
+        }
+        machine.releaseStopAnswers()
+        try await eventually("the idle timer starts again or the machine stops") {
+            clock.sleeperCount == 1 || machine.stopCalls > 0
+        }
+        #expect(machine.whenActivityIsRead == nil)
+        #expect(machine.stopCalls == 0, "the machine was stopped: \(lines.all)")
+        clock.advance(by: .seconds(60))
+        try await eventually("the machine stops") { await registry.status().isEmpty }
+        #expect(machine.stopQuestionCount == 2)
+        #expect(machine.stopCalls == 1)
+    }
+
     /// The stop that a user asks for does not ask the guest.
     @Test func aRequestedStopAsksNothing() async throws {
         let machine = try await idleMachine(Self.locked)
