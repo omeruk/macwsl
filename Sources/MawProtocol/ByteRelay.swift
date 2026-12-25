@@ -327,9 +327,10 @@ public final class ByteRelay: @unchecked Sendable {
 
     /// Ends the direction from the plain side with its `streamEnd` frame. An inherited reader reads
     /// no more, as when the Mac program has exited and its input has no reader any longer, and
-    /// ends within one inherited poll interval. A pipe's reader sees it within one poll interval
-    /// and first sends the bytes that the pipe holds then: a program that has been reaped has
-    /// written them, while a descendant may never stop. A socket and a pseudo-terminal ignore it.
+    /// ends within one inherited poll interval. A pipe's reader sees it before its next read, at
+    /// most one poll interval after the last frame has gone, and first sends what the pipe holds
+    /// then: a program that has been reaped has written that, while a descendant may never stop.
+    /// A socket and a pseudo-terminal ignore it.
     public func finishSending() {
         lock.withLock { finishRequested = true }
         wakeInheritedReader()
