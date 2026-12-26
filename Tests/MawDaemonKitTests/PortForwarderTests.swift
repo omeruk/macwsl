@@ -526,11 +526,15 @@ import os
             agent.report([GuestListener(port: port, address: .anyIPv4)])
             #expect(
                 await PortForwarderTests.eventually { forwarder.forwarding.forwarded == [port] })
-            let mac = try PortForwarderTests.connect(true, port).get()
+            // The reset can come before the connect helper has returned, which then fails with it.
             let started = ContinuousClock.now
-            let (text, error) = PortForwarderTests.readToEnd(mac)
-            #expect(text.isEmpty)
-            #expect(error == ECONNRESET)
+            switch PortForwarderTests.connect(true, port) {
+            case .success(let mac):
+                let (text, error) = PortForwarderTests.readToEnd(mac)
+                #expect(text.isEmpty)
+                #expect(error == ECONNRESET)
+            case .failure(let failure): #expect(failure.code == ECONNRESET, "\(failure)")
+            }
             #expect(ContinuousClock.now - started < .seconds(2))
             #expect(await PortForwarderTests.eventually { await forwarder.connectionCount == 0 })
             await forwarder.stop()
