@@ -61,6 +61,7 @@ final class SleepingMachine: MachineHandle, @unchecked Sendable {
     }
     func stop() async -> String { "stopped" }
 
+    func macAccess() async -> MacAccess { .refused(.unreachable) }
     func setClock() async -> ClockAdjustment? {
         state.withLock { $0.clockCalls += 1 }
         await whileSettingTheClock()

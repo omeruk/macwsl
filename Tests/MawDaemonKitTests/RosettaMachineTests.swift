@@ -1,6 +1,7 @@
 import Foundation
 import MawCore
 import MawVirtualization
+import MawXPC
 import Testing
 
 @testable import MawDaemonKit
@@ -162,6 +163,24 @@ import Testing
         try? await handle.pressPowerKey()
         #expect(started.powerKeyPresses == 1)
         #expect(handle.unfinishedPackages == FakeMachine.unfinished)
+    }
+
+    /// Whether the distribution may use the Mac is the answer of the machine that started; without
+    /// it, the terminal app would refuse every clipboard write and link of a distribution.
+    @Test(arguments: [false, true])
+    func passesTheMacAccessOn(shareFails: Bool) async throws {
+        let access = MacAccess.allowed(home: "/Users/ayse", folders: ["src"])
+        let withShare = FakeMachine(
+            machine: Self.machine,
+            startError: shareFails ? .vmStartFailed(reason: "the share") : nil,
+            access: shareFails ? .refused(.sessionLocked) : access)
+        let without = FakeMachine(
+            machine: Self.machine, access: shareFails ? access : .refused(.sessionLocked))
+        let handle: any MachineHandle = try RosettaFallbackHandle(
+            machine: Self.machine, name: Self.name, withShare: { withShare },
+            withoutShare: { without }, failures: RosettaFailures(), log: LogLines().log)
+        try await handle.start()
+        #expect(await handle.macAccess() == access)
     }
 
     /// The same failure with the share and without it, as when Virtualization.framework refuses

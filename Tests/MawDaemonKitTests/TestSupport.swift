@@ -147,6 +147,7 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     let startSettings: SettingsFile?
     let shareState: MacShareState?
     let featuresOff: [GuestFeature]
+    private let access: MacAccess
 
     private let lock = OSAllocatedUnfairLock(
         initialState: (
@@ -168,10 +169,11 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
         idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
         shareState: MacShareState? = nil, featuresOff: [GuestFeature] = [],
-        events: StopEvents? = nil
+        access: MacAccess = .refused(.unreachable), events: StopEvents? = nil
     ) {
         self.events = events
         self.featuresOff = featuresOff
+        self.access = access
         self.shareState = shareState
         self.machine = machine
         self.idleTimeout = idleTimeout
@@ -188,6 +190,8 @@ final class FakeMachine: MachineHandle, @unchecked Sendable {
     var connections: Int { lock.withLock { $0.connections } }
     var isWaitingToStart: Bool { lock.withLock { $0.release != nil } }
     var isWaitingToStop: Bool { lock.withLock { $0.stopRelease != nil } }
+
+    func macAccess() async -> MacAccess { access }
 
     func start() async throws(MawError) {
         lock.withLock { $0.startCalls += 1 }
@@ -399,6 +403,7 @@ final class FakeFactory: Sendable {
     private let startSettings: SettingsFile?
     private let shareState: MacShareState?
     private let featuresOff: [GuestFeature]
+    private let access: MacAccess
     private let events: StopEvents?
 
     /// - Parameter holdsStop: Whether every machine's stop waits for `finishStop()`.
@@ -408,7 +413,7 @@ final class FakeFactory: Sendable {
         holdsStop: Bool = false, macShare: SharedDirectory? = nil,
         idleTimeout: MawSettings.IdleTimeout? = nil, startSettings: SettingsFile? = nil,
         shareState: MacShareState? = nil, featuresOff: [GuestFeature] = [],
-        events: StopEvents? = nil,
+        access: MacAccess = .refused(.unreachable), events: StopEvents? = nil,
         _ configure: @escaping @Sendable (Int) -> (startError: MawError?, holdsStart: Bool) = {
             _ in (nil, false)
         }
@@ -416,6 +421,7 @@ final class FakeFactory: Sendable {
         self.events = events
         self.shareState = shareState
         self.featuresOff = featuresOff
+        self.access = access
         self.holdsStop = holdsStop
         self.macShare = macShare
         self.idleTimeout = idleTimeout
@@ -433,7 +439,7 @@ final class FakeFactory: Sendable {
                 machine: machine, startError: startError, holdsStart: holdsStart,
                 holdsStop: holdsStop, macShare: macShare, idleTimeout: idleTimeout,
                 startSettings: startSettings, shareState: shareState, featuresOff: featuresOff,
-                events: events)
+                access: access, events: events)
             made.withLock { $0.append(fake) }
             return fake
         }

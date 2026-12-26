@@ -75,6 +75,13 @@ import Testing
                 over: XPCConnection(endpoint: listener.endpoint), label: "test")
         }
 
+        /// Asks on a connection of its own, as the terminal app does.
+        func macAccess(of machine: MachineID) async throws -> MacAccess {
+            try await DaemonClient.macAccess(
+                of: machine, over: XPCConnection(endpoint: listener.endpoint), label: "test",
+                within: .seconds(5), clock: TestClock())
+        }
+
         /// A connection that has not said hello.
         func rawConnection() -> XPCConnection {
             let connection = XPCConnection(endpoint: listener.endpoint)
@@ -103,6 +110,48 @@ import Testing
                 == .refused(.durationOutOfRange(seconds: 601)))
         #expect(try await second.simulateSleep(name, seconds: 30) == .refused(.notRunning(name)))
         #expect(refusing.factory.machines.isEmpty && allowing.factory.machines.isEmpty)
+    }
+
+    /// The answer is that of the running machine, and asking does not put off the stop of an
+    /// idle one.
+    @Test func macAccessIsTheRunningMachinesAnswer() async throws {
+        let access = MacAccess.allowed(home: "/Users/ayse", folders: ["src"])
+        let daemon = Daemon(factory: FakeFactory(access: access))
+        // While a client is connected, the machine's timer is the only one.
+        let observer = try await daemon.connect()
+        defer { observer.close() }
+        let client = try await daemon.connect()
+        _ = try await client.openSession(on: .initramfs)
+        #expect(try await daemon.macAccess(of: .initramfs) == access)
+
+        client.close()
+        try await eventually("the idle timer starts") { daemon.clock.sleeperCount == 1 }
+        daemon.clock.advance(by: .seconds(59))
+        #expect(try await daemon.macAccess(of: .initramfs) == access)
+        daemon.clock.advance(by: .seconds(1))
+        try await eventually("the machine stops") {
+            daemon.factory.machines.first?.stopCalls == 1
+        }
+    }
+
+    /// A machine that does not run, or has not started yet, is refused, and asking starts none.
+    @Test func macAccessRefusesAStoppedMachine() async throws {
+        let factory = FakeFactory(access: .allowed(home: "/Users/ayse", folders: nil)) { _ in
+            (nil, holdsStart: true)
+        }
+        let daemon = Daemon(factory: factory)
+        #expect(try await daemon.macAccess(of: .initramfs) == .refused(.machineStopping))
+        #expect(factory.machines.isEmpty)
+
+        let client = try await daemon.connect()
+        defer { client.close() }
+        async let session = client.openSession(on: .initramfs)
+        try await eventually("the machine starts") {
+            factory.machines.first?.isWaitingToStart == true
+        }
+        #expect(try await daemon.macAccess(of: .initramfs) == .refused(.machineStopping))
+        factory.machines.first?.finishStart()
+        _ = try await session
     }
 
     @Test func greetsWithItsVersion() async throws {

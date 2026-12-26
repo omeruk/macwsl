@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MawXPC
 import Testing
 
 /// What the clipboard and open tests use (docs/decisions/0026-clipboard-and-open.md): the test
@@ -64,6 +65,17 @@ extension MawIntegration {
 
     func clearPasteboard() async {
         await MainActor.run { _ = testPasteboard.clearContents() }
+    }
+
+    // MARK: The terminal app's question
+
+    /// The test daemon's answer to `macAccess` for the test distribution, through the probe.
+    func macAccess() async throws -> MacAccess {
+        let probe = try IntegrationProbe(maw: self, arguments: ["--mac-access", distribution])
+        defer { probe.stop() }
+        let line = try #require(await probe.result(1), "\(probe.transcript)")
+        try #require(line.hasPrefix("access "), "\(probe.transcript)")
+        return try JSONDecoder().decode(MacAccess.self, from: Data(line.dropFirst(7).utf8))
     }
 
     // MARK: The recording opener

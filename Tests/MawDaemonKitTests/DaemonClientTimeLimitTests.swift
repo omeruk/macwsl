@@ -88,6 +88,36 @@ import Testing
         #expect(throws: expected) { try result.get() }
     }
 
+    /// The terminal app asks before each clipboard write and each link of a Linux pane: a daemon
+    /// that hangs, before or after its greeting, must not hold up the pane's next one.
+    @Test(arguments: [true, false])
+    func macAccessThatIsNotAnsweredEndsAtItsLimit(greets: Bool) async throws {
+        let daemon = SilentDaemon(greets: greets)
+        let clock = TestClock()
+        let connection = XPCConnection(endpoint: daemon.listener.endpoint)
+        let asking = Task { () async -> Result<MacAccess, MawError> in
+            do throws(MawError) {
+                return .success(
+                    try await DaemonClient.macAccess(
+                        of: .initramfs, over: connection, label: "test", paths: Self.emptyHome,
+                        within: .seconds(5), clock: clock))
+            } catch {
+                return .failure(error)
+            }
+        }
+        var requests = daemon.requests.makeAsyncIterator()
+        let request = await requests.next()
+        #expect((request == .macAccess(.initramfs)) == greets)
+        clock.advance(by: .seconds(5))
+
+        let result = try await value(of: asking) { connection.cancel() }
+        #expect(
+            throws: MawError.daemonUnreachable(reason: "it did not answer within 5 seconds")
+        ) {
+            try result.get()
+        }
+    }
+
     /// A daemon that never greets did not have the shutdown: the expiry says that it did not
     /// answer, not that it may still be stopping its distributions.
     @Test func aGreetingThatIsNotAnsweredIsNotAnUnansweredShutdown() async throws {

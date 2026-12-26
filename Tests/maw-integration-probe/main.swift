@@ -6,6 +6,10 @@
 // Usage: maw-integration-probe <distribution>
 //        maw-integration-probe --watch
 //        maw-integration-probe --simulate-sleep <distribution> <seconds>
+//        maw-integration-probe --mac-access <distribution>
+//
+// With --mac-access, it opens no session: it sends one `macAccess` request, as the terminal app
+// does for a pane, and prints `access <JSON>` with the answer, or `failed <message>`, and exits.
 //
 // With --simulate-sleep, it opens no session: it sends one `simulateSleep` request and prints
 // `slept <JSON>` with the result, `refused <JSON>` with the refusal, or `failed <message>`, and
@@ -50,6 +54,7 @@
     import MawClient
     import MawCore
     import MawProtocol
+    import MawXPC
 
     /// The only daemon the probe talks to: scripts/integration-test.sh registers it.
     let testDaemonLabel = "dev.maw.mawd.integration-test"
@@ -215,6 +220,19 @@
         }
     }
 
+    /// `--mac-access`: whether the distribution may use the Mac now.
+    func macAccess(_ distribution: DistroName) async -> Never {
+        do {
+            let access = try await DaemonClient.macAccess(
+                of: .distribution(distribution), over: XPCConnection(machService: testDaemonLabel),
+                label: testDaemonLabel, within: .seconds(5), clock: ContinuousClock())
+            respond("access \(String(decoding: try JSONEncoder().encode(access), as: UTF8.self))")
+            exit(0)
+        } catch {
+            fail("\(error)")
+        }
+    }
+
     guard ProcessInfo.processInfo.environment["MAW_DAEMON_LABEL"] == testDaemonLabel else {
         fail("MAW_DAEMON_LABEL must be \(testDaemonLabel); the probe talks only to the test daemon")
     }
@@ -230,10 +248,16 @@
         }
         await simulateSleep(name, seconds: seconds)
     }
+    if arguments.first == "--mac-access" {
+        guard arguments.count == 2, let name = try? DistroName(arguments.last ?? "") else {
+            fail("usage: maw-integration-probe --mac-access <distribution>")
+        }
+        await macAccess(name)
+    }
     guard arguments.count == 1, let distribution = try? DistroName(arguments.first ?? "") else {
         fail(
             "usage: maw-integration-probe <distribution> | --watch | "
-                + "--simulate-sleep <distribution> <seconds>")
+                + "--simulate-sleep <distribution> <seconds> | --mac-access <distribution>")
     }
     // The session's connection may close before a write; that must not end the probe.
     signal(SIGPIPE, SIG_IGN)
