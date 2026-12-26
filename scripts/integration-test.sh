@@ -290,6 +290,30 @@ check_no_mac_directories() {
     fi
 }
 
+copy_with_new_dates() {
+    cp -p "$1" "$2"
+}
+
+# Saves state.json, or notes that there is none.
+save_state_file() {
+    if [ -f "$state_file" ]; then
+        copy_with_new_dates "$state_file" "$state_saved"
+        state_before=present
+    else
+        state_before=absent
+    fi
+}
+
+# Fills the test daemon's image cache with the verified images.
+copy_images() {
+    mkdir -p "$image_cache"
+    for image in "$owner_cache"/*.tar.gz; do
+        if [ -f "$image" ]; then
+            cp -c "$image" "$image_cache/"
+        fi
+    done
+}
+
 # Puts state.json back as it was before the run, through a rename, so that the daemons never
 # read a partial file. Does nothing if the run ended before it was saved. Returns non-zero if
 # the file could not be put back.
@@ -396,21 +420,11 @@ cleanup() {
     fi
     exit "$exit_status"
 }
-if [ -f "$state_file" ]; then
-    cp -p "$state_file" "$state_saved"
-    state_before=present
-else
-    state_before=absent
-fi
+save_state_file
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-mkdir -p "$image_cache"
-for image in "$owner_cache"/*.tar.gz; do
-    if [ -f "$image" ]; then
-        cp -c "$image" "$image_cache/"
-    fi
-done
+copy_images
 
 # --force: a test daemon left running by an earlier run is replaced even if its guests are
 # busy; the forced stops of the run's end serve the same purpose.
