@@ -327,6 +327,22 @@ enum MacProgramHostTests {
                 try writeAll(Array("\(line)\n".utf8), to: keeper)
             }
 
+            /// Fills the FIFO, so that the next write to it waits for its reader.
+            func fill() {
+                while Darwin.write(keeper, "\n", 1) == 1 {}
+            }
+
+            /// A guard that is this FIFO: the test reads what the daemon tells it.
+            var guardLink: MacProgramGuardLink {
+                MacProgramGuardLink(launch: { [path] in
+                    let writer = open(path, O_WRONLY | O_CLOEXEC)
+                    return writer >= 0 ? OwnedDescriptor(writer) : nil
+                })
+            }
+
+            /// What has arrived.
+            var text: String { String(decoding: received, as: UTF8.self) }
+
             /// Whether `text` arrived within `limit`.
             func wait(for text: String, within limit: Duration) -> Bool {
                 let deadline = ContinuousClock.now + limit
@@ -1135,7 +1151,7 @@ enum MacProgramHostTests {
         final class ShellWithAJob {
             /// The job's descriptor 3, where the script first says `pid $$`.
             let pipe: ProgramPipe
-            /// The job, which is its group's leader.
+            /// The process of the job that wrote that line: its group's leader or another member.
             let job: ProcessExit
 
             /// Returns once the job runs. `script` gets the pipe's path as `$1`, then `arguments`.
@@ -1156,7 +1172,10 @@ enum MacProgramHostTests {
             }
 
             /// Nothing that a test started outlives it, also when it fails.
-            deinit { if !job.wait(within: .milliseconds(1)) { killpg(job.pid, SIGKILL) } }
+            deinit {
+                let group = getpgid(job.pid)
+                if !job.wait(within: .milliseconds(1)), group > 1 { killpg(group, SIGKILL) }
+            }
         }
 
         /// A shell ends at SIGHUP at once, but its job may need longer to save its work: it has
@@ -1200,7 +1219,7 @@ enum MacProgramHostTests {
             let lines = MacProgramGuardTests().drain(ends[0]).split(separator: "\n")
                 .map { $0.split(separator: " ") }
             let added = lines.filter { $0[0] == "add" }.map { $0[1] }
-            #expect(added.count == 3 && added.last == "\(shell.job.pid)")
+            #expect(added.contains("\(shell.job.pid)"))
             #expect(Set(added) == Set(lines.filter { $0[0] == "remove" }.map { $0[1] }))
         }
 
@@ -1224,21 +1243,60 @@ enum MacProgramHostTests {
         }
 
         /// The daemon exits while it still waits for a shell's job that ignores SIGHUP, as at a
-        /// clean stop, whose machines often stop within the grace. The guard then ends the job:
-        /// it learns of the job before the SIGHUP, and so before the shell's end is reported.
-        @Test func endsAShellsJobWhenTheDaemonExitsDuringTheGrace() async throws {
+        /// clean stop, whose machines often stop within the grace. The guard then ends the job,
+        /// also when the job's leader has ended at the SIGHUP and only another process of the job
+        /// ignores it, as with a script that runs a server.
+        @Test(arguments: ["the leader", "another member"])
+        func endsAShellsJobWhenTheDaemonExitsDuringTheGrace(_ ignoring: String) async throws {
+            let lines = try ProgramPipe()
+            let link = lines.guardLink
             let agent = FakeAgent()
-            let link = MacProgramGuardLink(launch: MacProgramGuardTests.inProcessGuard)
             let host = Self.host(agent, programGuard: link, endGrace: .seconds(3600))
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let ignores =
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " ")
+            let shell = try ShellWithAJob(
+                ignoring == "the leader"
+                    ? ignores
+                    : "/bin/sh -c \"\(ignores.replacingOccurrences(of: "$", with: "\\$"))\" & wait",
+                on: agent)
+            try shell.end(on: agent)
+            #expect(
+                lines.wait(for: "add \(shell.job.pid) ", within: Self.patience),
+                "the guard did not hear of the process")
+            link.close()
+            var ends: [Int32] = [-1, -1]
+            try #require(maw_pipe(&ends) == 0)
+            try writeAll(Array(lines.text.utf8), to: ends[1])
+            close(ends[1])
+            MacProgramGuard.run(input: ends[0], grace: .milliseconds(200))
+            close(ends[0])
+            #expect(shell.job.wait(within: Self.patience), "the job outlived the daemon")
+        }
+
+        /// A guard that does not read, as one that another process has stopped, holds back neither
+        /// the SIGHUP nor the SIGKILL of a shell and its job.
+        @Test func endsAShellsJobAlthoughTheGuardDoesNotRead() async throws {
+            let lines = try ProgramPipe()
+            let link = lines.guardLink
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, programGuard: link, activity: activity)
             await host.start()
             defer { Task { await host.stop() } }
             let program = LastingProgram()
             let shell = try ShellWithAJob(
                 "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " "),
                 on: agent)
+            lines.fill()
             try shell.end(on: agent)
+            #expect(shell.job.wait(within: Self.patience), "the job was not ended")
+            // Once the guard reads again, the program is reaped.
+            #expect(lines.wait(for: "remove ", within: Self.patience))
+            for await isBusy in activity.changes where !isBusy { break }
             link.close()
-            #expect(shell.job.wait(within: Self.patience), "the job outlived the daemon")
         }
 
         /// A program that closes its terminal and goes on running: the terminal still echoes a

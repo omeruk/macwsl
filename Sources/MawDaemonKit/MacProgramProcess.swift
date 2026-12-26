@@ -341,14 +341,12 @@ public final class MacProgramProcess: @unchecked Sendable {
             left = GroupsToEnd(groups: [])
         }
         // The daemon may exit during the wait, as after a machine's stop: the guard, which knows
-        // the program only, then ends the job. It is told before the job can end at SIGHUP.
-        var recordedJob: pid_t?
+        // the program only, then ends the job. A guard that does not read holds back no signal.
+        var recording: Task<[pid_t], Never>?
         if let programGuard, let job = left.groups.first(where: { $0 != pid }) {
-            let isRecorded = await runOnDedicatedThread { [child] () -> Bool in
-                programGuard.add(leaderOf: job, inSession: child)
+            recording = Task { [child] in
+                await runOnDedicatedThread { programGuard.add(membersOf: job, inSession: child) }
             }
-            if isRecorded { recordedJob = job }
-            left.look()
         }
         left.signal(SIGHUP)
         if !left.groups.isEmpty {
@@ -360,9 +358,6 @@ public final class MacProgramProcess: @unchecked Sendable {
             }
             left.look()
             left.signal(SIGKILL)
-        }
-        if let programGuard, let recordedJob {
-            await runOnDedicatedThread { programGuard.remove(recordedJob) }
         }
         // The monitor now ends as the program did, unless another process has stopped it, or the
         // program may not be signaled, as one that runs as root: only the monitor's end, which
@@ -384,6 +379,9 @@ public final class MacProgramProcess: @unchecked Sendable {
                 close(terminalPrimary)
                 terminalPrimary = -1
             }
+        }
+        if let programGuard, let recorded = await recording?.value {
+            await runOnDedicatedThread { recorded.forEach(programGuard.remove) }
         }
     }
 

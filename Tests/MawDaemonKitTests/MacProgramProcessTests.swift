@@ -999,31 +999,43 @@ func awaitExit(
         #expect(text.contains("add \(second.pid) "))
     }
 
-    /// The guard gets a record of a job's leader only while that runs in the program's session.
-    /// One that has ended, although not yet reaped, gets none: its group's ID could later name
-    /// another program's group, and no start time would tell them apart.
-    @Test func recordsAJobsLeaderOnlyWhileItRunsInTheProgramsSession() async throws {
+    /// The guard gets a record of each process of a job that runs in the program's session, also
+    /// once the job's leader has ended, but of none in another session: a group's ID could name
+    /// another program's group by then. A record of any of them ends the group: here of a member
+    /// whose leader has gone, or of a leader that has exited and is not reaped yet.
+    @Test(arguments: ["member", "leader"])
+    func recordsAJobsProcessesAndEndsTheGroupByOne(_ last: String) async throws {
         var ends: [Int32] = [-1, -1]
         try #require(maw_pipe(&ends) == 0)
         let writer = ends[1]
         let link = MacProgramGuardLink(launch: { OwnedDescriptor(writer) })
         try #require(link.ensureRunning())
         let tests = MacProgramProcessTests()
-        let leader = try tests.spawnIntoGroup(0, ["/bin/sleep", "3600"])
-        #expect(!link.add(leaderOf: leader, inSession: .max))
-        #expect(link.add(leaderOf: leader, inSession: getsid(0)))
+        let program = MacProgramHostTests.Load.LastingProgram()
+        defer { program.end() }
+        let leader = try tests.spawnIntoGroup(0, program.arguments)
+        let member = try tests.spawnIntoGroup(leader, program.arguments)
+        #expect(link.add(membersOf: leader, inSession: .max).isEmpty)
+        #expect(Set(link.add(membersOf: leader, inSession: getsid(0))) == [leader, member])
         kill(leader, SIGKILL)
         var info = siginfo_t()
         while waitid(P_PID, id_t(leader), &info, WEXITED | WNOWAIT) < 0, errno == EINTR {}
-        #expect(!link.add(leaderOf: leader, inSession: getsid(0)))
-        guard case .ended = await tests.reap(leader, within: .seconds(10)) else {
-            Issue.record("the leader was not reaped")
+        #expect(link.add(membersOf: leader, inSession: getsid(0)) == [member])
+        if last == "member" {
+            guard case .ended = await tests.reap(leader, within: .seconds(10)) else {
+                Issue.record("the leader was not reaped")
+                return
+            }
+        }
+        link.remove(last == "member" ? leader : member)
+        link.close()
+        #expect(MacProgramGuard.run(input: ends[0], grace: .seconds(10)) == 1)
+        close(ends[0])
+        guard case .ended = await tests.reap(member, within: .seconds(10)) else {
+            Issue.record("the member was not ended")
             return
         }
-        #expect(!link.add(leaderOf: leader, inSession: getsid(0)))
-        link.close()
-        let lines = drain(ends[0]).split(separator: "\n")
-        #expect(lines.count == 1 && lines[0].hasPrefix("add \(leader) "), "\(lines)")
+        if last == "leader" { _ = await tests.reap(leader, within: .seconds(10)) }
     }
 
     /// Runs the guard on a thread of the test process instead of in `mawd`.

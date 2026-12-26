@@ -259,7 +259,7 @@ their security in docs/security.md, "Mac programs from Linux").
   with a pipe from the daemon as its standard input and `/dev/null` as its standard output and
   error, and no other descriptor of the daemon's. The daemon writes the process ID and the start
   time of each program, and in terminal mode of its monitor, to the pipe as they start, and the ID
-  again once they have been reaped, and the same for the leader of a shell's job while the host
+  again once they have been reaped, and the same for each process of a shell's job while the host
   waits for that job to end. When the pipe ends, because the daemon exited in any way, a
   crash included, the guard sends SIGHUP to the process group of each whose start time still
   matches, SIGKILL 2 seconds later, and exits. The SIGKILL ends a monitor that another process has

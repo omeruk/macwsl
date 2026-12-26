@@ -366,8 +366,8 @@ belong to pull request B and are recorded in decision record 0026.
       its own, with a pipe as its standard input and `/dev/null` as its standard output and
       error, and no other descriptor of the daemon's. The daemon writes to the pipe the process ID
       and the start time of each Mac program, and in terminal mode of its monitor, as they start,
-      and the ID again once they have been reaped; likewise the leader of a shell's job, while the
-      daemon waits for that job to end. When the pipe reaches its end, because the daemon
+      and the ID again once they have been reaped; likewise each process of a shell's job, while
+      the daemon waits for that job to end. When the pipe reaches its end, because the daemon
       exited in any way, the guard checks each recorded process's start time in the kernel's process
       table (`sysctl` `KERN_PROC_PID`), sends SIGHUP to its process group, and SIGKILL 2 seconds
       later, then exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends while the daemon runs,
@@ -729,13 +729,12 @@ test may cause such a question, so no test could fail before a correction.
 
 ## Correction of 2026-12-26
 
-**A shell's job lost what it was saving.** After the SIGHUP, the daemon waited for the program's own
-group only. A shell ends at once, so the job in its foreground, a group of its own, got SIGKILL
-about 50 ms later. The daemon now waits for every group that got SIGHUP, at most the 2 seconds.
+**A shell's job lost what it was saving.** After SIGHUP, the daemon waited for the program's group
+only. A shell ends at once, so the job in its foreground, a group of its own, got SIGKILL about
+50 ms later. The daemon now waits for each group that got SIGHUP, at most the 2 seconds.
 
 - **The groups' IDs.** During that wait, the ID of the shell's group is free. A group that one look
   finds empty therefore gets no further signal, from the daemon or the guard (`GroupsToEnd`).
-- **The daemon's exit.** A machine often stops sooner, and the daemon may then exit. Before the
-  SIGHUP, the guard therefore gets a record of the job's leader, and ends the job's group if the
-  daemon exits. It gets none if the leader has ended already, as in a pipeline: what remains is a
-  descendant that has left its program's group (point 9 of the security model).
+- **The daemon's exit.** A machine often stops sooner, and the daemon may then exit. The guard
+  therefore gets a record of each process of the job, since the job's leader may end before the
+  others, and ends the job's group if the daemon exits. No signal waits for the guard.

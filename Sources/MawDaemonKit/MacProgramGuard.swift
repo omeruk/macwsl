@@ -9,7 +9,7 @@ import MawProtocol
 /// its own, with a pipe as its standard input and `/dev/null` as its standard output and
 /// error, and no other descriptor. It writes a line to the pipe for each program or monitor started
 /// (`add <pid> <seconds> <microseconds>`, its start time) and each that has been
-/// reaped (`remove <pid>`), and likewise for the leader of a program's job while the daemon waits
+/// reaped (`remove <pid>`), and likewise for the processes of a program's job while the daemon waits
 /// for that job to end. When the pipe reaches its end, because the daemon exited, the guard
 /// sends SIGHUP to the process group of each recorded program whose start time still matches,
 /// waits up to `grace`, sends SIGKILL to the groups that have not ended by then, and exits.
@@ -63,18 +63,20 @@ public enum MacProgramGuard {
     }
 
     /// Ends every recorded program whose start time still matches, so that a process ID that
-    /// another program has taken since is never signaled.
+    /// another program has taken since is never signaled. A job ends with any of its processes.
     static func end(_ records: [pid_t: Record], grace: Duration) -> Int {
-        let groups = records.compactMap { pid, record -> pid_t? in
+        let recorded = records.compactMap { pid, record -> pid_t? in
             var seconds: UInt64 = 0
             var microseconds: UInt64 = 0
             guard maw_process_start_time(pid, &seconds, &microseconds) == 0,
                 seconds == record.seconds, microseconds == record.microseconds
             else { return nil }
-            return pid
+            let group = getpgid(pid)  // Fails for one that has exited and is not reaped yet.
+            return group > 0 ? group : pid
         }
+        let groups = Set(recorded)
         guard !groups.isEmpty else { return 0 }
-        var left = GroupsToEnd(groups: groups)
+        var left = GroupsToEnd(groups: Array(groups))
         left.signal(SIGHUP)
         let deadline = ContinuousClock.now + grace
         while ContinuousClock.now < deadline {
@@ -148,18 +150,19 @@ public final class MacProgramGuardLink: @unchecked Sendable {
         }
     }
 
-    /// Records the leader of `group`, a job in the session that `session` leads, until `remove`.
-    /// Returns false if it has ended: nothing is recorded, since no start time could tell the
-    /// group from a later one with its ID. The start time is read first, so that it is never that
-    /// of a process that took the ID of a leader found in the session.
-    func add(leaderOf group: pid_t, inSession session: pid_t) -> Bool {
-        var seconds: UInt64 = 0
-        var microseconds: UInt64 = 0
-        guard maw_process_start_time(group, &seconds, &microseconds) == 0,
-            getsid(group) == session
-        else { return false }
-        lock.withLock { _ = record(group, seconds, microseconds) }
-        return true
+    /// Records the processes of `group`, a job in the session that `session` leads, until
+    /// `remove`, and returns them: the job's leader may end before the others. The start time is
+    /// read first, so that it is never that of a process that took the ID of one in the session.
+    func add(membersOf group: pid_t, inSession session: pid_t) -> [pid_t] {
+        (MacProgramProcess.members(ofGroup: group) ?? [group]).filter { member in
+            var seconds: UInt64 = 0
+            var microseconds: UInt64 = 0
+            guard maw_process_start_time(member, &seconds, &microseconds) == 0,
+                getsid(member) == session
+            else { return false }
+            _ = lock.withLock { record(member, seconds, microseconds) }
+            return true
+        }
     }
 
     /// Under `lock`.
