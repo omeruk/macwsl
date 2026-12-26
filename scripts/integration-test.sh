@@ -291,11 +291,11 @@ check_no_mac_directories() {
     fi
 }
 
-# Copies the file $1 to $2 with its permissions, but with new dates, the creation date included:
+# Copies the file $1 to $2 with its mode, but with new dates, the creation date included:
 # every night, macOS deletes the files in the temporary folder that are older than 3 days, also
 # during a run. `cp -p` and `cp -c` keep every old date, and `touch` keeps the creation date.
 copy_with_new_dates() {
-    cp "$1" "$2" && chmod "$(stat -f %Mp%Lp "$1")" "$2"
+    cp "$1" "$2" && chmod "$(stat -L -f %Mp%Lp "$1")" "$2"
 }
 
 # Saves state.json, or notes that there is none.
