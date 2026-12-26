@@ -306,10 +306,11 @@ from `main`.
 - **A terminal program's process ID can be signaled after it was reaped.**
   - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
     program at once, but the daemon passes the signals that the guest forwards to the
-    program's process group until it has reaped the monitor, for which a shell's job can now
-    make it wait up to 2 seconds. `finish` sends its SIGHUP and, after the grace, its SIGKILL
-    only to the groups that had a member at every look (`GroupsToEnd`); a
-    group whose ID another process took between the last look and the signal would still
+    program's process group until it has reaped the monitor, up to 2 seconds later with a shell's
+    job; until then it also refuses a restarted agent's request with that number. `finish` sends
+    its SIGHUP and, after the grace, its SIGKILL only to the groups that still have a member
+    (`GroupsToEnd`), so it no longer signals an empty group's ID; a
+    group whose ID another process took between that check and each signal would still
     receive it, since the check does not tell the groups apart. A process that took the ID
     and leads its own group would receive such a signal; macOS assigns IDs in order up to
     99,999, so this needs that many starts within the window, and it reaches only the
@@ -1405,11 +1406,11 @@ from `main`.
   - **Phase:** None yet.
 - **A Mac program's descendant that leaves its process group outlives its distribution.**
   - **Seen:** A Mac program ends with what remains of its process group; a descendant that
-    starts a session or a group of its own, as with `setsid`, is not ended. Neither is a shell's job
-    that ignores SIGHUP when the shell ends first, as when a tab is closed (measured), or a program
+    starts a session or a group of its own, as with `setsid`, is not ended. Neither is a program
     that runs as root without a terminal, as through `sudo`, which the daemon and the guard may not
     signal: it ends by itself, or when its pipes close and it reads or writes. Until then it keeps
-    its place among the 64, and its machine does not stop for idleness.
+    its place among the 64, and its machine does not stop for idleness. A shell's job that ignores
+    SIGHUP goes on too when the shell ends first, as when a tab is closed (measured).
   - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 12;
     docs/security.md, "Mac programs from Linux". The case of root is by reading.
   - **Until it is fixed:** `sudo kill` on the Mac ends such a program.
