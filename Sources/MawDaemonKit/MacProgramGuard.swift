@@ -9,9 +9,10 @@ import MawProtocol
 /// its own, with a pipe as its standard input and `/dev/null` as its standard output and
 /// error, and no other descriptor. It writes a line to the pipe for each program or monitor started
 /// (`add <pid> <seconds> <microseconds>`, its start time) and each that has been
-/// reaped (`remove <pid>`). When the pipe reaches its end, because the daemon exited, the guard
+/// reaped (`remove <pid>`), and likewise for the leader of a program's job while the daemon waits
+/// for that job to end. When the pipe reaches its end, because the daemon exited, the guard
 /// sends SIGHUP to the process group of each recorded program whose start time still matches,
-/// waits up to `grace`, sends SIGKILL to the groups that still have members, and exits.
+/// waits up to `grace`, sends SIGKILL to the groups that have not ended by then, and exits.
 public enum MacProgramGuard {
     /// The `mawd` subcommand that runs the guard.
     public static let subcommand = "guard-mac-programs"
@@ -73,13 +74,16 @@ public enum MacProgramGuard {
             return pid
         }
         guard !groups.isEmpty else { return 0 }
-        for group in groups { _ = killpg(group, SIGHUP) }
+        var left = GroupsToEnd(groups: groups)
+        left.signal(SIGHUP)
         let deadline = ContinuousClock.now + grace
         while ContinuousClock.now < deadline {
-            if groups.allSatisfy({ killpg($0, 0) != 0 }) { return groups.count }
+            left.look()
+            if left.groups.isEmpty { return groups.count }
             usleep(50_000)
         }
-        for group in groups { _ = killpg(group, SIGKILL) }
+        left.look()
+        left.signal(SIGKILL)
         return groups.count
     }
 }
@@ -139,13 +143,32 @@ public final class MacProgramGuardLink: @unchecked Sendable {
             Set([process.pid, process.child]).allSatisfy { pid in
                 var (seconds, microseconds) = process.startTime
                 if pid != process.pid { _ = maw_process_start_time(pid, &seconds, &microseconds) }
-                records[pid] = MacProgramGuard.Record(seconds: seconds, microseconds: microseconds)
-                return send("add \(pid) \(seconds) \(microseconds)\n")
+                return record(pid, seconds, microseconds)
             }
         }
     }
 
-    /// Records a program that has been reaped.
+    /// Records the leader of `group`, a job in the session that `session` leads, until `remove`.
+    /// Returns false if it has ended: nothing is recorded, since no start time could tell the
+    /// group from a later one with its ID. The start time is read first, so that it is never that
+    /// of a process that took the ID of a leader found in the session.
+    func add(leaderOf group: pid_t, inSession session: pid_t) -> Bool {
+        var seconds: UInt64 = 0
+        var microseconds: UInt64 = 0
+        guard maw_process_start_time(group, &seconds, &microseconds) == 0,
+            getsid(group) == session
+        else { return false }
+        lock.withLock { _ = record(group, seconds, microseconds) }
+        return true
+    }
+
+    /// Under `lock`.
+    private func record(_ pid: pid_t, _ seconds: UInt64, _ microseconds: UInt64) -> Bool {
+        records[pid] = MacProgramGuard.Record(seconds: seconds, microseconds: microseconds)
+        return send("add \(pid) \(seconds) \(microseconds)\n")
+    }
+
+    /// Records a program that has been reaped, or a job whose wait is over.
     public func remove(_ pid: pid_t) {
         lock.withLock {
             records[pid] = nil

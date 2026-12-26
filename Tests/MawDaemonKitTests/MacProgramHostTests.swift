@@ -1137,10 +1137,18 @@ enum MacProgramHostTests {
         /// the whole grace. The job answers the signal, waits until the shell has gone and the
         /// test has said so, and then writes a file that takes it longer than the daemon's next
         /// look. It ignores a second SIGHUP, which macOS sends when the monitor ends. `wait` lets
-        /// the shell act on the signal at once, whenever it comes.
+        /// the shell act on the signal at once, whenever it comes. The guard knows the job for as
+        /// long as the daemon waits for it, and not longer.
         @Test func letsAShellsJobSaveItsWorkAfterTheShellHasGone() async throws {
+            var ends: [Int32] = [-1, -1]
+            try #require(maw_pipe(&ends) == 0)
+            _ = maw_suppress_sigpipe(ends[1])
+            let writer = ends[1]
             let agent = FakeAgent()
-            let host = Self.host(agent, endGrace: .seconds(3600))
+            let activity = MachineActivity()
+            let host = Self.host(
+                agent, programGuard: MacProgramGuardLink(launch: { OwnedDescriptor(writer) }),
+                endGrace: .seconds(3600), activity: activity)
             await host.start()
             defer { Task { await host.stop() } }
             let answers = try ProgramPipe()
@@ -1162,6 +1170,12 @@ enum MacProgramHostTests {
                 "the job was ended while it saved its work")
             let saved = try String(contentsOf: file, encoding: .utf8)
             #expect(saved.utf8.count == 6_888_888 && saved.hasSuffix("\n999999\n"))
+            for await isBusy in activity.changes where !isBusy { break }
+            let lines = MacProgramGuardTests().drain(ends[0]).split(separator: "\n")
+                .map { $0.split(separator: " ") }
+            let added = lines.filter { $0[0] == "add" }.map { $0[1] }
+            #expect(added.count == 3 && added.last == "\(shell.job.pid)")
+            #expect(Set(added) == Set(lines.filter { $0[0] == "remove" }.map { $0[1] }))
         }
 
         /// A shell's job that ignores SIGHUP gets SIGKILL, but only after the grace, although the
@@ -1181,6 +1195,24 @@ enum MacProgramHostTests {
             #expect(shell.job.wait(within: Self.patience), "the job was not ended")
             let elapsed = ContinuousClock.now - ended
             #expect(elapsed >= grace, "the job was ended after \(elapsed)")
+        }
+
+        /// The daemon exits while it still waits for a shell's job that ignores SIGHUP, as at a
+        /// clean stop, whose machines often stop within the grace. The guard then ends the job:
+        /// it learns of the job before the SIGHUP, and so before the shell's end is reported.
+        @Test func endsAShellsJobWhenTheDaemonExitsDuringTheGrace() async throws {
+            let agent = FakeAgent()
+            let link = MacProgramGuardLink(launch: MacProgramGuardTests.inProcessGuard)
+            let host = Self.host(agent, programGuard: link, endGrace: .seconds(3600))
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let shell = try ShellWithAJob(
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " "),
+                on: agent)
+            try shell.end(on: agent)
+            link.close()
+            #expect(shell.job.wait(within: Self.patience), "the job outlived the daemon")
         }
 
         /// A program that closes its terminal and goes on running: the terminal still echoes a

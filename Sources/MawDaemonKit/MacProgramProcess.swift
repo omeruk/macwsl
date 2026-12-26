@@ -327,23 +327,42 @@ public final class MacProgramProcess: @unchecked Sendable {
     /// How long `finish` waits for the monitor once it has ended the program.
     static let monitorLimit = Duration.seconds(2)
 
-    /// Ends the program and what remains of its process group: SIGHUP, then SIGKILL after
-    /// `grace`, each to the groups that still have a member; then reaps the program. Returns
-    /// once it has been reaped. Safe to call more than once; later calls wait for the first.
-    public func finish(grace: Duration = .seconds(2)) async {
+    /// Ends the program, what remains of its process group, and the job in its terminal's
+    /// foreground: SIGHUP, then SIGKILL after `grace` to the groups that have not ended by then
+    /// (`GroupsToEnd`); then reaps the program. Returns once it has been reaped. Safe to call
+    /// more than once; later calls wait for the first. `programGuard` knows the job meanwhile.
+    public func finish(
+        grace: Duration = .seconds(2), programGuard: MacProgramGuardLink? = nil
+    ) async {
         if lock.withLock({ reaped }) { return }
-        var targets = Self.groupsWithMembers(groups())
+        var left = GroupsToEnd(groups: groups())
+        left.look()
         if hasExited, groupMembers()?.isEmpty == true {
-            targets = []
+            left = GroupsToEnd(groups: [])
         }
-        for group in targets { _ = killpg(group, SIGHUP) }
-        if !targets.isEmpty {
+        // The daemon may exit during the wait, as after a machine's stop: the guard, which knows
+        // the program only, then ends the job. It is told before the job can end at SIGHUP.
+        var recordedJob: pid_t?
+        if let programGuard, let job = left.groups.first(where: { $0 != pid }) {
+            let isRecorded = await runOnDedicatedThread { [child] () -> Bool in
+                programGuard.add(leaderOf: job, inSession: child)
+            }
+            if isRecorded { recordedJob = job }
+            left.look()
+        }
+        left.signal(SIGHUP)
+        if !left.groups.isEmpty {
             let deadline = ContinuousClock.now + grace
             while ContinuousClock.now < deadline {
-                if hasExited, groupMembers()?.isEmpty == true { break }
+                left.look()
+                if hasExited, left.groups.isEmpty { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            for group in Self.groupsWithMembers(targets) { _ = killpg(group, SIGKILL) }
+            left.look()
+            left.signal(SIGKILL)
+        }
+        if let programGuard, let recordedJob {
+            await runOnDedicatedThread { programGuard.remove(recordedJob) }
         }
         // The monitor now ends as the program did, unless another process has stopped it, or the
         // program may not be signaled, as one that runs as root: only the monitor's end, which
@@ -374,16 +393,6 @@ public final class MacProgramProcess: @unchecked Sendable {
         Self.members(ofGroup: pid)?.filter { $0 != pid }
     }
 
-    /// The groups among `groups` that still have a member that has not exited: those that
-    /// `finish` sends SIGHUP and, after the grace, SIGKILL to. An empty group's ID is free, as
-    /// the program's is in terminal mode once its group is empty, since the monitor has reaped
-    /// the program; after the ID's reuse, a signal to it could reach an unrelated group. A group
-    /// whose members cannot be listed is kept, so that the signals still reach what may remain
-    /// of it.
-    static func groupsWithMembers(_ groups: [pid_t]) -> [pid_t] {
-        groups.filter { members(ofGroup: $0)?.isEmpty != true }
-    }
-
     /// The processes in process group `group` that have not exited, or `nil` if `sysctl` fails.
     static func members(ofGroup group: pid_t) -> [pid_t]? {
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group]
@@ -398,6 +407,24 @@ public final class MacProgramProcess: @unchecked Sendable {
         return processes.prefix(count).compactMap { process in
             process.kp_proc.p_stat != SZOMB ? process.kp_proc.p_pid : nil
         }
+    }
+}
+
+/// The process groups that the daemon or the guard ends, each for as long as every look has found
+/// a member in it. An empty group's ID is free, as the program's is in terminal mode once the
+/// monitor has reaped it, and another program can take it: a group that was empty once gets no
+/// further signal, whatever a later look would find.
+struct GroupsToEnd {
+    private(set) var groups: [pid_t]
+
+    /// Drops the groups that are empty now. One whose members cannot be listed stays, so that the
+    /// signals still reach what may remain of it. `members` is the kernel's list, or a test's.
+    mutating func look(members: (pid_t) -> [pid_t]? = MacProgramProcess.members(ofGroup:)) {
+        groups.removeAll { members($0)?.isEmpty == true }
+    }
+
+    func signal(_ signal: Int32) {
+        for group in groups { _ = killpg(group, signal) }
     }
 }
 
