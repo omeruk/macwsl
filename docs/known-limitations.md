@@ -306,10 +306,10 @@ from `main`.
 - **A terminal program's process ID can be signaled after it was reaped.**
   - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
     program at once, but the daemon passes the signals that the guest forwards to the
-    program's process group until it has reaped the monitor. `finish` sends its SIGHUP and,
-    after the grace, its SIGKILL only to the groups that still have a member
-    (`MacProgramProcess.groupsWithMembers`), so it no longer signals an empty group's ID; a
-    group whose ID another process took between that check and each signal would still
+    program's process group until it has reaped the monitor, for which a shell's job can now
+    make it wait up to 2 seconds. `finish` sends its SIGHUP and, after the grace, its SIGKILL
+    only to the groups that had a member at every look (`GroupsToEnd`); a
+    group whose ID another process took between the last look and the signal would still
     receive it, since the check does not tell the groups apart. A process that took the ID
     and leads its own group would receive such a signal; macOS assigns IDs in order up to
     99,999, so this needs that many starts within the window, and it reaches only the
