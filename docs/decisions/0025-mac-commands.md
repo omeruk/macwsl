@@ -350,7 +350,8 @@ belong to pull request B and are recorded in decision record 0026.
     - **The guest process's end**, when the client ends or its connection to the agent
       closes: the agent sends `macEnd`, and the daemon sends SIGHUP to the process group, and
       in terminal mode to the terminal's foreground process group, as that of a shell's job, and
-      SIGKILL 2 seconds later to each that has not ended by then ("Correction of 2026-12-26").
+      SIGKILL 2 seconds later to each that has not ended by then ("Correction of 2026-12-26"). When
+      a tab is closed, `mac` passes SIGHUP on first; a shell that ends at it has ended by itself.
     - **The machine's stop**, however it stops, the agent's restart, and the end of the
       channel: the same, for every Mac program of that machine. The stop does not wait for the
       2 seconds.

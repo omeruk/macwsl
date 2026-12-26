@@ -1405,7 +1405,8 @@ from `main`.
   - **Phase:** None yet.
 - **A Mac program's descendant that leaves its process group outlives its distribution.**
   - **Seen:** A Mac program ends with what remains of its process group; a descendant that
-    starts a session or a group of its own, as with `setsid`, is not ended. Neither is a program
+    starts a session or a group of its own, as with `setsid`, is not ended. Neither is a shell's job
+    that ignores SIGHUP when the shell ends first, as when a tab is closed (measured), or a program
     that runs as root without a terminal, as through `sudo`, which the daemon and the guard may not
     signal: it ends by itself, or when its pipes close and it reads or writes. Until then it keeps
     its place among the 64, and its machine does not stop for idleness.

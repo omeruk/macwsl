@@ -236,10 +236,9 @@ their security in docs/security.md, "Mac programs from Linux").
   is once each output stream's `streamEnd` is written, or 250 ms after the exit. A stop is
   reported as `macStopped`; in terminal mode the monitor, which never stops itself, tells it
   through a pipe of its own.
-- **The end.** SIGHUP to what remains of the program's process group and, while the program still
-  runs, to the job in its terminal's foreground; SIGKILL 2 seconds later to each group that has not
-  ended by then; then the daemon's child is reaped. Without a terminal, that is the program, a
-  zombie until then, so
+- **The end.** SIGHUP to what remains of the program's process group and, while the program runs,
+  to the job in its terminal's foreground; SIGKILL 2 seconds later to each that has not ended; then
+  the daemon's child is reaped. Without a terminal, that is the program, a zombie until then, so
   that its group's ID cannot be reused; in terminal mode it is the monitor, which has reaped the
   program at once. Then the host ends the output streams: the relay of a pipe delivers what the
   pipe holds at that moment, as the guest reads it, and sends its `streamEnd`, although a

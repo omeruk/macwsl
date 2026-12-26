@@ -443,9 +443,8 @@ client        agent                                        host
 4. **The program.** `macStarted` follows the spawn, `macExited` the end of the program's output,
    or 250 ms after its exit if a descendant keeps the output open. The output's end is the
    host's `streamEnd` on each output stream. If a descendant keeps a pipe open, the host sends
-   that end once it has ended the program's process group (and, after the switch, a shell's job)
-   and delivered what the pipe then holds: a client that waits for each output's end does not wait
-   for the descendant
+   that end once it has ended the program's process group, or a shell's job too, and delivered
+   what the pipe then holds: a client that awaits each output's end does not wait for the descendant
    ([0025](decisions/0025-mac-commands.md), "Correction of 2026-12-25"). That end comes after
    `macExited` when the program ended by itself; when the host ended it, as when interop is
    switched off, the two can come in either order. In terminal mode the
