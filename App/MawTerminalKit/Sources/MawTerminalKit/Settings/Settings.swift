@@ -5,6 +5,11 @@ public enum CursorShape: String, Hashable, Sendable, Codable, CaseIterable {
     case block, bar, underline
 }
 
+/// Whether a program in a pane may write the Mac's clipboard with an escape sequence (OSC 52).
+public enum ClipboardWriteSetting: String, Hashable, Sendable, Codable, CaseIterable {
+    case off, ask, on
+}
+
 /// The user's settings, stored as JSON in `settings.json` (see `SettingsStore`).
 ///
 /// Every key is optional in the file: a missing key takes its default, so a file that sets only
@@ -37,6 +42,7 @@ public struct Settings: Hashable, Sendable {
     public var defaultProfile = Profile.defaultDistributionID
     /// The local profile's shell. `nil` uses the login shell from the user database.
     public var localShell: String?
+    public var clipboardWrite = ClipboardWriteSetting.ask
     public var showKeyHints = true
     public var confirmCloseWithRunningProcess = true
     public var confirmQuitWithRunningProcess = true
@@ -101,7 +107,7 @@ public struct Settings: Hashable, Sendable {
 extension Settings: Codable {
     enum CodingKeys: String, CodingKey {
         case version, theme, themes, fontFamily, fontSize, cursorShape, backgroundOpacity
-        case defaultProfile, localShell, showKeyHints
+        case defaultProfile, localShell, clipboardWrite, showKeyHints
         case confirmCloseWithRunningProcess, confirmQuitWithRunningProcess
     }
 
@@ -127,6 +133,9 @@ extension Settings: Codable {
             try container.decodeIfPresent(String.self, forKey: .defaultProfile)
             ?? defaults.defaultProfile
         localShell = try container.decodeIfPresent(String.self, forKey: .localShell)
+        clipboardWrite =
+            try container.decodeIfPresent(ClipboardWriteSetting.self, forKey: .clipboardWrite)
+            ?? defaults.clipboardWrite
         showKeyHints =
             try container.decodeIfPresent(Bool.self, forKey: .showKeyHints) ?? defaults.showKeyHints
         confirmCloseWithRunningProcess =
@@ -150,6 +159,7 @@ extension Settings: Codable {
         try container.encode(backgroundOpacity, forKey: .backgroundOpacity)
         try container.encode(defaultProfile, forKey: .defaultProfile)
         try container.encodeIfPresent(localShell, forKey: .localShell)
+        try container.encode(clipboardWrite, forKey: .clipboardWrite)
         try container.encode(showKeyHints, forKey: .showKeyHints)
         try container.encode(
             confirmCloseWithRunningProcess, forKey: .confirmCloseWithRunningProcess)

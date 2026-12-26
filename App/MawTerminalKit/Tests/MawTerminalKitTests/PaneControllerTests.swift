@@ -10,15 +10,17 @@ import Testing
     final class IdleSession: TerminalSession {
         let id = UUID()
         let displayName = "idle"
+        var origin = SessionOrigin.mac
         weak var delegate: (any TerminalSessionDelegate)?
         let workingDirectory: String? = nil
         var isRunning = false
         var input: [UInt8] = []
+        var resizes = 0
 
         func foregroundProgram(within timeout: Duration) async -> ForegroundReport { .none }
         func start(size: TerminalSize) throws(TerminalSessionError) { isRunning = true }
         func send(_ bytes: ArraySlice<UInt8>) { input += bytes }
-        func resize(to size: TerminalSize) {}
+        func resize(to size: TerminalSize) { resizes += 1 }
         func terminate() {}
         func terminalReportedTitle(_ title: String) {}
         func terminalReportedWorkingDirectory(_ url: String) {}
@@ -26,14 +28,16 @@ import Testing
     }
 
     @Test func theScrollerIsHidden() {
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: IdleSession())
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: IdleSession(), mac: FakeMac().reach)
         let scrollers = pane.terminalView.subviews.compactMap { $0 as? NSScroller }
         #expect(!scrollers.isEmpty, "SwiftTerm no longer adds a scroller; update hideScroller()")
         #expect(scrollers.allSatisfy { $0.isHidden })
     }
 
     @Test func theGridUsesTheWidthTheScrollerWouldTake() {
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: IdleSession())
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: IdleSession(), mac: FakeMac().reach)
         let hidden = pane.terminalView
         let shown = TerminalView(frame: hidden.frame)
         shown.font = hidden.font
@@ -59,7 +63,8 @@ import Testing
 
     @Test func aFailureAppearsInThePaneLineByLine() {
         let session = IdleSession()
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: session)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: session, mac: FakeMac().reach)
         pane.session(session, didFailWith: TerminalSessionError(SampleError()))
         #expect(pane.failure == TerminalSessionError(SampleError()))
         #expect(
@@ -95,7 +100,8 @@ import Testing
             PaneController.terminalText("one\r\r\ntwo", style: "31", atLineStart: true)
                 == "\u{1B}[31mone?\r\ntwo\u{1B}[0m")
         let session = IdleSession()
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: session)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: session, mac: FakeMac().reach)
         pane.session(
             session, didFailWith: .failed(message: "mkfs failed\r\nDevice busy", suggestion: nil))
         #expect(rows(of: pane, 3) == ["maw: mkfs failed", "Device busy", "[↩ new session]"])
@@ -105,7 +111,8 @@ import Testing
     /// line, and they take no effect: the screen is not cleared and the title is not set.
     @Test func aFailureWithEscapeSequencesAppearsAsTextInRed() {
         let session = IdleSession()
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: session)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: session, mac: FakeMac().reach)
         pane.session(
             session,
             didFailWith: .failed(
@@ -125,7 +132,8 @@ import Testing
     func paneWithNewSessions() -> (PaneController, () -> [IdleSession]) {
         let first = IdleSession()
         var made = [first]
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: first)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: first, mac: FakeMac().reach)
         pane.makeSession = { profile in
             #expect(profile == .localShell("/bin/sh"))
             made.append(IdleSession())

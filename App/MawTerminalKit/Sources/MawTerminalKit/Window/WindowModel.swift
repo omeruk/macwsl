@@ -109,6 +109,7 @@ package final class WindowModel {
 
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private let makeSession: @MainActor (Profile) -> any TerminalSession
+    @ObservationIgnored private let mac: MacReach
     /// Set while a close question waits for the sessions' answers or for the user, so that a
     /// second ⌘W or close is ignored meanwhile.
     @ObservationIgnored private(set) var isAskingToClose = false
@@ -125,8 +126,10 @@ package final class WindowModel {
     ///   sessions; the app asks the session layer (`Profile.makeSession(localShell:)`).
     init(
         settingsStore: SettingsStore, distributions: any DistributionProvider,
+        mac: MacReach,
         makeSession: (@MainActor (Profile) -> any TerminalSession)? = nil
     ) {
+        self.mac = mac
         self.settingsStore = settingsStore
         self.distributions = distributions
         self.makeSession =
@@ -363,11 +366,13 @@ package final class WindowModel {
     // MARK: Panes
 
     private func makePane(profile: Profile) -> PaneController {
-        let pane = PaneController(profile: profile, session: newSession(of: profile))
+        let pane = PaneController(profile: profile, session: newSession(of: profile), mac: mac)
         pane.makeSession = { [weak self] profile in self?.newSession(of: profile) }
         pane.onCleanExit = { [weak self] id in self?.closePane(id, confirm: false) }
         pane.onFocus = { [weak self] id in self?.paneReceivedFocus(id) }
         pane.confirmPaste = { [weak self] text in self?.confirmPaste(text) ?? true }
+        pane.clipboardSetting = { [weak self] in self?.settings.clipboardWrite ?? .off }
+        pane.onQuestionEnd = { [weak self] in self?.focusSelectedTab() }
         pane.apply(
             TerminalAppearance(settings: effectiveSettings, fontSizeAdjustment: fontSizeAdjustment))
         panes[pane.id] = pane
@@ -493,6 +498,10 @@ package final class WindowModel {
     /// Tells the provider whether this window shows the distributions screen, which it does
     /// while the screen is the selected tab and the window is visible, until it closes.
     private func updateScreenVisibility() {
+        let shown = isWindowVisible && !isShutDown ? tabs.selectedTab?.splitTree?.panes ?? [] : []
+        for (id, pane) in panes where pane.isVisible != shown.contains(id) {
+            pane.isVisible.toggle()
+        }
         let shows = !isShutDown && isWindowVisible && tabs.selectedTab?.screen == .distributions
         guard shows != showsDistributions else { return }
         showsDistributions = shows
@@ -708,6 +717,7 @@ package final class WindowModel {
             settings: effectiveSettings, fontSizeAdjustment: fontSizeAdjustment)
         for pane in panes.values {
             pane.apply(appearance)
+            if settings.clipboardWrite == .on { pane.clipboard.isDeclined = false }
         }
         host?.chromeDidChange()
     }

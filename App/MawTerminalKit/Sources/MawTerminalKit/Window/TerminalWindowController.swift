@@ -16,7 +16,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate {
     var onNewWindow: (() -> Void)?
 
     init(settingsStore: SettingsStore, distributions: any DistributionProvider) {
-        model = WindowModel(settingsStore: settingsStore, distributions: distributions)
+        model = WindowModel(
+            settingsStore: settingsStore, distributions: distributions, mac: MacReach())
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],

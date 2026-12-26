@@ -19,6 +19,7 @@ import Testing
 
         let id = UUID()
         let displayName: String
+        var origin = SessionOrigin.mac
         weak var delegate: (any TerminalSessionDelegate)?
         let workingDirectory: String? = nil
         var isRunning = false
@@ -87,7 +88,7 @@ import Testing
     /// was asked for.
     func window(
         settings change: (inout Settings) -> Void = { _ in },
-        distributions: (any DistributionProvider)? = nil,
+        distributions: (any DistributionProvider)? = nil, mac: FakeMac = FakeMac(),
         make: @escaping (Profile) -> any TerminalSession = { FakeSession($0.name) }
     ) -> (WindowModel, FakeHost, () -> [Profile]) {
         let file = FileManager.default.temporaryDirectory
@@ -97,7 +98,9 @@ import Testing
         try? FileManager.default.removeItem(at: file)
         var asked: [Profile] = []
         let provider = distributions ?? FakeDaemonClient().provider()
-        let model = WindowModel(settingsStore: store, distributions: provider) {
+        let model = WindowModel(
+            settingsStore: store, distributions: provider, mac: mac.reach
+        ) {
             asked.append($0)
             return make($0)
         }
@@ -133,7 +136,9 @@ import Testing
         let (model, _, _) = window()
         defer { model.shutDown() }
         func panes(_ sessions: [FakeSession]) -> [PaneController] {
-            sessions.map { PaneController(profile: .localShell("/bin/sh"), session: $0) }
+            sessions.map {
+                PaneController(profile: .localShell("/bin/sh"), session: $0, mac: FakeMac().reach)
+            }
         }
         #expect(await WindowModel.runningDetail(of: panes([FakeSession("zsh")])) == nil)
         #expect(
@@ -284,7 +289,9 @@ import Testing
 
     @Test func quittingAsksAboutEveryPaneOnceTheyHaveAnswered() async {
         let panes = [
-            PaneController(profile: .localShell("/bin/sh"), session: FakeSession("Ubuntu-24.04")),
+            PaneController(
+                profile: .localShell("/bin/sh"), session: FakeSession("Ubuntu-24.04"),
+                mac: FakeMac().reach),
             PaneController(
                 profile: .localShell("/bin/sh"),
                 session: FakeSession(
@@ -292,7 +299,7 @@ import Testing
                     answer: .after(
                         .milliseconds(50),
                         .program(
-                            name: "sleep")))),
+                            name: "sleep"))), mac: FakeMac().reach),
         ]
         var questions: [MawTerminalKit.Confirmation] = []
         let quit = await WindowModel.confirmQuitting(
@@ -304,7 +311,10 @@ import Testing
         #expect(!quit)
         #expect(questions.map(\.message) == ["Quit maw?"])
         #expect(questions.first?.detail == "sleep is still running and will be ended.")
-        let idle = [PaneController(profile: .localShell("/bin/sh"), session: FakeSession("zsh"))]
+        let idle = [
+            PaneController(
+                profile: .localShell("/bin/sh"), session: FakeSession("zsh"), mac: FakeMac().reach)
+        ]
         #expect(await WindowModel.confirmQuitting({ idle }, ask: { _ in false }))
     }
 
@@ -312,7 +322,8 @@ import Testing
         var panes = [
             PaneController(
                 profile: .localShell("/bin/sh"),
-                session: FakeSession("zsh", answer: .now(.program(name: "top"))))
+                session: FakeSession("zsh", answer: .now(.program(name: "top"))),
+                mac: FakeMac().reach)
         ]
         var questions: [MawTerminalKit.Confirmation] = []
         let quit = await WindowModel.confirmQuitting(
@@ -323,7 +334,8 @@ import Testing
                     panes.append(
                         PaneController(
                             profile: .localShell("/bin/sh"),
-                            session: FakeSession("zsh", answer: .now(.program(name: "vim")))))
+                            session: FakeSession("zsh", answer: .now(.program(name: "vim"))),
+                            mac: FakeMac().reach))
                 }
                 return true
             })

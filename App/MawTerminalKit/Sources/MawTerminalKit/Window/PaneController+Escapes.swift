@@ -1,0 +1,153 @@
+import Foundation
+import MawProtocol
+
+/// The clipboard writes of a pane's session (OSC 52), from the request to the write.
+struct ClipboardWrites {
+    /// The question that lies over the pane, about exactly the text that Allow writes.
+    struct Question: Equatable {
+        /// How long it must have been visible before a click counts: the program chooses when
+        /// it appears, and can let it appear where the user is about to click.
+        static let quietTime = Duration.seconds(1)
+        static let previewLimit = 256
+
+        let text: String
+        /// Since when it has been visible, or `nil` while its tab or its window is not.
+        var visibleSince: ContinuousClock.Instant?
+        /// Whether the user has given it the keys, by a click on its text.
+        var takesKeys = false
+
+        /// The start of the text, made safe to show, and whether that is all of it.
+        var preview: (text: String, isWhole: Bool) {
+            (
+                DisplayableText.make(text, replacement: "?", byteLimit: Self.previewLimit),
+                text.utf8.count <= Self.previewLimit
+            )
+        }
+    }
+
+    /// The newest text whose first checks run; a newer write takes its place.
+    var checked: String?
+    var question: Question?
+    /// From Allow until the text is written.
+    var isWriting = false
+    /// After Don't Allow, until the session ends or the setting becomes `on`.
+    var isDeclined = false
+    /// The request to the daemon under way.
+    var request: Task<Void, Never>?
+}
+
+/// What a pane's program may do on the Mac with escape sequences
+/// (docs/decisions/0033-terminal-escape-policy.md).
+extension PaneController {
+    /// A program wrote `content` to the clipboard with OSC 52. While a question is open, and
+    /// from Allow until the write, another write is dropped: the user has not seen its text.
+    func writeRequested(_ content: Data) {
+        guard clipboard.question == nil, !clipboard.isWriting else { return }
+        if let refusal = ClipboardRules.copyRefusal([UInt8](content)) {
+            return refuseWrite(EscapeRefusal(refusal))
+        }
+        if let refusal = settingRefusal { return refuseWrite(refusal) }
+        let isChecking = clipboard.checked != nil
+        clipboard.checked = String(decoding: content, as: UTF8.self)
+        guard !isChecking else { return }
+        checkAccess { pane, refusal in
+            guard let text = pane.clipboard.checked else { return }
+            pane.clipboard.checked = nil
+            if let refusal = refusal ?? pane.settingRefusal {
+                pane.refuseWrite(refusal)
+            } else if pane.clipboardSetting() == .on {
+                pane.write(text)
+            } else {
+                pane.clipboard.question = ClipboardWrites.Question(
+                    text: text, visibleSince: pane.isVisible ? pane.mac.now() : nil)
+            }
+        }
+    }
+
+    /// Whether the question takes an answer now.
+    var takesAnswer: Bool {
+        guard let since = clipboard.question?.visibleSince else { return false }
+        return mac.now() - since >= ClipboardWrites.Question.quietTime
+    }
+
+    /// A click on the question's text gives it the keys, if it takes an answer.
+    func questionClicked() {
+        guard takesAnswer else { return }
+        onFocus?(id)
+        clipboard.question?.takesKeys = true
+    }
+
+    /// The user's answer. After Allow, the daemon is asked and the setting is read once more.
+    func answer(allow: Bool) {
+        guard takesAnswer, let text = clipboard.question?.text else { return }
+        endQuestion()
+        guard allow else {
+            clipboard.isDeclined = true
+            return showNotice("clipboard writes refused until this session ends")
+        }
+        clipboard.isWriting = true
+        checkAccess { pane, refusal in
+            pane.clipboard.isWriting = false
+            if let refusal = refusal ?? pane.settingRefusal {
+                pane.refuseWrite(refusal)
+            } else {
+                pane.write(text)
+            }
+        }
+    }
+
+    /// The session ended or was replaced: its question goes, and nothing is written for it.
+    func endClipboardWrites() {
+        clipboard.request?.cancel()
+        endQuestion()
+        clipboard = ClipboardWrites()
+    }
+
+    /// Takes the question away; if it had the keys, the terminal gets them again.
+    private func endQuestion() {
+        let hadKeys = clipboard.question?.takesKeys == true
+        clipboard.question = nil
+        if hadKeys { onQuestionEnd?() }
+    }
+
+    private var settingRefusal: EscapeRefusal? {
+        switch clipboardSetting() {
+        case .off: EscapeRefusal("clipboard writes are off in the settings")
+        case .ask where clipboard.isDeclined: EscapeRefusal("you did not allow it in this session")
+        case .ask, .on: nil
+        }
+    }
+
+    /// Goes on with the daemon's refusal, if any, unless the session has ended by then; in a
+    /// local pane, whose session the daemon's rules do not concern, at once.
+    private func checkAccess(_ next: @escaping @MainActor (PaneController, EscapeRefusal?) -> Void)
+    {
+        let origin = session.origin
+        guard origin != .mac else { return next(self, nil) }
+        clipboard.request = Task { [weak self, mac] in
+            var refusal: EscapeRefusal?
+            do throws(EscapeRefusal) {
+                _ = try await mac.share(for: origin)
+            } catch {
+                refusal = error
+            }
+            guard let self, !Task.isCancelled else { return }
+            next(self, refusal)
+        }
+    }
+
+    private func refuseWrite(_ refusal: EscapeRefusal) {
+        showNotice("clipboard not written: \(refusal.reason)")
+    }
+
+    private func write(_ text: String) {
+        guard mac.writeClipboard(text) else {
+            return refuseWrite(EscapeRefusal("macOS did not take it"))
+        }
+        showNotice(text.isEmpty ? "clipboard cleared" : "copied \(Self.bytes(of: text))")
+    }
+
+    static func bytes(of text: String) -> String {
+        text.utf8.count == 1 ? "1 byte" : "\(text.utf8.count) bytes"
+    }
+}

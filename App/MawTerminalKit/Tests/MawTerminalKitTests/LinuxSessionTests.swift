@@ -234,7 +234,8 @@ import os
         let session = LinuxSession(name: nil) { terminal, output in
             FakeCore(terminal: terminal, output: output, name: "Debian-13", foreground: .none)
         }
-        let pane = PaneController(profile: .defaultDistribution, session: session)
+        let pane = PaneController(
+            profile: .defaultDistribution, session: session, mac: FakeMac().reach)
         let changed = OSAllocatedUnfairLock(initialState: false)
         withObservationTracking {
             _ = pane.displayName

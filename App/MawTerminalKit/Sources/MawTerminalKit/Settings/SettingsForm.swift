@@ -23,7 +23,7 @@ public enum SettingsPage: String, Hashable, Sendable, CaseIterable {
 public struct SettingsForm: Sendable {
     public enum FieldID: Hashable, Sendable {
         case theme, fontFamily, fontSize, cursorShape, backgroundOpacity
-        case defaultProfile, localShell, showKeyHints, confirmClose, confirmQuit
+        case defaultProfile, localShell, clipboardWrite, showKeyHints, confirmClose, confirmQuit
     }
 
     public enum Kind: Hashable, Sendable {
@@ -90,6 +90,10 @@ public struct SettingsForm: Sendable {
                     id: .localShell, label: "local shell",
                     value: shell.isEmpty ? "login shell (\(Profile.userLoginShell()))" : shell,
                     kind: .text(shell)),
+                choice(
+                    .clipboardWrite, "programs write clipboard",
+                    ClipboardWriteSetting.allCases.map(\.rawValue),
+                    selected: settings.clipboardWrite.rawValue),
                 Field(
                     id: .showKeyHints, label: "show key hints",
                     value: settings.showKeyHints ? "on" : "off", kind: .toggle),
@@ -155,6 +159,8 @@ public struct SettingsForm: Sendable {
         case .defaultProfile:
             settings.defaultProfile =
                 profiles.first { $0.paletteName == option }?.id ?? settings.defaultProfile
+        case .clipboardWrite:
+            settings.clipboardWrite = ClipboardWriteSetting(rawValue: option) ?? .ask
         case .confirmClose: settings.confirmCloseWithRunningProcess = index == 0
         case .confirmQuit: settings.confirmQuitWithRunningProcess = index == 0
         default: break

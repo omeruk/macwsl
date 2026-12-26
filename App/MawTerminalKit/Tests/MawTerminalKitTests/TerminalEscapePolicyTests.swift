@@ -33,14 +33,16 @@ import Testing
 
     @Test func titleWithRightToLeftOverrideIsFiltered() {
         let session = PaneControllerTests.IdleSession()
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: session)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: session, mac: FakeMac().reach)
         pane.session(session, didChangeTitle: Self.hostile)
         Self.expectShownSafely(pane.title)
     }
 
     @Test func workingDirectoryWithControlCharactersIsFiltered() {
         let session = PaneControllerTests.IdleSession()
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: session)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: session, mac: FakeMac().reach)
         pane.session(session, didChangeWorkingDirectory: Self.hostileDirectory)
         Self.expectShownSafely(pane.workingDirectory, as: Self.shownDirectory)
     }
@@ -49,7 +51,8 @@ import Testing
     /// end, in whole scalars and without a mark.
     @Test func aLongDirectoryKeepsTheFolderThatTheTabNames() {
         let session = PaneControllerTests.IdleSession()
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: session)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: session, mac: FakeMac().reach)
         let folders = "/home/user/" + String(repeating: "deep-folder-name/", count: 16)
         pane.session(session, didChangeWorkingDirectory: folders + "current")
         #expect(pane.workingDirectory == String((folders + "current").suffix(256)))
@@ -65,7 +68,8 @@ import Testing
     @Test func programNameWithFormatCharactersIsFiltered() async {
         let session = WindowModelTests.FakeSession(
             "Ubuntu-24.04", answer: .now(.program(name: Self.hostile)))
-        let pane = PaneController(profile: .localShell("/bin/sh"), session: session)
+        let pane = PaneController(
+            profile: .localShell("/bin/sh"), session: session, mac: FakeMac().reach)
         let detail = await WindowModel.runningDetail(of: [pane])
         #expect(detail == "\(Self.shown) is still running and will be ended.")
     }

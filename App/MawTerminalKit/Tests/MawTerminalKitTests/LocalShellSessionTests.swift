@@ -335,7 +335,8 @@ import Testing
     @Test func theExitStatusReachesThePane() async throws {
         let pane = PaneController(
             profile: .localShell("/bin/sh"),
-            session: LocalShellSession(shell: "/bin/sh", startDirectory: "/tmp"))
+            session: LocalShellSession(shell: "/bin/sh", startDirectory: "/tmp"),
+            mac: FakeMac().reach)
         pane.startIfNeeded()
         pane.send("exit 3\n")
         #expect(await waitUntil(seconds: 5) { pane.termination != nil })
@@ -411,7 +412,8 @@ import Testing
     @Test func aShellThatCannotBeExecutedReachesThePaneAsOnMain() async {
         // Not executable: refused before the start, with the suggestion, as main does.
         let refused = PaneController(
-            profile: .localShell("/etc/hosts"), session: LocalShellSession(shell: "/etc/hosts"))
+            profile: .localShell("/etc/hosts"), session: LocalShellSession(shell: "/etc/hosts"),
+            mac: FakeMac().reach)
         refused.startIfNeeded()
         #expect(refused.failure == .programNotFound(path: "/etc/hosts"))
         let text = await paneText(refused, contains: "Choose another shell")
@@ -426,7 +428,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: file) }
         #expect(chmod(file.path, 0o755) == 0)
         let pane = PaneController(
-            profile: .localShell(file.path), session: LocalShellSession(shell: file.path))
+            profile: .localShell(file.path), session: LocalShellSession(shell: file.path),
+            mac: FakeMac().reach)
         pane.startIfNeeded()
         let reason = "\(file.path) could not be executed: \(String(cString: strerror(ENOEXEC)))"
         #expect(pane.failure == .startFailed(reason: reason))
@@ -463,7 +466,8 @@ import Testing
     @Test func showsAMissingShellsPathWithoutControlCharacters() async {
         let shell = "/nonexistent/\u{1B}]0;title\u{07}\u{1B}[2Jshell\u{9B}\u{202E}"
         let pane = PaneController(
-            profile: .localShell(shell), session: LocalShellSession(shell: shell))
+            profile: .localShell(shell), session: LocalShellSession(shell: shell),
+            mac: FakeMac().reach)
         pane.startIfNeeded()
         #expect(pane.failure == .programNotFound(path: shell))
         let description = pane.failure?.errorDescription ?? ""
@@ -537,7 +541,8 @@ import Testing
         try Data("not a program\n".utf8).write(to: file)
         #expect(chmod(file.path, 0o755) == 0)
         let pane = PaneController(
-            profile: .localShell(file.path), session: LocalShellSession(shell: file.path))
+            profile: .localShell(file.path), session: LocalShellSession(shell: file.path),
+            mac: FakeMac().reach)
         pane.startIfNeeded()
         let shown = directory.path + "/sh?[31mell"
         let reason = "\(shown) could not be executed: \(String(cString: strerror(ENOEXEC)))"

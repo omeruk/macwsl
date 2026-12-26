@@ -131,6 +131,11 @@ code signing requirement
   given or left at its default, and any daemon without it refuses the request, so the installed
   daemon never pauses a machine. A client of the test daemon could already stop the machine
   (`terminate`); a pause keeps its state, and the daemon resumes it even if the client leaves.
+- **`macAccess` (interface version 18).** The terminal app asks whether a distribution may use
+  the Mac now ([decision record 0033](decisions/0033-terminal-escape-policy.md)). The answer shows
+  the distribution's interop switch, whether the screen is locked, and what the machine shares,
+  which every process of the same user can find out without the daemon. The request changes
+  nothing, starts no machine, and keeps none running.
 - Every message carries the interface version, which is checked before the body is decoded.
   Bodies are JSON decoded into fixed types; a malformed body fails the request.
 - Phase 13 adds the team identifier to the requirement, which only Apple's certificate chain

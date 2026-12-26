@@ -53,6 +53,10 @@ final class PaneController {
     @ObservationIgnored var onFocus: ((PaneID) -> Void)?
     /// Asks before pasting several lines. Returns whether to paste.
     @ObservationIgnored var confirmPaste: ((String) -> Bool)?
+    /// The setting for clipboard writes, read for each step of one.
+    @ObservationIgnored var clipboardSetting: () -> ClipboardWriteSetting = { .ask }
+    /// Called when a question that had the keys goes, so that the terminal gets them again.
+    @ObservationIgnored var onQuestionEnd: (() -> Void)?
     /// Makes the session that Enter starts after the offer of a new session.
     @ObservationIgnored var makeSession: ((Profile) -> (any TerminalSession)?)?
 
@@ -61,13 +65,29 @@ final class PaneController {
     @ObservationIgnored var onSessionStarted: (() -> Void)?
     @ObservationIgnored private var hasOutput = false
 
+    @ObservationIgnored let mac: MacReach
+    var clipboard = ClipboardWrites()
+    /// What the pane's border says for a short time about a clipboard write.
+    private(set) var notice: String?
+    @ObservationIgnored private var noticeEnd: Task<Void, Never>?
+    /// Whether the pane is on screen: its tab is selected, and its window is visible.
+    @ObservationIgnored var isVisible = false {
+        didSet {
+            clipboard.question?.visibleSince = isVisible ? mac.now() : nil
+            clipboard.question?.takesKeys = false
+        }
+    }
+
     @ObservationIgnored private var appearance: TerminalAppearance?
     @ObservationIgnored private var started = false
     /// Whether the pane shows `[↩ new session]`, so that Enter starts one.
     @ObservationIgnored private(set) var offersNewSession = false
 
-    init(id: PaneID = PaneID(), profile: Profile, session: any TerminalSession) {
+    init(
+        id: PaneID = PaneID(), profile: Profile, session: any TerminalSession, mac: MacReach
+    ) {
         self.id = id
+        self.mac = mac
         self.profile = profile
         self.session = session
         terminalView = MawTerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 400))
@@ -101,6 +121,7 @@ final class PaneController {
     /// Replaces the session with `replacement` and starts it in the same view, keeping the
     /// scrollback.
     private func replaceSession(with replacement: any TerminalSession) {
+        endClipboardWrites()
         session.delegate = nil
         session.terminate()
         session = replacement
@@ -171,7 +192,18 @@ final class PaneController {
     }
 
     func terminate() {
+        endClipboardWrites()
         session.terminate()
+    }
+
+    /// Shows `text`, made safe to show, on the pane's border for a short time.
+    func showNotice(_ text: String) {
+        notice = ReportedText.shown(text)
+        noticeEnd?.cancel()
+        noticeEnd = Task {
+            await mac.noticeTime()
+            if !Task.isCancelled { notice = nil }
+        }
     }
 }
 
@@ -193,6 +225,7 @@ extension PaneController: TerminalSessionDelegate {
     }
 
     func session(_ session: any TerminalSession, didFailWith error: TerminalSessionError) {
+        endClipboardWrites()
         show(error)
     }
 
@@ -211,6 +244,7 @@ extension PaneController: TerminalSessionDelegate {
     }
 
     func session(_ session: any TerminalSession, didTerminateWith status: TerminationStatus) {
+        endClipboardWrites()
         termination = status
         if status == .exited(0) {
             onCleanExit?(id)
@@ -261,9 +295,7 @@ extension PaneController: @preconcurrency TerminalViewDelegate {
     }
 
     func clipboardCopy(source: TerminalView, content: Data) {
-        guard let text = String(data: content, encoding: .utf8) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        writeRequested(content)
     }
 
     func clipboardRead(source: TerminalView) -> Data? {

@@ -19,6 +19,7 @@ import Testing
         settings.backgroundOpacity = 0.8
         settings.defaultProfile = "local"
         settings.localShell = "/bin/bash"
+        settings.clipboardWrite = .off
         settings.showKeyHints = false
         settings.confirmCloseWithRunningProcess = false
         settings.confirmQuitWithRunningProcess = false
