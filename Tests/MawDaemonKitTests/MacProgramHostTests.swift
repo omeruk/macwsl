@@ -397,11 +397,11 @@ enum MacProgramHostTests {
         }
 
         /// A process's exit, watched through kqueue (`EVFILT_PROC`, `NOTE_EXIT`) from the moment
-        /// it is made; a process that has exited already counts as exited.
+        /// it is made; a process that has exited already counts as exited, then and later.
         final class ProcessExit {
             let pid: pid_t
             private let queue: Int32
-            private let gone: Bool
+            private var gone: Bool
 
             init(_ pid: pid_t) {
                 self.pid = pid
@@ -427,7 +427,10 @@ enum MacProgramHostTests {
                         tv_nsec: Int(left.components.attoseconds / 1_000_000_000))
                     var event = kevent()
                     let count = kevent(queue, nil, 0, &event, 1, &timeout)
-                    if count > 0 { return true }
+                    if count > 0 {
+                        gone = true  // The queue tells it once only.
+                        return true
+                    }
                     if count == 0 || errno != EINTR { return false }
                 }
             }
@@ -1240,6 +1243,24 @@ enum MacProgramHostTests {
             #expect(shell.job.wait(within: Self.patience), "the job was not ended")
             let elapsed = ContinuousClock.now - ended
             #expect(elapsed >= grace, "the job was ended after \(elapsed)")
+        }
+
+        /// A closed tab: `mac` passes the SIGHUP on, and the shell ends at it by itself. The daemon
+        /// then has nothing left to end, and a job that ignores the signal goes on, as in Linux.
+        @Test func leavesAShellsJobAloneWhenTheShellEndsByItself() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, endGrace: .zero, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let shell = try ShellWithAJob(
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " "),
+                on: agent)
+            try agent.send(.macSignal(id: 1, signal: .hup))
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(!shell.job.wait(within: .milliseconds(1)), "the job was ended")
         }
 
         /// The daemon exits while it still waits for a shell's job that ignores SIGHUP, as at a
