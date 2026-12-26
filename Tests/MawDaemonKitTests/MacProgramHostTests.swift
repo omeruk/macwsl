@@ -339,14 +339,19 @@ enum MacProgramHostTests {
             /// Waits for the line `pid <number>` that a program writes with `echo pid $$ >&3`,
             /// and watches that process's exit, or `nil` after `limit`.
             func watchProcess(within limit: Duration) -> ProcessExit? {
+                number(after: "pid ", within: limit).map { ProcessExit(pid_t($0)) }
+            }
+
+            /// Waits for a line of `text` and a number, or `nil` after `limit`.
+            func number(after text: String, within limit: Duration) -> Int? {
                 let deadline = ContinuousClock.now + limit
                 while true {
-                    let text = String(decoding: received, as: UTF8.self)
-                    if let start = text.range(of: "pid "),
-                        let end = text[start.upperBound...].firstIndex(of: "\n"),
-                        let pid = pid_t(text[start.upperBound..<end])
+                    let lines = String(decoding: received, as: UTF8.self)
+                    if let start = lines.range(of: text),
+                        let end = lines[start.upperBound...].firstIndex(of: "\n"),
+                        let number = Int(lines[start.upperBound..<end])
                     {
-                        return ProcessExit(pid)
+                        return number
                     }
                     guard let count = readSome(until: deadline), count > 0 else { return nil }
                 }
@@ -560,6 +565,33 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
+        /// A program whose output waits for its reader when it goes on with `command`: it writes
+        /// numbered lines until its pipe has taken none for half a second, and tells `pipe` how
+        /// many bytes it wrote. No fixed number would do: macOS gives a new pipe 512 bytes
+        /// instead of 64 KiB while the Mac's pipes hold 16 MiB, and a program that has more to
+        /// write than the pipe and the stream take waits for good.
+        static func fillingItsOutput(_ pipe: ProgramPipe, then command: String) -> [String] {
+            let writer = """
+                use Fcntl; fcntl(STDOUT, F_SETFL, O_WRONLY | O_NONBLOCK);
+                while ($refused < 50 && $n < 1000000) {
+                    $lines .= ++$i . "\\n" while length $lines < 500;
+                    if ($w = syswrite(STDOUT, $lines)) {
+                        $n += $w; $refused = 0; substr($lines, 0, $w) = "";
+                    } else { $refused++; select(undef, undef, undef, 0.01) }
+                }
+                open(PIPE, ">&=3"); syswrite(PIPE, "wrote $n\\n");
+                """
+            return [
+                "/bin/sh", "-c", "exec 3>\"$0\"; /usr/bin/perl -e \"$1\"; \(command)", pipe.path,
+                writer,
+            ]
+        }
+
+        /// The first `count` bytes that such a program writes.
+        static func numberedLines(_ count: Int) -> [UInt8] {
+            Array((1...max(1, count)).lazy.flatMap { "\($0)\n".utf8 }.prefix(count))
+        }
+
         /// Interop is switched off while a program's output waits for its reader, as in
         /// `mac yes | less`. The program is reaped before the grace for its output has passed;
         /// its exit is still reported and logged, because the client in Linux waits for it.
@@ -573,19 +605,17 @@ enum MacProgramHostTests {
             let program = LastingProgram()
             defer { program.end() }
             let pipe = try ProgramPipe()
-            // More than the stream's sockets hold, and less than they and the pipe hold together.
-            let script =
-                "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; exec "
-                + program.arguments.joined(separator: " ")
-            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script, pipe.path])))
+            let arguments = Self.fillingItsOutput(
+                pipe, then: "exec " + program.arguments.joined(separator: " "))
+            try agent.send(.macStart(Self.start(arguments)))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
             }
             let streams = try agent.dial(nonces)
             #expect(try agent.next() == .macStarted(id: 1))
-            try #require(
-                pipe.wait(for: "written", within: Self.patience),
+            _ = try #require(
+                pipe.number(after: "wrote ", within: Self.patience),
                 "the program did not write its output")
             enabled.lock.withLock { enabled.on = false }
             await host.switchedOff()
@@ -828,12 +858,13 @@ enum MacProgramHostTests {
             let host = Self.host(agent, activity: activity)
             await host.start()
             defer { Task { await host.stop() } }
-            // More than the stream's sockets hold, and less than they and the pipe hold together.
-            let streams = try Self.begin(Self.start(["/usr/bin/seq", "1", "8000"]), on: agent)
+            let pipe = try ProgramPipe()
+            let streams = try Self.begin(
+                Self.start(Self.fillingItsOutput(pipe, then: "exit 0")), on: agent)
+            let written = try #require(pipe.number(after: "wrote ", within: Self.patience))
             #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
             for await isBusy in activity.changes where !isBusy { break }
-            let expected = (1...8000).map { "\($0)\n" }.joined()
-            #expect(try String(decoding: Self.drain(streams[1]), as: UTF8.self) == expected)
+            #expect(try Self.drain(streams[1]) == Self.numberedLines(written))
         }
 
         /// What a child in the program's own process group writes at the SIGHUP that follows the
@@ -876,27 +907,22 @@ enum MacProgramHostTests {
             let program = LastingProgram()
             defer { program.end() }
             // Each leaves output that waits for its reader, as in the test before.
-            func start(_ script: String) throws -> [OwnedDescriptor] {
+            func start(_ script: String) throws -> (streams: [OwnedDescriptor], written: Int) {
                 let pipe = try ProgramPipe()
-                let output = "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; "
-                try agent.send(
-                    .macStart(Self.start(["/bin/sh", "-c", output + script, pipe.path])))
-                guard case .macAccepted(1, let nonces) = try agent.next() else {
-                    Issue.record("expected macAccepted")
-                    return []
-                }
-                let streams = try agent.dial(nonces)
-                #expect(try agent.next() == .macStarted(id: 1))
-                try #require(pipe.wait(for: "written", within: Self.patience))
-                return streams
+                let streams = try Self.begin(
+                    Self.start(Self.fillingItsOutput(pipe, then: script)), on: agent)
+                return (
+                    streams, try #require(pipe.number(after: "wrote ", within: Self.patience))
+                )
             }
-            let first = try start("exit 3")
+            let (first, written) = try start("exit 3")
             #expect(try agent.next() == .macExited(id: 1, exit: .code(3)))
             for await isBusy in activity.changes where !isBusy { break }
-            let second = try start("exec " + program.arguments.joined(separator: " "))
+            let second = try start("exec " + program.arguments.joined(separator: " ")).streams
             // Its input, its output, and its error output.
             try #require(first.count == 3 && second.count == 3)
-            #expect(try Self.readOutput(first[1]) { _ in false }.bytes.count == 40_000)
+            #expect(
+                try Self.readOutput(first[1]) { _ in false }.bytes == Self.numberedLines(written))
             let ended = ContinuousClock.now
             program.end()
             guard case .macExited(1, .signal) = try agent.next() else {
