@@ -736,5 +736,6 @@ only. A shell ends at once, so the job in its foreground, a group of its own, go
 - **The groups' IDs.** During that wait, the ID of the shell's group is free. A group that one look
   finds empty therefore gets no further signal, from the daemon or the guard (`GroupsToEnd`).
 - **The daemon's exit.** A machine often stops sooner, and the daemon may then exit. The guard
-  therefore gets a record of each process of the job, since the job's leader may end before the
-  others, and ends the job's group if the daemon exits. No signal waits for the guard.
+  therefore gets a record of each process that the job has at the SIGHUP, since its leader may end
+  first, and then ends the group that each of them is in. A process that the job starts later goes
+  on if all of those have ended. No signal waits for the guard.

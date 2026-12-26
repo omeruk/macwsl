@@ -307,15 +307,15 @@ from `main`.
   - **Seen:** In terminal mode the monitor (decision record 0025, decision 12) reaps the
     program at once, but the daemon passes the signals that the guest forwards to the
     program's process group until it has reaped the monitor, up to 2 seconds later with a shell's
-    job; until then it also refuses a restarted agent's request with that number. `finish` sends
-    its SIGHUP and, after the grace, its SIGKILL only to the groups that still have a member
-    (`GroupsToEnd`), so it no longer signals an empty group's ID; a
+    job. Until then it also refuses, as malformed, a request of a restarted agent that has the
+    program's number. `finish` sends its SIGHUP and, after the grace, its SIGKILL only to the
+    groups that still have a member (`GroupsToEnd`), so it no longer signals an empty group's ID; a
     group whose ID another process took between that check and each signal would still
     receive it, since the check does not tell the groups apart. A process that took the ID
     and leads its own group would receive such a signal; macOS assigns IDs in order up to
     99,999, so this needs that many starts within the window, and it reaches only the
     owner's processes. Pull request #41's code review found it.
-  - **Phase:** 12b. The monitor could keep the program unreaped until the daemon releases it.
+  - **Phase:** 12b. A monitor that reaps when the daemon says so; a host that numbers per channel.
 - **The agent keeps a refused `mac` client after a failed dial-back.**
   - **Seen:** In `Sources/MawAgentKit/InteropServer.swift`, `dial(_:for:id:)`, when a
     connection to the host fails, and `handle(_:)`, when no thread can be started for that dial

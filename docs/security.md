@@ -1043,8 +1043,7 @@ Since phase 09, a process in a running distribution can start a program on the M
 - **The end.** A Mac program receives SIGHUP, and SIGKILL 2 seconds later, when its guest
   process ends, when its machine stops however it stops, when the switch is turned off, and
   when the daemon exits. So does the job in the foreground of a shell that still runs then
-  (`letsAShellsJobSaveItsWorkAfterTheShellHasGone`,
-  `endsAShellsJobWhenTheDaemonExitsDuringTheGrace`). It gets SIGHUP, but no SIGKILL, if the daemon
+  (`endsAShellsJobWhenTheDaemonExitsDuringTheGrace`). It gets SIGHUP, but no SIGKILL, if the daemon
   crashes, or if the shell ends first at the SIGHUP that `mac` passes on, as when a tab is closed:
   a job that ignores SIGHUP then goes on, as in Linux. What remains of the program's process
   group when it exits ends in the same way,
