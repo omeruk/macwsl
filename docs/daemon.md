@@ -236,7 +236,8 @@ their security in docs/security.md, "Mac programs from Linux").
   is once each output stream's `streamEnd` is written, or 250 ms after the exit. A stop is
   reported as `macStopped`; in terminal mode the monitor, which never stops itself, tells it
   through a pipe of its own.
-- **The end.** SIGHUP to what remains of the program's process group, SIGKILL 2 seconds later, then
+- **The end.** SIGHUP to what remains of the program's process group and, while the program runs,
+  to the job in its terminal's foreground; SIGKILL 2 seconds later to each that has not ended; then
   the daemon's child is reaped. Without a terminal, that is the program, a zombie until then, so
   that its group's ID cannot be reused; in terminal mode it is the monitor, which has reaped the
   program at once. Then the host ends the output streams: the relay of a pipe delivers what the
@@ -258,7 +259,8 @@ their security in docs/security.md, "Mac programs from Linux").
   with a pipe from the daemon as its standard input and `/dev/null` as its standard output and
   error, and no other descriptor of the daemon's. The daemon writes the process ID and the start
   time of each program, and in terminal mode of its monitor, to the pipe as they start, and the ID
-  again once they have been reaped. When the pipe ends, because the daemon exited in any way, a
+  again once they have been reaped, and the same for each process of a shell's job while the host
+  waits for that job to end. When the pipe ends, because the daemon exited in any way, a
   crash included, the guard sends SIGHUP to the process group of each whose start time still
   matches, SIGKILL 2 seconds later, and exits. The SIGKILL ends a monitor that another process has
   stopped, or whose program the guard may not signal, as one that runs as root through `sudo`: at

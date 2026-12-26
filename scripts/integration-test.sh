@@ -22,12 +22,13 @@
 # Before the tests, the script installs a test distribution under a name of its own
 # (maw-it-<run>-shared), which the tests use; tests that install more use the same prefix. On
 # exit it removes every distribution with that prefix. The test daemon's image cache starts as
-# an APFS clone of the verified images in ~/Library/Caches/maw/images, so that only a run
+# a copy of the verified images in ~/Library/Caches/maw/images, so that only a run
 # without a cached image downloads it; a downloaded image is cloned back for the next run.
 #
 # The test daemon shares the owner's state.json, which names the default distribution, and tests
 # change the default. The script saves the file before the tests and puts it back on exit, also
-# when a test fails or the run is interrupted: the same bytes, or no file if there was none.
+# when a test fails or the run is interrupted: the same bytes and permissions with new dates, or
+# no file if there was none.
 #
 # On exit the script also checks that nothing the run started outlives it: the test daemon, a
 # `mawd debug-boot`, a virtual machine's process, or a test distribution. Virtual machine
@@ -290,6 +291,33 @@ check_no_mac_directories() {
     fi
 }
 
+# Copies the file $1 to $2 with its mode, but with new dates, the creation date included:
+# every night, macOS deletes the files in the temporary folder that are older than 3 days, also
+# during a run. `cp -p` and `cp -c` keep every old date, and `touch` keeps the creation date.
+copy_with_new_dates() {
+    cp "$1" "$2" && chmod "$(stat -L -f %Mp%Lp "$1")" "$2"
+}
+
+# Saves state.json, or notes that there is none.
+save_state_file() {
+    if [ -f "$state_file" ]; then
+        copy_with_new_dates "$state_file" "$state_saved"
+        state_before=present
+    else
+        state_before=absent
+    fi
+}
+
+# Fills the test daemon's image cache with the verified images.
+copy_images() {
+    mkdir -p "$image_cache"
+    for image in "$owner_cache"/*.tar.gz; do
+        if [ -f "$image" ]; then
+            copy_with_new_dates "$image" "$image_cache/$(basename "$image")"
+        fi
+    done
+}
+
 # Puts state.json back as it was before the run, through a rename, so that the daemons never
 # read a partial file. Does nothing if the run ended before it was saved. Returns non-zero if
 # the file could not be put back.
@@ -396,21 +424,11 @@ cleanup() {
     fi
     exit "$exit_status"
 }
-if [ -f "$state_file" ]; then
-    cp -p "$state_file" "$state_saved"
-    state_before=present
-else
-    state_before=absent
-fi
+save_state_file
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-mkdir -p "$image_cache"
-for image in "$owner_cache"/*.tar.gz; do
-    if [ -f "$image" ]; then
-        cp -c "$image" "$image_cache/"
-    fi
-done
+copy_images
 
 # --force: a test daemon left running by an earlier run is replaced even if its guests are
 # busy; the forced stops of the run's end serve the same purpose.

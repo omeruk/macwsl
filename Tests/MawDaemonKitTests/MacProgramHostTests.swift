@@ -322,6 +322,27 @@ enum MacProgramHostTests {
                 unlink(path)
             }
 
+            /// Writes a line into the FIFO, for a program that reads it.
+            func write(_ line: String) throws {
+                try writeAll(Array("\(line)\n".utf8), to: keeper)
+            }
+
+            /// Fills the FIFO, so that the next write to it waits for its reader.
+            func fill() {
+                while Darwin.write(keeper, "\n", 1) == 1 {}
+            }
+
+            /// A guard that is this FIFO: the test reads what the daemon tells it.
+            var guardLink: MacProgramGuardLink {
+                MacProgramGuardLink(launch: { [path] in
+                    let writer = open(path, O_WRONLY | O_CLOEXEC)
+                    return writer >= 0 ? OwnedDescriptor(writer) : nil
+                })
+            }
+
+            /// What has arrived.
+            var text: String { String(decoding: received, as: UTF8.self) }
+
             /// Whether `text` arrived within `limit`.
             func wait(for text: String, within limit: Duration) -> Bool {
                 let deadline = ContinuousClock.now + limit
@@ -334,14 +355,19 @@ enum MacProgramHostTests {
             /// Waits for the line `pid <number>` that a program writes with `echo pid $$ >&3`,
             /// and watches that process's exit, or `nil` after `limit`.
             func watchProcess(within limit: Duration) -> ProcessExit? {
+                number(after: "pid ", within: limit).map { ProcessExit(pid_t($0)) }
+            }
+
+            /// Waits for a line of `text` and a number, or `nil` after `limit`.
+            func number(after text: String, within limit: Duration) -> Int? {
                 let deadline = ContinuousClock.now + limit
                 while true {
-                    let text = String(decoding: received, as: UTF8.self)
-                    if let start = text.range(of: "pid "),
-                        let end = text[start.upperBound...].firstIndex(of: "\n"),
-                        let pid = pid_t(text[start.upperBound..<end])
+                    let lines = String(decoding: received, as: UTF8.self)
+                    if let start = lines.range(of: text),
+                        let end = lines[start.upperBound...].firstIndex(of: "\n"),
+                        let number = Int(lines[start.upperBound..<end])
                     {
-                        return ProcessExit(pid)
+                        return number
                     }
                     guard let count = readSome(until: deadline), count > 0 else { return nil }
                 }
@@ -371,11 +397,11 @@ enum MacProgramHostTests {
         }
 
         /// A process's exit, watched through kqueue (`EVFILT_PROC`, `NOTE_EXIT`) from the moment
-        /// it is made; a process that has exited already counts as exited.
+        /// it is made; a process that has exited already counts as exited, then and later.
         final class ProcessExit {
             let pid: pid_t
             private let queue: Int32
-            private let gone: Bool
+            private var gone: Bool
 
             init(_ pid: pid_t) {
                 self.pid = pid
@@ -401,7 +427,10 @@ enum MacProgramHostTests {
                         tv_nsec: Int(left.components.attoseconds / 1_000_000_000))
                     var event = kevent()
                     let count = kevent(queue, nil, 0, &event, 1, &timeout)
-                    if count > 0 { return true }
+                    if count > 0 {
+                        gone = true  // The queue tells it once only.
+                        return true
+                    }
                     if count == 0 || errno != EINTR { return false }
                 }
             }
@@ -555,6 +584,33 @@ enum MacProgramHostTests {
             withExtendedLifetime(streams) {}
         }
 
+        /// A program whose output waits for its reader when it goes on with `command`: it writes
+        /// numbered lines until its pipe has taken none for half a second, and tells `pipe` how
+        /// many bytes it wrote. No fixed number would do: macOS gives a new pipe 512 bytes
+        /// instead of 64 KiB while the Mac's pipes hold 16 MiB, and a program that has more to
+        /// write than the pipe and the stream take waits for good.
+        static func fillingItsOutput(_ pipe: ProgramPipe, then command: String) -> [String] {
+            let writer = """
+                use Fcntl; fcntl(STDOUT, F_SETFL, O_WRONLY | O_NONBLOCK);
+                while ($refused < 50 && $n < 1000000) {
+                    $lines .= ++$i . "\\n" while length $lines < 500;
+                    if ($w = syswrite(STDOUT, $lines)) {
+                        $n += $w; $refused = 0; substr($lines, 0, $w) = "";
+                    } else { $refused++; select(undef, undef, undef, 0.01) }
+                }
+                open(PIPE, ">&=3"); syswrite(PIPE, "wrote $n\\n");
+                """
+            return [
+                "/bin/sh", "-c", "exec 3>\"$0\"; /usr/bin/perl -e \"$1\"; \(command)", pipe.path,
+                writer,
+            ]
+        }
+
+        /// The first `count` bytes that such a program writes.
+        static func numberedLines(_ count: Int) -> [UInt8] {
+            Array((1...max(1, count)).lazy.flatMap { "\($0)\n".utf8 }.prefix(count))
+        }
+
         /// Interop is switched off while a program's output waits for its reader, as in
         /// `mac yes | less`. The program is reaped before the grace for its output has passed;
         /// its exit is still reported and logged, because the client in Linux waits for it.
@@ -568,19 +624,17 @@ enum MacProgramHostTests {
             let program = LastingProgram()
             defer { program.end() }
             let pipe = try ProgramPipe()
-            // More than the stream's sockets hold, and less than they and the pipe hold together.
-            let script =
-                "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; exec "
-                + program.arguments.joined(separator: " ")
-            try agent.send(.macStart(Self.start(["/bin/sh", "-c", script, pipe.path])))
+            let arguments = Self.fillingItsOutput(
+                pipe, then: "exec " + program.arguments.joined(separator: " "))
+            try agent.send(.macStart(Self.start(arguments)))
             guard case .macAccepted(1, let nonces) = try agent.next() else {
                 Issue.record("expected macAccepted")
                 return
             }
             let streams = try agent.dial(nonces)
             #expect(try agent.next() == .macStarted(id: 1))
-            try #require(
-                pipe.wait(for: "written", within: Self.patience),
+            _ = try #require(
+                pipe.number(after: "wrote ", within: Self.patience),
                 "the program did not write its output")
             enabled.lock.withLock { enabled.on = false }
             await host.switchedOff()
@@ -823,12 +877,13 @@ enum MacProgramHostTests {
             let host = Self.host(agent, activity: activity)
             await host.start()
             defer { Task { await host.stop() } }
-            // More than the stream's sockets hold, and less than they and the pipe hold together.
-            let streams = try Self.begin(Self.start(["/usr/bin/seq", "1", "8000"]), on: agent)
+            let pipe = try ProgramPipe()
+            let streams = try Self.begin(
+                Self.start(Self.fillingItsOutput(pipe, then: "exit 0")), on: agent)
+            let written = try #require(pipe.number(after: "wrote ", within: Self.patience))
             #expect(try agent.next() == .macExited(id: 1, exit: .code(0)))
             for await isBusy in activity.changes where !isBusy { break }
-            let expected = (1...8000).map { "\($0)\n" }.joined()
-            #expect(try String(decoding: Self.drain(streams[1]), as: UTF8.self) == expected)
+            #expect(try Self.drain(streams[1]) == Self.numberedLines(written))
         }
 
         /// What a child in the program's own process group writes at the SIGHUP that follows the
@@ -871,27 +926,22 @@ enum MacProgramHostTests {
             let program = LastingProgram()
             defer { program.end() }
             // Each leaves output that waits for its reader, as in the test before.
-            func start(_ script: String) throws -> [OwnedDescriptor] {
+            func start(_ script: String) throws -> (streams: [OwnedDescriptor], written: Int) {
                 let pipe = try ProgramPipe()
-                let output = "exec 3>\"$0\"; head -c 40000 /dev/zero; echo written >&3; "
-                try agent.send(
-                    .macStart(Self.start(["/bin/sh", "-c", output + script, pipe.path])))
-                guard case .macAccepted(1, let nonces) = try agent.next() else {
-                    Issue.record("expected macAccepted")
-                    return []
-                }
-                let streams = try agent.dial(nonces)
-                #expect(try agent.next() == .macStarted(id: 1))
-                try #require(pipe.wait(for: "written", within: Self.patience))
-                return streams
+                let streams = try Self.begin(
+                    Self.start(Self.fillingItsOutput(pipe, then: script)), on: agent)
+                return (
+                    streams, try #require(pipe.number(after: "wrote ", within: Self.patience))
+                )
             }
-            let first = try start("exit 3")
+            let (first, written) = try start("exit 3")
             #expect(try agent.next() == .macExited(id: 1, exit: .code(3)))
             for await isBusy in activity.changes where !isBusy { break }
-            let second = try start("exec " + program.arguments.joined(separator: " "))
+            let second = try start("exec " + program.arguments.joined(separator: " ")).streams
             // Its input, its output, and its error output.
             try #require(first.count == 3 && second.count == 3)
-            #expect(try Self.readOutput(first[1]) { _ in false }.bytes.count == 40_000)
+            #expect(
+                try Self.readOutput(first[1]) { _ in false }.bytes == Self.numberedLines(written))
             let ended = ContinuousClock.now
             program.end()
             guard case .macExited(1, .signal) = try agent.next() else {
@@ -1097,6 +1147,177 @@ enum MacProgramHostTests {
             let exit = try #require(pipe.watchProcess(within: Self.patience))
             try agent.send(.macEnd(id: 1))
             #expect(exit.wait(within: .seconds(5)), "the foreground job was not ended")
+        }
+
+        /// A shell in a terminal whose job, `/bin/sh` with a script, holds the foreground in a
+        /// process group of its own, as at an interactive shell's prompt. The shell ends at SIGHUP.
+        final class ShellWithAJob {
+            /// The job's descriptor 3, where the script first says `pid $$`.
+            let pipe: ProgramPipe
+            /// The process of the job that wrote that line: its group's leader or another member.
+            let job: ProcessExit
+
+            /// Returns once the job runs. `script` gets the pipe's path as `$1`, then `arguments`.
+            init(_ script: String, _ arguments: [String] = [], on agent: FakeAgent) throws {
+                pipe = try ProgramPipe()
+                let shell = ["/bin/sh", "-c", "set -m; /bin/sh -c \"$@\"; :", "shell"]
+                let start = MacProgramHostTests.Load.inATerminal(
+                    shell + ["exec 3>\"$1\"; \(script)", "job", pipe.path] + arguments)
+                streams = try MacProgramHostTests.Load.begin(start, on: agent)
+                job = try #require(pipe.watchProcess(within: MacProgramHostTests.Load.patience))
+            }
+            private let streams: [OwnedDescriptor]
+
+            /// The guest process ends, as when a tab is closed, and the shell ends at the SIGHUP.
+            func end(on agent: FakeAgent) throws {
+                try agent.send(.macEnd(id: 1))
+                #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            }
+
+            /// Nothing that a test started outlives it, also when it fails.
+            deinit {
+                let group = getpgid(job.pid)
+                if !job.wait(within: .milliseconds(1)), group > 1 { killpg(group, SIGKILL) }
+            }
+        }
+
+        /// A shell ends at SIGHUP at once, but its job may need longer to save its work: it has
+        /// the whole grace. The job answers the signal, waits until the shell has gone and the
+        /// test has said so, and then writes a file that takes it longer than the daemon's next
+        /// look. It ignores a second SIGHUP, which macOS sends when the monitor ends. `wait` lets
+        /// the shell act on the signal at once, whenever it comes. The guard knows the job for as
+        /// long as the daemon waits for it, and not longer.
+        @Test func letsAShellsJobSaveItsWorkAfterTheShellHasGone() async throws {
+            var ends: [Int32] = [-1, -1]
+            try #require(maw_pipe(&ends) == 0)
+            _ = maw_suppress_sigpipe(ends[1])
+            let writer = ends[1]
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(
+                agent, programGuard: MacProgramGuardLink(launch: { OwnedDescriptor(writer) }),
+                endGrace: .seconds(3600), activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let answers = try ProgramPipe()
+            let file = FileManager.default.temporaryDirectory
+                .appending(path: "maw-saved-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let program = LastingProgram()
+            defer { program.end() }
+            let shell = try ShellWithAJob(
+                "exec 4<\"$2\"; trap 'trap \"\" HUP; echo hung up >&3; read word <&4; "
+                    + "seq 1 999999 > \"$3\"; echo saved >&3; exit' HUP; echo pid $$ >&3; "
+                    + program.arguments.joined(separator: " ") + " & wait",
+                [answers.path, file.path(percentEncoded: false)], on: agent)
+            try shell.end(on: agent)
+            try #require(shell.pipe.wait(for: "hung up", within: Self.patience))
+            try answers.write("go on")
+            #expect(
+                shell.pipe.wait(for: "saved", within: Self.patience),
+                "the job was ended while it saved its work")
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            #expect(saved.utf8.count == 6_888_888 && saved.hasSuffix("\n999999\n"))
+            for await isBusy in activity.changes where !isBusy { break }
+            let lines = MacProgramGuardTests().drain(ends[0]).split(separator: "\n")
+                .map { $0.split(separator: " ") }
+            let added = lines.filter { $0[0] == "add" }.map { $0[1] }
+            #expect(added.contains("\(shell.job.pid)"))
+            #expect(Set(added) == Set(lines.filter { $0[0] == "remove" }.map { $0[1] }))
+        }
+
+        /// A shell's job that ignores SIGHUP gets SIGKILL, but only after the grace, although the
+        /// shell has gone at once.
+        @Test func endsAShellsJobThatIgnoresTheHangUpAfterTheGrace() async throws {
+            let agent = FakeAgent()
+            let grace = Duration.seconds(1)
+            let host = Self.host(agent, endGrace: grace)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let shell = try ShellWithAJob(
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " "),
+                on: agent)
+            let ended = ContinuousClock.now
+            try shell.end(on: agent)
+            #expect(shell.job.wait(within: Self.patience), "the job was not ended")
+            let elapsed = ContinuousClock.now - ended
+            #expect(elapsed >= grace, "the job was ended after \(elapsed)")
+        }
+
+        /// A closed tab: `mac` passes the SIGHUP on, and the shell ends at it by itself. The daemon
+        /// then has nothing left to end, and a job that ignores the signal goes on, as in Linux.
+        @Test func leavesAShellsJobAloneWhenTheShellEndsByItself() async throws {
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, endGrace: .zero, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let shell = try ShellWithAJob(
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " "),
+                on: agent)
+            try agent.send(.macSignal(id: 1, signal: .hup))
+            #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            for await isBusy in activity.changes where !isBusy { break }
+            #expect(!shell.job.wait(within: .milliseconds(1)), "the job was ended")
+        }
+
+        /// The daemon exits while it still waits for a shell's job that ignores SIGHUP, as at a
+        /// clean stop, whose machines often stop within the grace. The guard then ends the job,
+        /// also when the job's leader has ended at the SIGHUP and only another process of the job
+        /// ignores it, as with a script that runs a server.
+        @Test(arguments: ["the leader", "another member"])
+        func endsAShellsJobWhenTheDaemonExitsDuringTheGrace(_ ignoring: String) async throws {
+            let lines = try ProgramPipe()
+            let link = lines.guardLink
+            let agent = FakeAgent()
+            let host = Self.host(agent, programGuard: link, endGrace: .seconds(3600))
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let ignores =
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " ")
+            let shell = try ShellWithAJob(
+                ignoring == "the leader"
+                    ? ignores
+                    : "/bin/sh -c \"\(ignores.replacingOccurrences(of: "$", with: "\\$"))\" & wait",
+                on: agent)
+            try shell.end(on: agent)
+            #expect(
+                lines.wait(for: "add \(shell.job.pid) ", within: Self.patience),
+                "the guard did not hear of the process")
+            link.close()
+            var ends: [Int32] = [-1, -1]
+            try #require(maw_pipe(&ends) == 0)
+            try writeAll(Array(lines.text.utf8), to: ends[1])
+            close(ends[1])
+            MacProgramGuard.run(input: ends[0], grace: .milliseconds(200))
+            close(ends[0])
+            #expect(shell.job.wait(within: Self.patience), "the job outlived the daemon")
+        }
+
+        /// A guard that does not read, as one that another process has stopped, holds back neither
+        /// the SIGHUP nor the SIGKILL of a shell and its job.
+        @Test func endsAShellsJobAlthoughTheGuardDoesNotRead() async throws {
+            let lines = try ProgramPipe()
+            let link = lines.guardLink
+            let agent = FakeAgent()
+            let activity = MachineActivity()
+            let host = Self.host(agent, programGuard: link, activity: activity)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let shell = try ShellWithAJob(
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " "),
+                on: agent)
+            lines.fill()
+            try shell.end(on: agent)
+            #expect(shell.job.wait(within: Self.patience), "the job was not ended")
+            // Once the guard reads again, the program is reaped.
+            #expect(lines.wait(for: "remove ", within: Self.patience))
+            for await isBusy in activity.changes where !isBusy { break }
+            link.close()
         }
 
         /// A program that closes its terminal and goes on running: the terminal still echoes a

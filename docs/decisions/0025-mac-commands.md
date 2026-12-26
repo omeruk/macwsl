@@ -349,8 +349,9 @@ belong to pull request B and are recorded in decision record 0026.
       `mac sh -c 'sleep 100 &'`, unlike on Linux, where they would go on.
     - **The guest process's end**, when the client ends or its connection to the agent
       closes: the agent sends `macEnd`, and the daemon sends SIGHUP to the process group, and
-      in terminal mode to the terminal's foreground process group, and SIGKILL 2 seconds
-      later.
+      in terminal mode to the terminal's foreground process group, as that of a shell's job, and
+      SIGKILL 2 seconds later to each that has not ended by then ("Correction of 2026-12-26"). When
+      a tab is closed, `mac` passes SIGHUP on first; a shell that ends at it has ended by itself.
     - **The machine's stop**, however it stops, the agent's restart, and the end of the
       channel: the same, for every Mac program of that machine. The stop does not wait for the
       2 seconds.
@@ -365,7 +366,8 @@ belong to pull request B and are recorded in decision record 0026.
       its own, with a pipe as its standard input and `/dev/null` as its standard output and
       error, and no other descriptor of the daemon's. The daemon writes to the pipe the process ID
       and the start time of each Mac program, and in terminal mode of its monitor, as they start,
-      and the ID again once they have been reaped. When the pipe reaches its end, because the daemon
+      and the ID again once they have been reaped; likewise each process of a shell's job, while
+      the daemon waits for that job to end. When the pipe reaches its end, because the daemon
       exited in any way, the guard checks each recorded process's start time in the kernel's process
       table (`sysctl` `KERN_PROC_PID`), sends SIGHUP to its process group, and SIGKILL 2 seconds
       later, then exits. It ignores SIGTERM, SIGINT, and SIGHUP. If it ends while the daemon runs,
@@ -724,3 +726,16 @@ now leave the daemon's list once it has been reaped; before, a later guard was s
 **Not corrected:** a program that macOS holds at its start for a privacy question keeps copies of
 the daemon's descriptors until the answer (docs/known-limitations.md, "Accepted trade-offs"). No
 test may cause such a question, so no test could fail before a correction.
+
+## Correction of 2026-12-26
+
+**A shell's job lost what it was saving.** After SIGHUP, the daemon waited for the program's group
+only. A shell ends at once, so the job in its foreground, a group of its own, got SIGKILL about
+50 ms later. The daemon now waits for each group that got SIGHUP, at most the 2 seconds.
+
+- **The groups' IDs.** During that wait, the ID of the shell's group is free. A group that one look
+  finds empty therefore gets no further signal, from the daemon or the guard (`GroupsToEnd`).
+- **The daemon's exit.** A machine often stops sooner, and the daemon may then exit. The guard
+  therefore gets a record of each process that the job has at the SIGHUP, since its leader may end
+  first, and then ends the group that each of them is in. A process that the job starts later goes
+  on if all of those have ended. No signal waits for the guard.

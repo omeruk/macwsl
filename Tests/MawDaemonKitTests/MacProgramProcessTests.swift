@@ -600,7 +600,7 @@ func awaitExit(
         process.send(.stop)
         #expect(await stops.wait { stops.count.withLock { $0 } == 1 })
         kill(process.pid, SIGTERM)
-        #expect(await stops.wait { MacProgramProcess.groupsWithMembers([process.pid]).isEmpty })
+        #expect(await stops.wait { MacProgramProcess.members(ofGroup: process.pid) == [] })
         Task { await process.finish(grace: .seconds(30)) }
         let ended = await stops.wait { stops.exit.withLock { $0 } != nil }
         // Ended by the test, so that the monitor does not outlive it.
@@ -608,6 +608,19 @@ func awaitExit(
         #expect(ended, "the end was not seen in 1,000 looks")
         #expect(stops.exit.withLock { $0 } == .signaled(.term, macNumber: SIGTERM))
         await process.finish(grace: .zero)
+    }
+
+    /// The daemon and the guard wait between SIGHUP and SIGKILL, and the ID of a group that has
+    /// ended meanwhile is free. A group that was empty at one look and has a member again at a
+    /// later one is another program's, and gets no signal. One that cannot be listed stays.
+    @Test func neverSignalsAGroupThatWasOnceEmpty() {
+        var left = GroupsToEnd(groups: [10, 20, 30])
+        left.look { [10: [11], 20: []][$0] }
+        #expect(left.groups == [10, 30])
+        left.look { [$0 + 1] }
+        #expect(left.groups == [10, 30])
+        left.look { $0 == 10 ? [] : [31] }
+        #expect(left.groups == [30])
     }
 
     @Test func endsWhatRemainsOfTheProcessGroupAfterTheProgramExits() async throws {
@@ -648,8 +661,8 @@ func awaitExit(
         #expect(kill(process.pid, 0) != 0)
     }
 
-    /// `finish` sends SIGHUP, and after the grace SIGKILL, only to the groups that
-    /// `groupsWithMembers` returns, which this test checks with real groups. In terminal mode the
+    /// `finish` sends SIGHUP, and after the grace SIGKILL, only to the groups that `GroupsToEnd`
+    /// still has after a look, which this test checks with real groups. In terminal mode the
     /// monitor reaps the program, so once the program has exited its group is empty and its ID
     /// free, and the group is left out; a group that still has a member, as the terminal's
     /// foreground group may, is kept. When nothing has yet seen the monitor end, `finish` then
@@ -685,7 +698,9 @@ func awaitExit(
                 }
             }
         }
-        #expect(MacProgramProcess.groupsWithMembers([process.pid, other]) == [process.pid, other])
+        var groups = GroupsToEnd(groups: [process.pid, other])
+        groups.look()
+        #expect(groups.groups == [process.pid, other])
         process.send(.term)
         // The monitor's end, read without `waitForExit`, so that `hasExited` stays false, as it
         // is when `finish` comes before the daemon's wait has seen the end. The status is read
@@ -704,7 +719,8 @@ func awaitExit(
         #expect(!process.hasExited)
         // The monitor has ended, so it has reaped the program, which nothing else had joined.
         #expect(MacProgramProcess.members(ofGroup: process.pid) == [])
-        #expect(MacProgramProcess.groupsWithMembers([process.pid, other]) == [other])
+        groups.look()
+        #expect(groups.groups == [other])
         // A grace far longer than any delay of the test: `finish` signals nothing and returns
         // without waiting for it.
         let started = ContinuousClock.now
@@ -981,6 +997,45 @@ func awaitExit(
         let text = drain(readers.all[1])
         #expect(text.contains("add \(first.pid) "))
         #expect(text.contains("add \(second.pid) "))
+    }
+
+    /// The guard gets a record of each process of a job that runs in the program's session, also
+    /// once the job's leader has ended, but of none in another session: a group's ID could name
+    /// another program's group by then. A record of any of them ends the group: here of a member
+    /// whose leader has gone, or of a leader that has exited and is not reaped yet.
+    @Test(arguments: ["member", "leader"])
+    func recordsAJobsProcessesAndEndsTheGroupByOne(_ last: String) async throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(maw_pipe(&ends) == 0)
+        let writer = ends[1]
+        let link = MacProgramGuardLink(launch: { OwnedDescriptor(writer) })
+        try #require(link.ensureRunning())
+        let tests = MacProgramProcessTests()
+        let program = MacProgramHostTests.Load.LastingProgram()
+        defer { program.end() }
+        let leader = try tests.spawnIntoGroup(0, program.arguments)
+        let member = try tests.spawnIntoGroup(leader, program.arguments)
+        #expect(link.add(membersOf: leader, inSession: .max).isEmpty)
+        #expect(Set(link.add(membersOf: leader, inSession: getsid(0))) == [leader, member])
+        kill(leader, SIGKILL)
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(leader), &info, WEXITED | WNOWAIT) < 0, errno == EINTR {}
+        #expect(link.add(membersOf: leader, inSession: getsid(0)) == [member])
+        if last == "member" {
+            guard case .ended = await tests.reap(leader, within: .seconds(10)) else {
+                Issue.record("the leader was not reaped")
+                return
+            }
+        }
+        link.remove(last == "member" ? leader : member)
+        link.close()
+        #expect(MacProgramGuard.run(input: ends[0], grace: .seconds(10)) == 1)
+        close(ends[0])
+        guard case .ended = await tests.reap(member, within: .seconds(10)) else {
+            Issue.record("the member was not ended")
+            return
+        }
+        if last == "leader" { _ = await tests.reap(leader, within: .seconds(10)) }
     }
 
     /// Runs the guard on a thread of the test process instead of in `mawd`.

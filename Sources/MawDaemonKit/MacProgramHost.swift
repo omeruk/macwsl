@@ -762,7 +762,7 @@
         private static func finish(
             _ process: MacProgramProcess, grace: Duration, _ programGuard: MacProgramGuardLink
         ) async {
-            await process.finish(grace: grace)
+            await process.finish(grace: grace, programGuard: programGuard)
             let recorded = Set([process.pid, process.child])
             await runOnDedicatedThread { recorded.forEach(programGuard.remove) }
         }
