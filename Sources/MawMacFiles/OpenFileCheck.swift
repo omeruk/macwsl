@@ -44,12 +44,10 @@
                 return .failure(
                     OpenRefusal(.openFailed, "the Mac's home directory cannot be resolved"))
             }
-            guard let resolved = Self.realPath(macPath) else {
-                let error = errno
-                if error == ENOENT || error == ENOTDIR {
-                    return .failure(OpenRefusal(.openNotFound))
-                }
-                return .failure(OpenRefusal(.openFailed, String(cString: strerror(error))))
+            let resolved: String
+            switch Self.resolve(macPath) {
+            case .success(let path): resolved = path
+            case .failure(let refusal): return .failure(refusal)
             }
             // Every file of the Mac is below a home directory that is the root.
             guard realHome != "/", MacPath.names(of: resolved, below: realHome) != nil else {
@@ -59,6 +57,27 @@
             guard share.contains(realPath: resolved, realHome: realHome) else {
                 return .failure(OpenRefusal(.notShared, MacShareScope.foldersReason))
             }
+            return Self.examine(resolved, inspect: inspect)
+        }
+
+        /// The item to open for a path of the Mac, which may lie anywhere on it, or why not. The
+        /// terminal app checks a link of a pane with the Mac's own shell with it
+        /// (docs/decisions/0033-terminal-escape-policy.md).
+        public static func check(macPath: String) -> Result<OpenItem, OpenRefusal> {
+            resolve(macPath).flatMap { examine($0, inspect: attributes) }
+        }
+
+        private static func resolve(_ path: String) -> Result<String, OpenRefusal> {
+            if let resolved = realPath(path) { return .success(resolved) }
+            let error = errno
+            if error == ENOENT || error == ENOTDIR { return .failure(OpenRefusal(.openNotFound)) }
+            return .failure(OpenRefusal(.openFailed, String(cString: strerror(error))))
+        }
+
+        /// Examines the file at `resolved`, a path without links, as the file it opened.
+        private static func examine(_ resolved: String, inspect: Inspection)
+            -> Result<OpenItem, OpenRefusal>
+        {
             var descriptor: Int32 = -1
             let error = maw_openat(
                 AT_FDCWD, resolved, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, &descriptor)
@@ -75,7 +94,7 @@
                 return .failure(OpenRefusal(kind: kind))
             }
             // The open file must still be at the path that was checked.
-            guard Self.currentPath(descriptor) == resolved else {
+            guard currentPath(descriptor) == resolved else {
                 return .failure(OpenRefusal(.openFailed, "the file was moved while it was checked"))
             }
             return .success(.file(resolved, isDirectory: attributes.kind == .directory))
