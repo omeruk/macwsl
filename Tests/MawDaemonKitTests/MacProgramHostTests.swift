@@ -322,6 +322,11 @@ enum MacProgramHostTests {
                 unlink(path)
             }
 
+            /// Writes a line into the FIFO, for a program that reads it.
+            func write(_ line: String) throws {
+                try writeAll(Array("\(line)\n".utf8), to: keeper)
+            }
+
             /// Whether `text` arrived within `limit`.
             func wait(for text: String, within limit: Duration) -> Bool {
                 let deadline = ContinuousClock.now + limit
@@ -1097,6 +1102,85 @@ enum MacProgramHostTests {
             let exit = try #require(pipe.watchProcess(within: Self.patience))
             try agent.send(.macEnd(id: 1))
             #expect(exit.wait(within: .seconds(5)), "the foreground job was not ended")
+        }
+
+        /// A shell in a terminal whose job, `/bin/sh` with a script, holds the foreground in a
+        /// process group of its own, as at an interactive shell's prompt. The shell ends at SIGHUP.
+        final class ShellWithAJob {
+            /// The job's descriptor 3, where the script first says `pid $$`.
+            let pipe: ProgramPipe
+            /// The job, which is its group's leader.
+            let job: ProcessExit
+
+            /// Returns once the job runs. `script` gets the pipe's path as `$1`, then `arguments`.
+            init(_ script: String, _ arguments: [String] = [], on agent: FakeAgent) throws {
+                pipe = try ProgramPipe()
+                let shell = ["/bin/sh", "-c", "set -m; /bin/sh -c \"$@\"; :", "shell"]
+                let start = MacProgramHostTests.Load.inATerminal(
+                    shell + ["exec 3>\"$1\"; \(script)", "job", pipe.path] + arguments)
+                streams = try MacProgramHostTests.Load.begin(start, on: agent)
+                job = try #require(pipe.watchProcess(within: MacProgramHostTests.Load.patience))
+            }
+            private let streams: [OwnedDescriptor]
+
+            /// The guest process ends, as when a tab is closed, and the shell ends at the SIGHUP.
+            func end(on agent: FakeAgent) throws {
+                try agent.send(.macEnd(id: 1))
+                #expect(try agent.next() == .macExited(id: 1, exit: .signal(.hup)))
+            }
+
+            /// Nothing that a test started outlives it, also when it fails.
+            deinit { if !job.wait(within: .milliseconds(1)) { killpg(job.pid, SIGKILL) } }
+        }
+
+        /// A shell ends at SIGHUP at once, but its job may need longer to save its work: it has
+        /// the whole grace. The job answers the signal, waits until the shell has gone and the
+        /// test has said so, and then writes a file that takes it longer than the daemon's next
+        /// look. It ignores a second SIGHUP, which macOS sends when the monitor ends. `wait` lets
+        /// the shell act on the signal at once, whenever it comes.
+        @Test func letsAShellsJobSaveItsWorkAfterTheShellHasGone() async throws {
+            let agent = FakeAgent()
+            let host = Self.host(agent, endGrace: .seconds(3600))
+            await host.start()
+            defer { Task { await host.stop() } }
+            let answers = try ProgramPipe()
+            let file = FileManager.default.temporaryDirectory
+                .appending(path: "maw-saved-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let program = LastingProgram()
+            defer { program.end() }
+            let shell = try ShellWithAJob(
+                "exec 4<\"$2\"; trap 'trap \"\" HUP; echo hung up >&3; read word <&4; "
+                    + "seq 1 999999 > \"$3\"; echo saved >&3; exit' HUP; echo pid $$ >&3; "
+                    + program.arguments.joined(separator: " ") + " & wait",
+                [answers.path, file.path(percentEncoded: false)], on: agent)
+            try shell.end(on: agent)
+            try #require(shell.pipe.wait(for: "hung up", within: Self.patience))
+            try answers.write("go on")
+            #expect(
+                shell.pipe.wait(for: "saved", within: Self.patience),
+                "the job was ended while it saved its work")
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            #expect(saved.utf8.count == 6_888_888 && saved.hasSuffix("\n999999\n"))
+        }
+
+        /// A shell's job that ignores SIGHUP gets SIGKILL, but only after the grace, although the
+        /// shell has gone at once.
+        @Test func endsAShellsJobThatIgnoresTheHangUpAfterTheGrace() async throws {
+            let agent = FakeAgent()
+            let grace = Duration.seconds(1)
+            let host = Self.host(agent, endGrace: grace)
+            await host.start()
+            defer { Task { await host.stop() } }
+            let program = LastingProgram()
+            let shell = try ShellWithAJob(
+                "trap '' HUP; echo pid $$ >&3; exec " + program.arguments.joined(separator: " "),
+                on: agent)
+            let ended = ContinuousClock.now
+            try shell.end(on: agent)
+            #expect(shell.job.wait(within: Self.patience), "the job was not ended")
+            let elapsed = ContinuousClock.now - ended
+            #expect(elapsed >= grace, "the job was ended after \(elapsed)")
         }
 
         /// A program that closes its terminal and goes on running: the terminal still echoes a
