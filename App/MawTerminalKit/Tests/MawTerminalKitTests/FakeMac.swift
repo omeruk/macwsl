@@ -1,5 +1,8 @@
+import Foundation
 import MawCore
+import MawProtocol
 import MawXPC
+import os
 
 @testable import MawTerminalKit
 
@@ -17,16 +20,31 @@ final class FakeMac {
     /// The texts written to the clipboard, in order.
     private(set) var written: [String] = []
     var takesTheText = true
+    /// The items opened, in order.
+    private(set) var opened: [OpenItem] = []
+    /// macOS's reason why it opens nothing, if it does not.
+    var openFailure: String?
+    /// For each check of a file, whether it ran on the main thread.
+    let checksOnTheMainThread = OSAllocatedUnfairLock(initialState: [Bool]())
     /// The time that the pane reads; a test moves it.
     var now = ContinuousClock.now
     private var notices: [AsyncStream<Void>.Continuation] = []
 
     var reach: MacReach {
-        MacReach(
+        let examine = MacReach().examine
+        return MacReach(
             access: { [self] name async throws(MawError) in try await access(of: name).get() },
             writeClipboard: { [self] text in
                 if takesTheText { written.append(text) }
                 return takesTheText
+            },
+            examine: { [checksOnTheMainThread] path, share in
+                checksOnTheMainThread.withLock { $0.append(pthread_main_np() != 0) }
+                return examine(path, share)
+            },
+            open: { [self] item in
+                if openFailure == nil { opened.append(item) }
+                return openFailure
             },
             now: { [self] in now },
             noticeTime: { [self] in

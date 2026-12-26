@@ -150,4 +150,33 @@ extension PaneController {
     static func bytes(of text: String) -> String {
         text.utf8.count == 1 ? "1 byte" : "\(text.utf8.count) bytes"
     }
+
+    // MARK: Links
+
+    /// The user clicked `link`. It is checked, asked about, and checked again by the rules of the
+    /// session in which it was clicked; until that ends, another click does nothing.
+    func linkClicked(_ link: String) {
+        guard opening == nil else { return }
+        let origin = session.origin
+        opening = Task {
+            if let refusal = await open(link, from: origin) {
+                showNotice("link not opened: \(refusal)")
+            }
+            opening = nil
+        }
+    }
+
+    /// Returns why the link was not opened, or `nil`, also when the user cancelled.
+    private func open(_ link: String, from origin: SessionOrigin) async -> String? {
+        do throws(EscapeRefusal) {
+            let item = try await mac.item(for: link, from: origin)
+            guard await confirmLink?(item) ?? false else { return nil }
+            guard try await mac.item(for: link, from: origin) == item else {
+                return "it leads to another file now"
+            }
+            return await mac.open(item)
+        } catch {
+            return error.reason
+        }
+    }
 }

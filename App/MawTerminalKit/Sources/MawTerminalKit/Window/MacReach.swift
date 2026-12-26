@@ -1,10 +1,11 @@
 import AppKit
 import MawClient
 import MawCore
+import MawMacFiles
 import MawProtocol
 import MawXPC
 
-/// Why a clipboard write of a pane's program is refused, as the pane's border says it.
+/// Why a pane's clipboard write or link is refused, as the pane's border says it.
 struct EscapeRefusal: Error, Equatable {
     var reason: String
 
@@ -30,6 +31,9 @@ struct EscapeRefusal: Error, Equatable {
 /// What the escape sequences of a pane can reach on the Mac, and by which rules
 /// (docs/decisions/0033-terminal-escape-policy.md). Tests replace each part.
 struct MacReach: Sendable {
+    /// The longest link that is opened, in bytes of the form in which it would be opened.
+    static let maximumLinkSize = 2_048
+
     /// Asks the daemon whether a distribution may use the Mac now.
     var access: @Sendable (DistroName) async throws(MawError) -> MacAccess = {
         name async throws(MawError) in
@@ -42,6 +46,22 @@ struct MacReach: Sendable {
         NSPasteboard.general.clearContents()
         return text.isEmpty || NSPasteboard.general.setString(text, forType: .string)
     }
+    /// Checks a path of Linux under a share, or else one of the Mac, as `xdg-open`'s are.
+    var examine: @Sendable (String, MacShareScope?) -> Result<OpenItem, OpenRefusal> = {
+        path, share in
+        share.map { OpenFileCheck(share: $0).check(guestPath: path) }
+            ?? OpenFileCheck.check(macPath: path)
+    }
+    /// Opens a checked item. Returns macOS's reason if it did not.
+    var open: @MainActor @Sendable (OpenItem) async -> String? = { item in
+        guard let url = item.location else { return "the URL is not valid" }
+        do {
+            _ = try await NSWorkspace.shared.open(url, configuration: .init())
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
     var now: @MainActor @Sendable () -> ContinuousClock.Instant = { .now }
     /// Returns once a notice has been shown long enough.
     var noticeTime: @MainActor @Sendable () async -> Void = {
@@ -53,15 +73,68 @@ struct MacReach: Sendable {
     func share(for origin: SessionOrigin) async throws(EscapeRefusal) -> MacShareScope? {
         guard case .distribution(let name) = origin else { return nil }
         guard let name else { throw EscapeRefusal("the distribution has not opened yet") }
-        let answer: MacAccess
-        do throws(MawError) {
-            answer = try await access(name)
-        } catch {
-            throw EscapeRefusal("maw's daemon could not be asked")
-        }
-        switch answer {
+        switch try? await access(name) {
         case .allowed(let home, let folders): return MacShareScope(home: home, folders: folders)
         case .refused(let refusal): throw EscapeRefusal(refusal)
+        case nil: throw EscapeRefusal("maw's daemon could not be asked")
+        }
+    }
+
+    /// What `link` opens by the rules of `origin`, after every check.
+    func item(for link: String, from origin: SessionOrigin) async throws(EscapeRefusal) -> OpenItem
+    {
+        let target: OpenTarget
+        do throws(OpenTarget.Problem) {
+            target = try OpenTarget.classify(link)
+        } catch {
+            throw EscapeRefusal(error.localizedDescription)
+        }
+        let share = try await share(for: origin)
+        let item: OpenItem
+        switch target {
+        case .url(let text):
+            // `URL` percent-encodes what a URL may not contain: the question shows what opens.
+            guard let url = URL(string: text) else { throw EscapeRefusal("the URL is not valid") }
+            item = .url(url.absoluteString)
+        case .path(let given):
+            let path = share == nil ? (given as NSString).expandingTildeInPath : given
+            guard path.hasPrefix("/") else { throw EscapeRefusal("only absolute paths are opened") }
+            // macOS can hold the opening of a file, for example while it asks the user.
+            switch await runOnDedicatedThread({ file(path, in: share) }) {
+            case .success(let checked): item = checked
+            case .failure(let refusal): throw EscapeRefusal(refusal.localizedDescription)
+            }
+        }
+        guard item.name.utf8.count <= Self.maximumLinkSize else {
+            throw EscapeRefusal("it is longer than \(Self.maximumLinkSize) bytes")
+        }
+        return item
+    }
+
+    /// Examines `path`. If no file has the whole name, a line number at its end, such as `:12` or
+    /// `:12:4`, is left out.
+    private func file(_ path: String, in share: MacShareScope?) -> Result<OpenItem, OpenRefusal> {
+        let result = examine(path, share)
+        guard case .failure(let refusal) = result, refusal.refusal == .openNotFound,
+            let number = path.range(of: ":[0-9]+(:[0-9]+)?$", options: .regularExpression)
+        else { return result }
+        return examine(String(path[..<number.lowerBound]), share)
+    }
+}
+
+extension OpenItem {
+    /// The URL, or the file's full path on the Mac.
+    var name: String {
+        switch self {
+        case .url(let url): url
+        case .file(let path, _): path
+        }
+    }
+
+    var location: URL? {
+        switch self {
+        case .url(let url): URL(string: url)
+        case .file(let path, let isDirectory): URL(fileURLWithPath: path, isDirectory: isDirectory)
         }
     }
 }

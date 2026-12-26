@@ -56,6 +56,6 @@ the guest agent is built. The rules are of two kinds:
   result is the same; a refused executable costs these reads too.
 - The terminal app can apply the daemon's rules by importing `MawCore`, `MawProtocol`, and
   `MawMacFiles`. For a link in a Linux pane, whose path is under `/mnt/mac`, nothing is copied:
-  `OpenFileCheck.check(guestPath:)` is public. A link in a local pane names a Mac path, and no
-  public function checks one yet. WP-01's second pull request is the first to need such a
-  function, and adds it.
+  `OpenFileCheck.check(guestPath:)` is public. A link in a local pane names a Mac path, which
+  `OpenFileCheck.check(macPath:)` checks since WP-01's second pull request
+  ([0033](0033-terminal-escape-policy.md)).

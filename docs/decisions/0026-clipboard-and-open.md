@@ -385,6 +385,8 @@ on 2026-12-04. The only macOS prompt was the "App Background Activity" notice af
   limits protect the owner from programs that pass what they did not choose to `xdg-open` or
   `pbpaste`, such as a link in a document or a terminal; they are no boundary against the
   distribution's own root or default user ([docs/security.md](../security.md)).
+- The terminal app holds the clipboard writes (OSC 52) and the links of a pane's program to the
+  same rules, and asks the owner as well ([0033](0033-terminal-escape-policy.md)).
 - Between the checks on the open file and Launch Services' open, a guest that replaces a
   component of the path could have a refused type opened; it gains nothing that `mac open` does
   not give it.

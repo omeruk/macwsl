@@ -132,12 +132,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate {
 
 extension TerminalWindowController: WindowHost {
     func confirm(_ confirmation: Confirmation) async -> Bool {
-        guard let window else { return true }
-        let alert = NSAlert()
-        alert.messageText = confirmation.message
-        alert.informativeText = confirmation.detail
-        alert.addButton(withTitle: confirmation.confirmTitle)
-        alert.addButton(withTitle: "Cancel")
+        guard let window else { return false }
+        let alert = Self.alert(for: confirmation)
         if window.attachedSheet != nil {
             return alert.runModal() == .alertFirstButtonReturn
         }
@@ -147,6 +143,36 @@ extension TerminalWindowController: WindowHost {
             }
         }
         return response == .alertFirstButtonReturn
+    }
+
+    static func alert(for confirmation: Confirmation) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = confirmation.message
+        alert.informativeText = confirmation.detail
+        alert.accessoryView = confirmation.text.map(scrollingText)
+        alert.addButton(withTitle: confirmation.confirmTitle)
+        alert.addButton(withTitle: "Cancel")
+        return alert
+    }
+
+    /// `text` in a box of a fixed size, which scrolls, so that the buttons stay on the screen.
+    private static func scrollingText(_ text: String) -> NSScrollView {
+        let box = NSTextView.scrollableTextView()
+        box.frame = NSRect(x: 0, y: 0, width: 380, height: 90)
+        box.borderType = .bezelBorder
+        if let view = box.documentView as? NSTextView {
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byCharWrapping
+            view.textStorage?.setAttributedString(
+                NSAttributedString(
+                    string: text,
+                    attributes: [
+                        .paragraphStyle: style, .foregroundColor: NSColor.textColor,
+                        .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                    ]))
+            view.isEditable = false
+        }
+        return box
     }
 
     func report(failure message: String, detail: String) {

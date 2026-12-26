@@ -1,5 +1,6 @@
 import AppKit
 import MawClient
+import MawProtocol
 import Observation
 import SwiftTerm
 
@@ -53,6 +54,8 @@ final class PaneController {
     @ObservationIgnored var onFocus: ((PaneID) -> Void)?
     /// Asks before pasting several lines. Returns whether to paste.
     @ObservationIgnored var confirmPaste: ((String) -> Bool)?
+    /// Asks before a link opens. Returns whether to open it.
+    @ObservationIgnored var confirmLink: ((OpenItem) async -> Bool)?
     /// The setting for clipboard writes, read for each step of one.
     @ObservationIgnored var clipboardSetting: () -> ClipboardWriteSetting = { .ask }
     /// Called when a question that had the keys goes, so that the terminal gets them again.
@@ -67,7 +70,9 @@ final class PaneController {
 
     @ObservationIgnored let mac: MacReach
     var clipboard = ClipboardWrites()
-    /// What the pane's border says for a short time about a clipboard write.
+    /// The link that is being checked, asked about, or opened.
+    @ObservationIgnored var opening: Task<Void, Never>?
+    /// What the pane's border says for a short time about a clipboard write or a link.
     private(set) var notice: String?
     @ObservationIgnored private var noticeEnd: Task<Void, Never>?
     /// Whether the pane is on screen: its tab is selected, and its window is visible.
@@ -287,7 +292,7 @@ extension PaneController: @preconcurrency TerminalViewDelegate {
     func scrolled(source: TerminalView, position: Double) {}
 
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        TerminalView.openDefaultLink(link)
+        linkClicked(link)
     }
 
     func bell(source: TerminalView) {

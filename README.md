@@ -883,6 +883,24 @@ distribution instead and says so in one line, for example "Debian-13 is not inst
 opened Ubuntu-24.04, the default distribution." If nothing is installed, the tab opens the
 local shell as described above.
 
+### The clipboard and links
+
+What a program prints can act on the Mac, also when the text comes from a file or from another
+computer that you reach with ssh. The app therefore asks first:
+
+- **The clipboard.** When a program writes the clipboard, as Neovim and tmux do with OSC 52, a
+  question lies over the pane, with the start of the text. What you type still goes to the program
+  until you click the question's text, and no click counts in its first second. **Don't Allow**
+  holds until the pane's session ends. In the settings (⌘,), page `general`, `programs write
+  clipboard` is `ask` at first, or `on` or `off` (`clipboardWrite` in `settings.json`).
+- **Links.** A ⌘-click on a link, a URL, or a path asks first, with the whole URL or the whole
+  path on the Mac. A line number at the end of a path, such as `main.swift:12`, is left out.
+
+A program cannot read the clipboard. What opens is an `http`, `https`, `mailto`, or `file` URL, or
+an absolute path, of at most 2,048 bytes, and no file that `xdg-open` refuses, such as a script. In
+a Linux pane, Mac programs must be on for the distribution, the screen must be unlocked, and a path
+must lie under `/mnt/mac`. The pane's top border says for a short time what was copied or refused.
+
 ### The distributions screen
 
 ⌘⇧L, or View > Distributions, opens the distributions screen. It lists the installed

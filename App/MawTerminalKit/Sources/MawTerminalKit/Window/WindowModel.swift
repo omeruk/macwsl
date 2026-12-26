@@ -1,6 +1,7 @@
 import AppKit
 import MawClient
 import MawCore
+import MawProtocol
 import Observation
 import os
 
@@ -9,6 +10,8 @@ struct Confirmation {
     var message: String
     var detail: String
     var confirmTitle: String
+    /// A text of any length that the question shows in full.
+    var text: String?
 }
 
 /// What a window model needs from the window that shows it.
@@ -371,6 +374,11 @@ package final class WindowModel {
         pane.onCleanExit = { [weak self] id in self?.closePane(id, confirm: false) }
         pane.onFocus = { [weak self] id in self?.paneReceivedFocus(id) }
         pane.confirmPaste = { [weak self] text in self?.confirmPaste(text) ?? true }
+        pane.confirmLink = { [weak self, id = pane.id] item in
+            // The pane can have closed while the link was checked.
+            guard let self, panes[id] != nil else { return false }
+            return await confirmOpening(item)
+        }
         pane.clipboardSetting = { [weak self] in self?.settings.clipboardWrite ?? .off }
         pane.onQuestionEnd = { [weak self] in self?.focusSelectedTab() }
         pane.apply(
@@ -678,6 +686,20 @@ package final class WindowModel {
         deadline.cancel()
         answer.finish()
         return reports
+    }
+
+    /// Asks before a link that the user clicked opens, with exactly what will be opened.
+    private func confirmOpening(_ item: OpenItem) async -> Bool {
+        let kind =
+            switch item {
+            case .url: "link"
+            case .file(_, let isDirectory): isDirectory ? "folder" : "file"
+            }
+        let question = Confirmation(
+            message: "Open this \(kind)?", detail: "The text in the pane can say something else.",
+            confirmTitle: "Open",
+            text: DisplayableText.make(item.name, replacement: "?", byteLimit: .max))
+        return await host?.confirm(question) ?? false
     }
 
     private func confirmPaste(_ text: String) -> Bool {

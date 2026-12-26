@@ -30,6 +30,7 @@ let package = Package(
                 .product(name: "MawXPC", package: "maw"),
                 .product(name: "MawCore", package: "maw"),
                 .product(name: "MawProtocol", package: "maw"),
+                .product(name: "MawMacFiles", package: "maw"),
                 .product(name: "CMawSystem", package: "maw"),
             ]
         ),
