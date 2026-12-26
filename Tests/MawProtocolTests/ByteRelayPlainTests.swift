@@ -20,6 +20,13 @@ import Testing
         return (OwnedDescriptor(fds[0]), OwnedDescriptor(fds[1]))
     }
 
+    /// Whether a write to the pipe finds no reader any more. A program that another test starts
+    /// holds a copy of every descriptor between its fork and its exec, so the pipe can still have
+    /// a reader for a moment after its own has been closed.
+    static func losesItsReader(_ writer: OwnedDescriptor) -> Bool {
+        Helpers.eventually { write(writer.rawValue, [4], 1) == -1 && errno == EPIPE }
+    }
+
     static func isNonblocking(_ descriptor: Int32) -> Bool {
         fcntl(descriptor, F_GETFL) & O_NONBLOCK != 0
     }
@@ -106,7 +113,7 @@ import Testing
         #expect(host.now == nil)
         client.close()
         #expect(host.wait() == .aborted)
-        #expect(write(macOutput.write.rawValue, [4], 1) == -1 && errno == EPIPE)
+        #expect(Self.losesItsReader(macOutput.write))
     }
 
     /// Before the guest's end, bytes that wait in the connection are input that the program
@@ -194,6 +201,7 @@ import Testing
         signal(SIGPIPE, SIG_IGN)
         let gone = try Self.pipePair()
         gone.read.close()
+        try #require(Self.losesItsReader(gone.write))
         let readOnly = OwnedDescriptor(open("/dev/null", O_RDONLY | O_CLOEXEC))
         try #require(readOnly.rawValue >= 0)
         for (writer, expected) in [(gone.write, EPIPE), (readOnly, EBADF)] {
