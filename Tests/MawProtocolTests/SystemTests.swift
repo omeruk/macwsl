@@ -40,6 +40,16 @@ import Testing
     }
 
     #if os(macOS)
+        /// Whether the socket's peer has closed in every process. A program that another test
+        /// starts holds a copy of every descriptor between its fork and its exec, so a peer can
+        /// stay open for a moment after its own has been closed.
+        static func losesItsPeer(_ socket: Int32) -> Bool {
+            ByteRelayTests.eventually {
+                var request = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
+                return poll(&request, 1, 0) == 1 && request.revents & Int16(POLLHUP) != 0
+            }
+        }
+
         /// `maw_suppress_sigpipe` reports whether writes to a socket whose peer has closed are
         /// safe: macOS refuses `SO_NOSIGPIPE` once the peer has closed, and a socket that
         /// suppressed SIGPIPE before the close still does.
@@ -48,12 +58,15 @@ import Testing
             try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &late) == 0)
             defer { close(late[0]) }
             close(late[1])
+            // Not with `maw_suppress_sigpipe`: before the peer has closed, it sets the option.
+            try #require(Self.losesItsPeer(late[0]))
             #expect(maw_suppress_sigpipe(late[0]) == EINVAL)
 
             var early: [Int32] = [-1, -1]
             try #require(maw_socketpair(&early) == 0)
             defer { close(early[0]) }
             close(early[1])
+            try #require(Self.losesItsPeer(early[0]))
             #expect(maw_suppress_sigpipe(early[0]) == 0)
         }
     #endif
