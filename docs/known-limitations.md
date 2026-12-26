@@ -1409,8 +1409,8 @@ from `main`.
     starts a session or a group of its own, as with `setsid`, is not ended. Neither is a program
     that runs as root without a terminal, as through `sudo`, which the daemon and the guard may not
     signal: it ends by itself, or when its pipes close and it reads or writes. Until then it keeps
-    its place among the 64, and its machine does not stop for idleness. A shell's job that ignores
-    SIGHUP goes on too when the shell ends first, as when a tab is closed (measured).
+    its place among the 64, and its machine does not stop for idleness. A shell's job goes on if it
+    ignores a closed tab's SIGHUP (measured), as does what it starts at SIGHUP if the daemon exits.
   - **Evidence:** [Decision record 0025](decisions/0025-mac-commands.md), decision 12;
     docs/security.md, "Mac programs from Linux". The case of root is by reading.
   - **Until it is fixed:** `sudo kill` on the Mac ends such a program.
