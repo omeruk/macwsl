@@ -14,8 +14,12 @@ let package = Package(
         .library(name: "MawTerminalKit", targets: ["MawTerminalKit"])
     ],
     dependencies: [
-        // Approved in CLAUDE.md. 1.99.x is a preview of 2.0 with API changes.
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.20.0"),
+        // Approved in CLAUDE.md. A merge of 1.20.0 and 1.21.0, because each lacks something of the
+        // other, and one commit of maw's own (docs/decisions/0008-app-package.md, "Amendment of
+        // 2026-12-26"). 1.99.x is a preview of 2.0 with API changes.
+        .package(
+            url: "https://github.com/omeruk/SwiftTerm.git",
+            revision: "874f81cc33ec77aa9ace391421efec9ba956494e"),
         .package(name: "maw", path: "../.."),
     ],
     targets: [

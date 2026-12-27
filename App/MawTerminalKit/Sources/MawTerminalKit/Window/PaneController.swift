@@ -95,7 +95,8 @@ final class PaneController {
         self.mac = mac
         self.profile = profile
         self.session = session
-        terminalView = MawTerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 400))
+        terminalView = MawTerminalView(
+            frame: CGRect(x: 0, y: 0, width: 640, height: 400), options: .pane)
         terminalView.hideScroller()
         terminalView.terminalDelegate = self
         terminalView.pane = self
@@ -311,6 +312,23 @@ extension PaneController: @preconcurrency TerminalViewDelegate {
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
 
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+extension TerminalOptions {
+    /// The options of a pane's terminal: SwiftTerm's own, with five limits raised, so that the
+    /// screenshots of large displays, the photos of current phones, and long web pages are shown
+    /// as with 1.20.0 (docs/decisions/0008-app-package.md). `localMediaPolicy` stays empty:
+    /// SwiftTerm then never opens a file or shared memory that a program names
+    /// (docs/security.md, "Escape sequences in the terminal app").
+    static var pane: TerminalOptions {
+        var options = TerminalOptions.default
+        options.maximumOscBytes = 400 * 1024 * 1024
+        options.inlineImages.maximumDecodedBytes = 800 * 1024 * 1024
+        options.inlineImages.maximumDisplayRows = 4_096
+        options.inlineImages.maximumPixelDimension = 65_535
+        options.kittyGraphics.maximumPlacementStripePixels = 100 * 1024 * 1024
+        return options
+    }
 }
 
 extension TerminalView {

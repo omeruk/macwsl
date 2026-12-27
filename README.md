@@ -883,7 +883,7 @@ distribution instead and says so in one line, for example "Debian-13 is not inst
 opened Ubuntu-24.04, the default distribution." If nothing is installed, the tab opens the
 local shell as described above.
 
-### The clipboard and links
+### The clipboard, links, and pictures
 
 What a program prints can act on the Mac, also when the text comes from a file or from another
 computer that you reach with ssh. The app therefore asks first:
@@ -900,6 +900,10 @@ A program cannot read the clipboard. What opens is an `http`, `https`, `mailto`,
 an absolute path, of at most 2,048 bytes, and no file that `xdg-open` refuses, such as a script. In
 a Linux pane, Mac programs must be on for the distribution, the screen must be unlocked, and a path
 must lie under `/mnt/mac`. The pane's top border says for a short time what was copied or refused.
+
+A program can show pictures in iTerm2's way, in Kitty's way, or as sixel. It has to send the
+picture itself: one that it only names as a file is refused, and so is a format such as PDF or
+SVG.
 
 ### The distributions screen
 

@@ -1193,15 +1193,27 @@ or from a computer that they reach with ssh. So the app checks it and asks
   `xdg-open` refuses is refused by the same code (see "The clipboard and opening, from Linux"), and
   so is a link of more than 2,048 bytes. In a local pane, the file can lie anywhere on the Mac. All
   of it is checked again after Open.
+- **Pictures.** A program must send the picture itself. SwiftTerm opens no file and no shared memory
+  of the Mac that a program names (its `localMediaPolicy` stays empty), and its answer is the same
+  whether or not the file exists. It takes 13 raster formats, among them PNG, JPEG, HEIC, and TIFF,
+  so the decoders of others, such as PDF, SVG, or PSD, never see a program's bytes. A picture's file
+  may have about 300 MB. A picture in iTerm2's way or a sixel picture is shown smaller only if it
+  goes beyond 4,096 points in width, 104.8 million pixels on the screen, or 4,096 lines. These
+  limits, and those that "Accepted trade-offs" in [known-limitations.md](known-limitations.md) adds,
+  keep a program from filling the memory or hanging the app. The app builds SwiftTerm from a fork,
+  because no release closes all of this without taking something else away
+  ([decision record 0008](decisions/0008-app-package.md), "Amendment of 2026-12-26").
 - **The daemon's answer** (`macAccess`) counts in a Linux pane at each check: the interop switch,
   the screen lock, and what the machine shares. A daemon that cannot be asked, or does not answer
   within 5 seconds, is a refusal, and so is a session that has not opened its distribution yet.
 - **No boundary against the distribution.** Root and the default user may run any Mac program (see
   "Mac programs from Linux"), and a distribution that can write the home folder can change
   `clipboardWrite` in the app's `settings.json`, like every other setting of the app.
-- **Tests:** `TerminalEscapePolicyTests`, for each refusal; `ClipboardQuestionWindowTests` and
-  `LinkQuestionTests`, for the two questions; and
-  `ClipboardOpenIntegrationTests.answersTheTerminalAppWithTheMachinesShare`, for the daemon.
+
+Tests: `TerminalEscapePolicyTests`, for each refusal; `ClipboardQuestionWindowTests` and
+`LinkQuestionTests`, for the two questions; `SwiftTermPolicyTests`, for pictures and for sequences
+that ended or hung the app with SwiftTerm 1.20.0; and
+`ClipboardOpenIntegrationTests.answersTheTerminalAppWithTheMachinesShare`, for the daemon.
 
 ### Rosetta
 

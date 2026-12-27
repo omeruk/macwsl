@@ -1407,6 +1407,28 @@ from `main`.
 
 Deliberate choices that a decision record explains and that no phase plans to change.
 
+- **The terminal app refuses some pictures, and shows a few otherwise than SwiftTerm 1.20.0 did.**
+  They are SwiftTerm's own limits, which keep a program in a pane from the Mac's files, or from
+  filling the app's memory or hanging it.
+  - **Refused, because it was the danger:** a picture that a program names as a file or as a shared
+    memory object, and one in a format outside SwiftTerm's 13, such as PDF, SVG, or PSD. A program
+    can show it if it sends it as PNG.
+  - **Refused, because it is too large:** a picture's file above about 300 MB; in iTerm2's way, a
+    picture above 209 million pixels (104 million with more than 8 bits per channel) or 65,535 on a
+    side; in Kitty's way, one above 100 million pixels or 10,000 on a side, or a raw one above
+    320 MiB that a program gives an ID; and a sixel picture above 16.7 million pixels.
+  - **Shown smaller:** a picture in iTerm2's way or a sixel picture, only as far as it goes beyond
+    4,096 points in width, 104.8 million pixels on the screen, or 4,096 lines. In Kitty's way, one
+    that needs more than those pixels is refused. In a background tab on a Mac with a Retina
+    display, a picture is twice as wide and high, as with 1.20.0, so it reaches these limits at
+    4,096 pixels in width or 26 million pixels.
+  - **Otherwise different:** of a file with several pictures, only the first counts, so a TIFF that
+    also holds a second size is less sharp. A picture whose width is not a whole number of points is
+    up to one point wider. Commands that break Kitty's protocol, and PNG files in Apple's iOS
+    format, are refused. Side margins of one column are ignored.
+  - **Decided in:** [decision record 0008](decisions/0008-app-package.md), "Amendment of
+    2026-12-26", and [security.md](security.md), "Escape sequences in the terminal app".
+
 - **The switches hold against the guests only with `macShare = readOnly` or `off` and Mac
   programs off.** A Mac program runs as the owner and reaches every file without the share. Each
   distribution's switches live in its `distro.json` and the global ones in `~/.mawconfig`, both
