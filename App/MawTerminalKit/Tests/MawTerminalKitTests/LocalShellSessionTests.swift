@@ -620,9 +620,9 @@ import Testing
         environment["LC_ALL"] = "C"
         let session = try startZsh(recorder, environment: environment)
         #expect(await waitForPrompt(recorder), "\(recorder.text)")
-        session.send(ArraySlice(Self.typed.utf8))
-        try await Task.sleep(for: .seconds(1))
-        #expect(!recorder.output.isEmpty)
+        // The `z` is echoed last, so zsh has echoed all of the text once it is there.
+        session.send(ArraySlice("\(Self.typed)z".utf8))
+        #expect(await waitUntil(seconds: 5) { recorder.text.contains("z") }, "\(recorder.text)")
         #expect(!recorder.text.contains(Self.typed), "\(recorder.text)")
         session.terminate()
     }
