@@ -283,6 +283,19 @@ private func openSharedMemory(
         return try #require(context.makeImage())
     }
 
+    /// The picture with transparent rows below it, up to this height.
+    nonisolated static func extended(_ picture: CGImage, to height: Int) throws -> CGImage {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(
+            CGContext(
+                data: nil, width: picture.width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let (width, top) = (picture.width, height - picture.height)
+        context.draw(picture, in: CGRect(x: 0, y: top, width: width, height: picture.height))
+        return try #require(context.makeImage())
+    }
+
     /// The rows by which the cursor moves down for a picture: none if it is not shown.
     static func rowsOfPicture(_ sequence: String, in profile: Profile = .localShell("/bin/sh"))
         -> Int
@@ -587,10 +600,4 @@ private func openSharedMemory(
         image.draw(in: NSRect(origin: .zero, size: size))
         return bitmap
     }
-
-    /// The marks of Kitty's first 32 rows and columns.
-    nonisolated static let marks = Array(
-        ("\u{305}\u{30D}\u{30E}\u{310}\u{312}\u{33D}\u{33E}\u{33F}\u{346}\u{34A}\u{34B}\u{34C}"
-            + "\u{350}\u{351}\u{352}\u{357}\u{35B}\u{363}\u{364}\u{365}\u{366}\u{367}\u{368}"
-            + "\u{369}\u{36A}\u{36B}\u{36C}\u{36D}\u{36E}\u{36F}\u{483}\u{484}").unicodeScalars)
 }

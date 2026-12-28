@@ -1408,8 +1408,8 @@ from `main`.
 Deliberate choices that a decision record explains and that no phase plans to change.
 
 - **The terminal app refuses some pictures, and shows a few otherwise than SwiftTerm 1.20.0 did.**
-  They are SwiftTerm's own limits, which keep a program in a pane from the Mac's files, or from
-  filling the app's memory or hanging it.
+  They are SwiftTerm's own limits, which keep a program in a pane from the Mac's files and bound
+  what one picture takes of the app's memory and time.
   - **Refused, because it was the danger:** a picture that a program names as a file or as a shared
     memory object, and one in a format outside SwiftTerm's 13, such as PDF, SVG, or PSD. A program
     can show it if it sends it as PNG.
@@ -1422,10 +1422,10 @@ Deliberate choices that a decision record explains and that no phase plans to ch
     that needs more than those pixels is refused. In a background tab on a Mac with a Retina
     display, a picture is twice as wide and high, as with 1.20.0, so it reaches these limits at
     4,096 pixels in width or 26 million pixels.
-  - **Otherwise different:** of a file with several pictures, only the first counts, so a TIFF that
-    also holds a second size is less sharp. A picture whose width is not a whole number of points is
-    up to one point wider. Commands that break Kitty's protocol, and PNG files in Apple's iOS
-    format, are refused. Side margins of one column are ignored.
+  - **Otherwise different:** of a file with several pictures, only the first counts: a TIFF with two
+    sizes is less sharp. A width is rounded up to whole points. In Kitty's way, the cursor stands
+    elsewhere after raw, cropped, turned, or shifted pictures. Commands that break Kitty's protocol
+    and PNG files in Apple's iOS format are refused. Side margins of one column are ignored.
   - **Decided in:** [decision record 0008](decisions/0008-app-package.md), "Amendment of
     2026-12-26", and [security.md](security.md), "Escape sequences in the terminal app".
 

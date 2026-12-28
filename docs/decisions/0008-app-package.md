@@ -95,9 +95,9 @@ sending arrow keys, and the recovery of the Metal renderer.
 | Commit | What it is |
 |---|---|
 | `c8e89376c8673f73e6715d90f9606753f9584e3f`, tree `4dc3470d27810100f8637f3174578b71de44b588` | The merge of v1.20.0 (`5d14406844143538cd8f8851d2d8a67c1fe443e5`) into the head of v1.x (`1eadf7df4d22ca8dbad0bf424af6c11d6a2f5659`), which is 1.21.0 and one later correction. It has no conflict, and every line is SwiftTerm's own. |
-| `874f81cc33ec77aa9ace391421efec9ba956494e` | maw's only commit of its own, on top of the merge. It changes how a picture is built on the Mac, in `Sources/SwiftTerm/Apple/AppleTerminalView.swift`. |
+| `874f81cc33ec77aa9ace391421efec9ba956494e`, `eed860823943e2a05c3712c85cab5f7218141edc`, `d2f4aa95929de93c508ebfba26ebbe014cbe394c`, and `037c7dad08eb9844dbc4427f0a5fb3b987d4d0ac` | maw's own four commits, on top of the merge. They change how a picture is built on the Mac, in `Sources/SwiftTerm/Apple/AppleTerminalView.swift`. The first gives back what is listed below. The second frees what pictures that are shown smaller left in memory. The third draws a picture of at most 112 pixels in height without a copy, which only cost time there. The fourth copies only the rows of a tall picture that are in sight, and no longer takes an empty picture for a damaged one, whose memory stayed. |
 
-**What maw's commit corrects.** Since 1.21.0, a picture is decoded into a second bitmap before its
+**What maw's commits correct.** Since 1.21.0, a picture is decoded into a second bitmap before its
 lines are cut from it. On the Mac, this lost four things that 1.20.0 had:
 
 - **Size:** a PNG in Kitty's way without a size was twice as wide and high on a Retina display.
@@ -107,27 +107,25 @@ lines are cut from it. On the Mac, this lost four things that 1.20.0 had:
   beyond the limits for a picture is not used.
 - **Speed:** a photo was decoded in full, however small it was shown. 1.20.0 in turn decodes a HEIC
   file, an animated PNG, or a damaged file again for each line, so a small file could hang the app.
-  A picture is now decoded once at most, and its lines come from that copy or from one drawing of
-  it, which looks as AppKit's lines did. Only the lines of a small picture of up to eight lines are
-  still drawn from the file.
+  The lines of a large picture now come from one decoded copy or one drawing, which looks as
+  AppKit's lines did. At Kitty's placeholders, and up to a height of 112 pixels, a picture is drawn
+  as by 1.20.0, and as slowly.
 - **Length:** a picture in iTerm2's way or a sixel picture was shrunk until it was 4,096 points
   high, so that nobody could read the screenshot of a long web page. It now shrinks only as far as
   its width, its lines, or its pixels on the screen go beyond the limits below.
 
 Both releases also keep what they make for a picture until the end of a chunk of output, 1.21.0 for
-raw pixels only. Many short commands that place one picture could so fill the memory. maw's commit
-releases it before the next picture comes. The decoded copy of a large picture lies in memory that
-goes back to macOS at once.
-
-Both releases add an empty bitmap to the image of each line, which AppKit has to enlarge on a Retina
-display. It took most of the time in which a large picture is shown. maw's commit leaves it out.
+raw pixels only, so that many short commands could fill the memory, and add an empty bitmap to each
+line's image, which takes most of the time on a Retina display. maw's commits release the one and
+leave out the other. Core Graphics keeps what each of its last drawings of a file needed. So a JPEG
+that is shown smaller is drawn in parts of 32 points, and other large pictures from a decoded copy.
 
 **The options.** `TerminalOptions.pane` raises five of SwiftTerm's limits, so that the screenshots
 of large displays, the photos of current phones, and long web pages are shown as with 1.20.0.
 `localMediaPolicy` stays empty.
 
 **The way back.** The app goes back to SwiftTerm itself as soon as a 1.x version holds the work of
-both releases and what maw's commit corrects; `SwiftTermPolicyTests` says whether it does. The fork
+both releases and what maw's commits correct; `SwiftTermPolicyTests` says whether it does. The fork
 must stay as long as a version of maw is built from it.
 
 **The scrollback.** The app keeps SwiftTerm's 500 lines of scrollback. 0 lines need a new check of

@@ -314,11 +314,9 @@ extension PaneController: @preconcurrency TerminalViewDelegate {
 }
 
 extension TerminalOptions {
-    /// The options of a pane's terminal: SwiftTerm's own, with five limits raised, so that the
-    /// screenshots of large displays, the photos of current phones, and long web pages are shown
-    /// as with 1.20.0 (docs/decisions/0008-app-package.md). `localMediaPolicy` stays empty:
-    /// SwiftTerm then never opens a file or shared memory that a program names
-    /// (docs/security.md, "Escape sequences in the terminal app").
+    /// SwiftTerm's own, with five limits raised, so that large screenshots, photos, and long web
+    /// pages are shown as with 1.20.0 (docs/decisions/0008-app-package.md). `localMediaPolicy`
+    /// stays empty: SwiftTerm then opens no file or shared memory that a program names.
     static var pane: TerminalOptions {
         var options = TerminalOptions.default
         options.maximumOscBytes = 400 * 1024 * 1024

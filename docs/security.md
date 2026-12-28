@@ -1200,9 +1200,10 @@ or from a computer that they reach with ssh. So the app checks it and asks
   may have about 300 MB. A picture in iTerm2's way or a sixel picture is shown smaller only if it
   goes beyond 4,096 points in width, 104.8 million pixels on the screen, or 4,096 lines. These
   limits, and those that "Accepted trade-offs" in [known-limitations.md](known-limitations.md) adds,
-  keep a program from filling the memory or hanging the app. The app builds SwiftTerm from a fork,
-  because no release closes all of this without taking something else away
-  ([decision record 0008](decisions/0008-app-package.md), "Amendment of 2026-12-26").
+  bound what one picture takes. They do not stop a program that sends many, or other long sequences:
+  it can fill the app's memory, hold the app for minutes, or end it, as with SwiftTerm 1.20.0. The
+  app builds SwiftTerm from a fork, because no release closes all of this without taking something
+  else away ([decision record 0008](decisions/0008-app-package.md), "Amendment of 2026-12-26").
 - **The daemon's answer** (`macAccess`) counts in a Linux pane at each check: the interop switch,
   the screen lock, and what the machine shares. A daemon that cannot be asked, or does not answer
   within 5 seconds, is a refusal, and so is a session that has not opened its distribution yet.

@@ -902,8 +902,7 @@ a Linux pane, Mac programs must be on for the distribution, the screen must be u
 must lie under `/mnt/mac`. The pane's top border says for a short time what was copied or refused.
 
 A program can show pictures in iTerm2's way, in Kitty's way, or as sixel. It has to send the
-picture itself: one that it only names as a file is refused, and so is a format such as PDF or
-SVG.
+picture itself, not the name of its file, and a format such as PDF or SVG is refused.
 
 ### The distributions screen
 

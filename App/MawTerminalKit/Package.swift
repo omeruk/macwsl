@@ -15,11 +15,11 @@ let package = Package(
     ],
     dependencies: [
         // Approved in CLAUDE.md. A merge of 1.20.0 and 1.21.0, because each lacks something of the
-        // other, and one commit of maw's own (docs/decisions/0008-app-package.md, "Amendment of
+        // other, and four commits of maw's own (docs/decisions/0008-app-package.md, "Amendment of
         // 2026-12-26"). 1.99.x is a preview of 2.0 with API changes.
         .package(
             url: "https://github.com/omeruk/SwiftTerm.git",
-            revision: "874f81cc33ec77aa9ace391421efec9ba956494e"),
+            revision: "037c7dad08eb9844dbc4427f0a5fb3b987d4d0ac"),
         .package(name: "maw", path: "../.."),
     ],
     targets: [

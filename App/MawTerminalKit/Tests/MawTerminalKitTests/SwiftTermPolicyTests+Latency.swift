@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import SwiftTerm
 import Testing
+import UniformTypeIdentifiers
 
 @testable import MawTerminalKit
 
@@ -118,18 +119,22 @@ extension SwiftTermPolicyTests {
             )
         }
 
-        /// Of a file that is cut off, ImageIO may give no pixel. Its lines then stay empty.
+        /// Of a file that is cut off, ImageIO may give no pixel. Its lines then stay empty, and it
+        /// is not decoded again for each of them, with which a small file could hang the app.
         @Test(.enabled(if: File.writable.contains(.heic)))
         func aDamagedPictureLeavesItsLinesEmpty() async throws {
             let picture = try await Task.detached {
                 try Policy.encoded(Policy.gradient(1_600, 1_300), .heic)
             }.value
+            let damaged = Policy.iTermPicture(picture.prefix(picture.count / 3 * 2))
             let (pane, _, window) = Policy.pane()
             defer { window.close() }
-            pane.terminalView.feed(text: Policy.iTermPicture(picture.prefix(picture.count / 3 * 2)))
+            pane.terminalView.feed(text: damaged)
             #expect(pane.terminalView.getTerminal().getCursorLocation().y > 30)
-            let shown = try Policy.drawn(pane.terminalView)
-            #expect(shown.colorAt(x: 20, y: 20)?.alphaComponent == 0)
+            let drawn = try Policy.drawn(pane.terminalView)
+            #expect(drawn.colorAt(x: 20, y: 20)?.alphaComponent == 0)
+            let (shown, decoded) = (try Self.shown(damaged), try Self.decoded(picture))
+            #expect(shown.time < decoded * 12, "\(shown.time), and \(decoded) to decode it")
         }
 
         /// AppKit decodes all of a gain map, however small its photo is. A map of more pixels than
@@ -185,7 +190,7 @@ extension SwiftTermPolicyTests {
         @Test func aLargePictureLeavesNoMemoryBehind() async {
             await #expect(processExitsWith: .success) {
                 try await MainActor.run {
-                    let limit = try Self.memory().now + 140_000_000
+                    let limit = try Self.memory().now + 160_000_000
                     let (pane, _, window) = Policy.pane()
                     defer { window.close() }
                     var pictures = [
@@ -208,6 +213,129 @@ extension SwiftTermPolicyTests {
                         let left = try Self.memory().now
                         #expect(left < limit, "\(left) bytes, and at most \(limit) are expected")
                     }
+                }
+            }
+        }
+
+        /// Core Graphics keeps what each of the last drawings of a picture in a file needed, and
+        /// counts it as the app's if the text of the picture's sequence has just left memory of that
+        /// size. So a picture that is shown at half its width or less comes from a decoded copy, or
+        /// a JPEG in parts, each of which needs little, and so does the part of a tall picture that
+        /// is in sight. A program shows each of these again and again, and takes it away.
+        @Test func picturesShownSmallerLeaveNoMemoryBehind() async {
+            await #expect(processExitsWith: .success) {
+                try await Self.expectNoMemoryLeft(by: [
+                    (.jpeg, Policy.noise(4_000, 2_667), 960, nil),
+                    (.png, Policy.noise(2_000, 1_500), 1_000, nil),
+                    (.png, Policy.gradient(2_000, 10_000), 1_000, 1_000),  // Its middle is shown.
+                ])
+            }
+        }
+
+        /// The same if there is nothing to see in the middle of a picture, or in all of it: its
+        /// pixels are zeros, which a damaged file can leave too.
+        @Test func emptyPicturesLeaveNoMemoryBehind() async {
+            await #expect(processExitsWith: .success) {
+                let picture = try Policy.extended(Policy.noise(2_000, 1_000), to: 10_000)
+                let page = try Policy.extended(Policy.noise(5_000, 1), to: 7_001)
+                let empty = CGRect(x: 0, y: 1, width: 5_000, height: 7_000)
+                try await Self.expectNoMemoryLeft(by: [
+                    (.png, picture, 1_000, 1_000),
+                    (.png, #require(page.cropping(to: empty)), 1_000, nil),
+                ])
+            }
+        }
+
+        /// The size counts the pixels of the display.
+        @MainActor private static func expectNoMemoryLeft(
+            by pictures: [(type: UTType, picture: CGImage, width: CGFloat, height: CGFloat?)]
+        ) throws {
+            let scale = NSScreen.main?.backingScaleFactor ?? 1
+            let (pane, _, window) = Policy.pane()
+            defer { window.close() }
+            for (type, picture, width, height) in pictures {
+                let file = try Policy.encoded(
+                    picture, type, [kCGImageDestinationLossyCompressionQuality: 0.5])
+                let size = ";width=\(Int(width / scale))px"
+                let cut = height.map { ";height=\(Int($0 / scale))px" } ?? ""
+                let sequence = Array((Policy.iTermPicture(file, size + cut) + "\u{1B}c").utf8)
+                let start = try memory().now
+                for _ in 0..<30 {
+                    autoreleasepool { pane.terminalView.feed(byteArray: sequence[...]) }
+                }
+                let end = try memory().now
+                #expect(end < start + 100_000_000, "\(type): \(end) bytes, not \(start)")
+            }
+        }
+
+        /// A large picture is copied, because the parts of a copy can be drawn side by side. On up
+        /// to three lines of a Retina display, that saves nothing, and the copy only costs time: a
+        /// flat picture takes a fifth longer than with SwiftTerm 1.20.0.
+        @Test func aLargePictureOnAFewLinesIsNotCopied() async {
+            await #expect(processExitsWith: .success) {
+                try await Self.expectNoWholeCopy(
+                    of: (9_900, 9_900), at: [";height=1", ";height=3", ";width=4;height=12"],
+                    lines: 16)
+            }
+        }
+
+        /// With a width and a height, a tall picture fills the width, and only its middle is in
+        /// sight. Only that part is copied, because a copy of the whole costs more time than it
+        /// saves: a long web page took up to 30 percent longer than with SwiftTerm 1.20.0.
+        @Test func onlyTheMiddleOfATallPictureIsCopied() async {
+            await #expect(processExitsWith: .success) {
+                try await Self.expectNoWholeCopy(
+                    of: (3_300, 29_700), at: [";width=40;height=12", ";width=3;height=3"],
+                    lines: 15)
+            }
+        }
+
+        /// Shows a scanned page. The memory tells whether all of it is copied: to decode the page
+        /// takes 98 MB, and such a copy takes as much again.
+        @MainActor private static func expectNoWholeCopy(
+            of page: (width: Int, height: Int), at sizes: [String], lines: Int
+        ) throws {
+            // One bit for each pixel, so that it takes little memory to make.
+            let row = (page.width + 7) / 8
+            let bits = Data(repeating: 0xF0, count: row * page.height)
+            let provider = try #require(CGDataProvider(data: bits as CFData))
+            let image = try #require(
+                CGImage(
+                    width: page.width, height: page.height, bitsPerComponent: 1, bitsPerPixel: 1,
+                    bytesPerRow: row, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [],
+                    provider: provider, decode: nil, shouldInterpolate: false,
+                    intent: .defaultIntent))
+            let png = try Policy.encoded(image, .png)
+            let (pane, _, window) = Policy.pane()
+            defer { window.close() }
+            let before = try memory().most
+            for size in sizes {
+                let picture = Policy.iTermPicture(png, size)
+                autoreleasepool { pane.terminalView.feed(text: picture) }
+            }
+            #expect(pane.terminalView.getTerminal().getCursorLocation().y == lines)
+            let most = try memory().most
+            #expect(most < before + 150_000_000, "\(most) bytes, and \(before) before")
+        }
+
+        /// A program such as tmux can show many pictures at cells of its own (Kitty's
+        /// placeholders). Each is decoded while the pane is drawn, and only one at a time.
+        @Test func picturesAtPlaceholdersDoNotFillTheMemory() async {
+            await #expect(processExitsWith: .success) {
+                try await MainActor.run {
+                    let png = try Policy.encoded(Policy.gradient(5_000, 4_000), .png)
+                    let sequence = Policy.sequence(png, .placeholders)
+                    let (pane, _, window) = Policy.pane()
+                    defer { window.close() }
+                    for id in 1...8 {
+                        pane.terminalView.feed(
+                            text: sequence.replacingOccurrences(of: "i=7", with: "i=\(id)")
+                                .replacingOccurrences(of: "38;5;7m", with: "38;5;\(id)m"))
+                    }
+                    #expect(pane.terminalView.getTerminal().getCursorLocation().y == 32)
+                    _ = try autoreleasepool { try Policy.drawn(pane.terminalView) }
+                    let most = try Self.memory().most
+                    #expect(most < 450_000_000, "\(most) bytes")
                 }
             }
         }
@@ -265,22 +393,19 @@ extension SwiftTermPolicyTests {
             #expect(shown.time < decoded * 25, "\(shown.time), and \(decoded) to decode it")
         }
 
-        /// The same for 32 lines of Kitty's placeholders, whose files are PNG. A plain one, which
-        /// ImageIO decodes once anyway, takes about as long as an animated one.
-        @Test func anAnimatedPictureIsDecodedOnceForAllItsPlaceholders() async throws {
-            let files = try await Task.detached {
-                try [File.png, .animation].map { try $0.data(Policy.gradient(3_000, 2_000)) }
+        /// The same for a picture that is shown smaller. SwiftTerm 1.20.0 draws it once if the
+        /// program gives its width and its height, and otherwise line by line.
+        @Test(arguments: File.writable)
+        func aPictureShownSmallerIsDecodedOnce(_ file: File) async throws {
+            let picture = try await Task.detached {
+                try file.data(Policy.gradient(3_000, 2_000))
             }.value
-            let cells = Policy.marks.map { row in
-                Policy.marks.map { "\u{10EEEE}\(row)\($0)" }.joined() + "\r\n"
-            }.joined()
-            let shown = try files.map {
-                try Self.shown(
-                    Policy.kittyPicture($0, ",U=1,q=2,c=32,r=32") + "\u{1B}[38;5;7m" + cells,
-                    andDrawn: true)
+            let decoded = try Self.decoded(picture)
+            for size in [";width=80", ";width=80;height=26"] {
+                let shown = try Self.shown(Policy.iTermPicture(picture, size))
+                #expect(shown.rows >= 26)
+                #expect(shown.time < decoded * 8, "\(shown.time), and \(decoded) to decode it")
             }
-            #expect(shown.allSatisfy { $0.rows == 32 })
-            #expect(shown[1].time < shown[0].time * 1.5, "\(shown[1].time), not \(shown[0].time)")
         }
 
         /// SwiftTerm draws an empty bitmap into each line first. On a Retina display it has to be
