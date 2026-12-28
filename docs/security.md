@@ -1189,10 +1189,10 @@ or from a computer that they reach with ssh. So the app checks it and asks
   the text; exactly that text is written after Allow. The program chooses when it appears, so no
   key answers it until the owner has clicked its text, and no click counts in its first second.
   Reading the clipboard is refused.
-- **Links.** Every link asks first, with the whole URL or the whole path of the file. What
-  `xdg-open` refuses is refused by the same code (see "The clipboard and opening, from Linux"), and
-  so is a link of more than 2,048 bytes. In a local pane, the file can lie anywhere on the Mac. All
-  of it is checked again after Open.
+- **Links.** Every link asks first, with the whole URL or path, and with its host or the file's name
+  apart, which a long text can hide at its end. What `xdg-open` refuses is refused by the same code
+  (see "The clipboard and opening, from Linux"), and so is a link of more than 2,048 bytes. In a
+  local pane, the file can lie anywhere on the Mac. All of it is checked again after Open.
 - **Pictures.** A program must send the picture itself. SwiftTerm opens no file and no shared memory
   of the Mac that a program names (its `localMediaPolicy` stays empty), and its answer is the same
   whether or not the file exists. It takes 13 raster formats, among them PNG, JPEG, HEIC, and TIFF,

@@ -42,6 +42,34 @@ import Testing
         #expect(mac.opened == [.url("https://example.com/a")])
     }
 
+    /// A URL can be longer than what the box shows at once, and end with the host that counts. A
+    /// long host keeps its end, which names its owner.
+    @Test func itNamesTheHostOrTheFileApart() async throws {
+        let clicker = try TerminalEscapePolicyTests.Clicker()
+        try clicker.write("a\u{202E}b.txt")
+        let (model, host, pane) = try window(mac: clicker.mac)
+        defer { model.shutDown() }
+        let hidden = "https://accounts.google.com%2F" + String(repeating: "a", count: 400)
+        let labels = String(repeating: "label.", count: 300)
+        for link in [
+            hidden + "@example.org/x", "https://example.com:8080/a",
+            "https://" + labels + "example.org", "mailto:a@example.com", "/mnt/mac/a\u{202E}b.txt",
+        ] {
+            pane.linkClicked(link)
+            await pane.opening?.value
+        }
+        let targets = [
+            "example.org", "example.com", String((labels + "example.org").suffix(256)), nil,
+            "a?b.txt",
+        ]
+        #expect(
+            host.questions.map(\.detail)
+                == targets.map {
+                    ($0.map { "It leads to \($0). " } ?? "")
+                        + "The text in the pane can say something else."
+                })
+    }
+
     /// The pane can close while the daemon has not answered yet.
     @Test func aClosedPaneAsksNothing() async throws {
         let mac = FakeMac()
@@ -64,7 +92,8 @@ import Testing
         func alert(_ text: String) -> NSAlert {
             let alert = TerminalWindowController.alert(
                 for: Confirmation(
-                    message: "Open this link?", detail: "detail", confirmTitle: "Open", text: text))
+                    message: "Open this link?", detail: String(repeating: "W", count: 320),
+                    confirmTitle: "Open", text: text))
             alert.layout()
             return alert
         }
@@ -85,6 +114,11 @@ import Testing
         let used = manager.usedRect(for: container)
         #expect(used.width <= box.contentSize.width)
         #expect(text.frame.height >= used.height && used.height > box.contentSize.height)
-        #expect(box.hasVerticalScroller)
+        // Its scroller shows that there is more, also while nobody scrolls.
+        let scroller = try #require(box.verticalScroller)
+        #expect(box.scrollerStyle == .legacy && !box.autohidesScrollers && !scroller.isHidden)
+        #expect(scroller.knobProportion < 1)
+        // With the longest host in the text above it, the question is less high than any screen.
+        #expect(long.window.frame.height < 500)
     }
 }

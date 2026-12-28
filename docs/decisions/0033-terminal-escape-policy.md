@@ -51,17 +51,19 @@ another computer that they reach with ssh can hold any sequence, and chooses whe
 ### Links
 
 10. **Every link asks first**, with the whole URL exactly as it will be opened, or the whole path
-    of the file on the Mac. The visible text of an OSC 8 link can say something else.
+    of the file on the Mac, and with its host or the file's name apart, which a long text can hide
+    at its end. The visible text of an OSC 8 link can say something else.
 11. **`OpenTarget` decides what may be opened**, as for `xdg-open`, up to 2,048 bytes in the form in
     which it would be opened. A `file` URL that names a computer other than `localhost` is refused.
     In a Linux pane, a path is one in Linux: it must lie in what the machine shares and pass the
     full check of the file. In a local pane, any path of the Mac passes the check of its type.
 12. **`~` stands for the home folder in a local pane only**, and relative paths are refused: the
     app does not know the directory that a program means. A line number at the end of a path, such
-    as `main.swift:12:4`, is left out unless a file has the whole name.
+    as `/mnt/mac/main.swift:12:4`, is left out unless a file has the whole name.
 13. **The checks run before the question and again after Open**, with the rules of the session in
     which the owner clicked. Those of a file never run on the main thread, because macOS can hold
-    the opening of a file while it asks for access to a folder. A pane has one link in progress.
+    the opening of a file while it asks for access to a folder. A pane has one link in progress, for
+    at most a minute at each step that macOS holds.
 
 ## Alternatives
 

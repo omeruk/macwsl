@@ -160,6 +160,7 @@ extension TerminalWindowController: WindowHost {
         let box = NSTextView.scrollableTextView()
         box.frame = NSRect(x: 0, y: 0, width: 380, height: 90)
         box.borderType = .bezelBorder
+        box.scrollerStyle = .legacy  // Always visible: there can be more to read.
         if let view = box.documentView as? NSTextView {
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byCharWrapping

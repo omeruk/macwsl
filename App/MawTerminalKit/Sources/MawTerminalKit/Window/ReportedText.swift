@@ -12,7 +12,8 @@ enum ReportedText {
         DisplayableText.make(text, replacement: "?", byteLimit: byteLimit)
     }
 
-    /// A working directory, which loses its start: the tab shows its last folders.
+    /// A working directory, which loses its start: the tab shows its last folders. So does the
+    /// host of a link, whose owner its end names.
     static func shownDirectory(_ path: String) -> String {
         DisplayableText.make(path, replacement: "?", byteLimit: byteLimit, keeping: .end)
     }

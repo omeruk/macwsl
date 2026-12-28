@@ -96,7 +96,7 @@ struct MacReach: Sendable {
             let path = share == nil ? (given as NSString).expandingTildeInPath : given
             guard path.hasPrefix("/") else { throw EscapeRefusal("only absolute paths are opened") }
             // macOS can hold the opening of a file, for example while it asks the user.
-            switch await runOnDedicatedThread({ file(path, in: share) }) {
+            switch try await inTime({ await runOnDedicatedThread { file(path, in: share) } }) {
             case .success(let checked): item = checked
             case .failure(let refusal): throw EscapeRefusal(refusal.localizedDescription)
             }
@@ -105,6 +105,22 @@ struct MacReach: Sendable {
             throw EscapeRefusal("it is longer than \(Self.maximumLinkSize) bytes")
         }
         return item
+    }
+
+    /// What `step` returns, unless it takes longer than a minute, as for a file on a volume that is
+    /// gone. It is then left to end on its own.
+    func inTime<T: Sendable>(_ step: @escaping @Sendable () async -> T) async throws(EscapeRefusal)
+        -> T
+    {
+        let (answers, answer) = AsyncStream.makeStream(of: T.self)
+        Task { answer.yield(await step()) }
+        let limit = Task {
+            await pause(.seconds(60))
+            answer.finish()
+        }
+        defer { limit.cancel() }
+        for await first in answers { return first }
+        throw EscapeRefusal("macOS did not answer in time")
     }
 
     /// Examines `path`. If no file has the whole name, a line number at its end, such as `:12` or
@@ -122,8 +138,7 @@ extension OpenItem {
     /// The URL, or the file's full path on the Mac.
     var name: String {
         switch self {
-        case .url(let url): url
-        case .file(let path, _): path
+        case .url(let name), .file(let name, _): name
         }
     }
 

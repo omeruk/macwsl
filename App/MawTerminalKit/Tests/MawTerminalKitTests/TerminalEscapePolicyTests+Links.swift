@@ -22,7 +22,8 @@ extension TerminalEscapePolicyTests {
         /// What happens while the question is open.
         var whileAsked: () async throws -> Void = {}
 
-        init(in origin: SessionOrigin = ubuntu) throws {
+        /// `prepare` changes what macOS does before the pane is made.
+        init(in origin: SessionOrigin = ubuntu, _ prepare: (FakeMac) -> Void = { _ in }) throws {
             let directory = FileManager.default.temporaryDirectory
                 .appending(path: "maw-links-\(UUID().uuidString)")
             try FileManager.default.createDirectory(
@@ -30,6 +31,7 @@ extension TerminalEscapePolicyTests {
             home = try realPath(directory.path)
             session.origin = origin
             mac.answer = .success(.allowed(home: home, folders: nil))
+            prepare(mac)
             pane = PaneController(
                 profile: .localShell("/bin/sh"), session: session, mac: mac.reach)
             pane.confirmLink = { [unowned self] item in
@@ -332,6 +334,32 @@ extension TerminalEscapePolicyTests {
         try clicker.write("notes.txt")
         try await clicker.click(Self.osc8(clicker.path("notes.txt")))
         #expect(clicker.mac.checksOnTheMainThread.withLock { $0 } == [false, false])
+    }
+
+    /// macOS can hold a file of a volume that is gone, or an opening, for as long as it likes. A
+    /// minute later the pane says so, and its next link opens.
+    @Test func aLinkThatMacOSHoldsIsGivenUpAfterAMinute() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let clicker = try Clicker(in: .mac) {
+            $0.beforeCheck = { _ = gate.wait(timeout: .now() + 30) }
+        }
+        try clicker.write("notes.txt")
+        try clicker.press(Self.osc8(clicker.path("notes.txt")))
+        await clicker.mac.endLimit()
+        try #require(await waitUntil(seconds: 10) { clicker.pane.opening == nil })
+        clicker.expectRefused("macOS did not answer in time")
+        #expect(clicker.questions.isEmpty)
+        clicker.pane.showNotice("")
+        clicker.mac.holdsOpenings = true
+        try clicker.press(Self.osc8("https://example.com/1"))
+        try #require(await waitUntil(seconds: 10) { clicker.mac.openings.count == 1 })
+        await clicker.mac.endLimit()
+        try #require(await waitUntil(seconds: 10) { clicker.pane.opening == nil })
+        clicker.expectRefused("macOS did not answer in time")
+        clicker.mac.endOpenings()
+        try await clicker.click(Self.osc8("https://example.com/2"))
+        #expect(clicker.mac.opened.last == .url("https://example.com/2"))
     }
 
     @Test func aLinkThatMacOSDoesNotOpenIsReported() async throws {

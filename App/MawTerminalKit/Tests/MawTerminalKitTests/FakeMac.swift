@@ -24,12 +24,19 @@ final class FakeMac {
     private(set) var opened: [OpenItem] = []
     /// macOS's reason why it opens nothing, if it does not.
     var openFailure: String?
+    /// Whether macOS holds each opening until `endOpenings()`.
+    var holdsOpenings = false
+    private(set) var openings: [AsyncStream<Void>.Continuation] = []
     /// For each check of a file, whether it ran on the main thread.
     let checksOnTheMainThread = OSAllocatedUnfairLock(initialState: [Bool]())
+    /// What macOS does before each check of a file, on the thread of the check.
+    var beforeCheck: @Sendable () -> Void = {}
     /// The pauses under way, which `endPauses(_:)` ends, and how many have ended so.
     private var pauses: [AsyncStream<Void>.Continuation] = []
     private var endedPauses = 0
     private var notices: [AsyncStream<Void>.Continuation] = []
+    /// The minutes under way that macOS has for a file or an opening.
+    private var limits: [AsyncStream<Void>.Continuation] = []
 
     var reach: MacReach {
         let examine = MacReach().examine
@@ -39,11 +46,13 @@ final class FakeMac {
                 if takesTheText { written.append(text) }
                 return takesTheText
             },
-            examine: { [checksOnTheMainThread] path, share in
+            examine: { [checksOnTheMainThread, beforeCheck] path, share in
                 checksOnTheMainThread.withLock { $0.append(pthread_main_np() != 0) }
+                beforeCheck()
                 return examine(path, share)
             },
             open: { [self] item in
+                if holdsOpenings { await wait { openings.append($0) } }
                 if openFailure == nil { opened.append(item) }
                 return openFailure
             },
@@ -52,6 +61,7 @@ final class FakeMac {
                 case .milliseconds(100):
                     await wait { pauses.append($0) }
                     if !Task.isCancelled { endedPauses += 1 }
+                case .seconds(60): await wait { limits.append($0) }
                 default: await wait { notices.append($0) }
                 }
             })
@@ -107,5 +117,18 @@ final class FakeMac {
     func endNotices() async {
         await turn { !notices.isEmpty }
         for notice in notices { notice.yield() }
+    }
+
+    /// Ends the minute that macOS has for the step under way, once it has begun.
+    func endLimit() async {
+        await turn { !limits.isEmpty }
+        for limit in limits { limit.yield() }
+        limits = []
+    }
+
+    /// Lets macOS go on with every opening that it holds, and with each later one at once.
+    func endOpenings() {
+        holdsOpenings = false
+        for opening in openings { opening.yield() }
     }
 }

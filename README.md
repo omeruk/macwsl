@@ -894,7 +894,7 @@ computer that you reach with ssh. The app therefore asks first:
   holds until the pane's session ends. In the settings (⌘,), page `general`, `programs write
   clipboard` is `ask` at first, or `on` or `off` (`clipboardWrite` in `settings.json`).
 - **Links.** A ⌘-click on a link, a URL, or a path asks first, with the whole URL or the whole
-  path on the Mac. A line number at the end of a path, such as `main.swift:12`, is left out.
+  path on the Mac. A line number at its end, such as in `/mnt/mac/main.swift:12`, is left out.
 
 A program cannot read the clipboard. What opens is an `http`, `https`, `mailto`, or `file` URL, or
 an absolute path, of at most 2,048 bytes, and no file that `xdg-open` refuses, such as a script. In

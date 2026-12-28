@@ -691,16 +691,20 @@ package final class WindowModel {
         return reports
     }
 
-    /// Asks before a link that the user clicked opens, with exactly what will be opened.
+    /// Asks before a link that the user clicked opens, with exactly what will be opened. Its host,
+    /// or the file's name, stands apart too, because a long text can hide it at its end.
     private func confirmOpening(_ item: OpenItem) async -> Bool {
-        let kind =
+        let url = item.location
+        let (kind, end) =
             switch item {
-            case .url: "link"
-            case .file(_, let isDirectory): isDirectory ? "folder" : "file"
+            case .url: ("link", url?.host(percentEncoded: true))
+            case .file(_, true): ("folder", url?.lastPathComponent)
+            case .file: ("file", url?.lastPathComponent)
             }
+        let target = end.map { "It leads to \(ReportedText.shownDirectory($0)). " } ?? ""
         let question = Confirmation(
-            message: "Open this \(kind)?", detail: "The text in the pane can say something else.",
-            confirmTitle: "Open",
+            message: "Open this \(kind)?",
+            detail: target + "The text in the pane can say something else.", confirmTitle: "Open",
             text: DisplayableText.make(item.name, replacement: "?", byteLimit: .max))
         return await host?.confirm(question) ?? false
     }

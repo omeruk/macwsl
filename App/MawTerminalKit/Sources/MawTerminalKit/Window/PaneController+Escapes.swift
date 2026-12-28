@@ -199,7 +199,7 @@ extension PaneController {
             guard try await mac.item(for: link, from: origin) == item else {
                 return "it leads to another file now"
             }
-            return await mac.open(item)
+            return try await mac.inTime { [mac] in await mac.open(item) }
         } catch {
             return error.reason
         }
