@@ -394,7 +394,11 @@ struct GuestSettingsIntegrationTests {
             let blocked = try await firstSession()
             #expect(blocked.warned && blocked.milliseconds < 4_000, "\(blocked)")
         }
-        let mask = try await maw.guestShell("systemctl mask systemd-binfmt", root: true)
+        // Stopped first, which removes the entries in binfmt_misc. The shutdown does not stop a
+        // masked service, and Rosetta's entry keeps a file of /run/maw/rosetta open, so the
+        // unmount of that folder could fail. `mask --now` leaves the entries too.
+        let mask = try await maw.guestShell(
+            "systemctl stop systemd-binfmt && systemctl mask systemd-binfmt", root: true)
         try #require(mask.status == 0, "\(mask.standardError)")
         try await settings.stopDistribution()
         let masked = try await firstSession()
