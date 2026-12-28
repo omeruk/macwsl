@@ -117,8 +117,9 @@ lines are cut from it. On the Mac, this lost four things that 1.20.0 had:
 Both releases also keep what they make for a picture until the end of a chunk of output, 1.21.0 for
 raw pixels only, so that many short commands could fill the memory, and add an empty bitmap to each
 line's image, which takes most of the time on a Retina display. maw's commits release the one and
-leave out the other. Core Graphics keeps what each of its last drawings of a file needed. So a JPEG
-that is shown smaller is drawn in parts of 32 points, and other large pictures from a decoded copy.
+leave out the other. Core Graphics keeps what its last drawings of a file needed, so a JPEG shown
+smaller is drawn in parts of 32 points, and other large pictures from a copy. The owner accepted
+[four kinds of picture](../known-limitations.md) that take up to about twice the memory of 1.20.0.
 
 **The options.** `TerminalOptions.pane` raises five of SwiftTerm's limits, so that the screenshots
 of large displays, the photos of current phones, and long web pages are shown as with 1.20.0.

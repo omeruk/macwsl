@@ -1408,20 +1408,20 @@ from `main`.
 Deliberate choices that a decision record explains and that no phase plans to change.
 
 - **The terminal app refuses some pictures, and shows a few otherwise than SwiftTerm 1.20.0 did.**
-  They are SwiftTerm's own limits, which keep a program in a pane from the Mac's files and bound
-  what one picture takes of the app's memory and time.
-  - **Refused, because it was the danger:** a picture that a program names as a file or as a shared
-    memory object, and one in a format outside SwiftTerm's 13, such as PDF, SVG, or PSD. A program
-    can show it if it sends it as PNG.
+  SwiftTerm's limits keep a program in a pane from the Mac's files and bound what a picture takes.
+  - **Refused, because it was the danger:** a picture that a program names as a file or a shared
+    memory object, and a format outside SwiftTerm's 13, such as PDF or SVG, unless sent as PNG.
   - **Refused, because it is too large:** a picture's file above about 300 MB; in iTerm2's way, a
     picture above 209 million pixels (104 million with more than 8 bits per channel) or 65,535 on a
     side; in Kitty's way, one above 100 million pixels or 10,000 on a side, or a raw one above
     320 MiB that a program gives an ID; and a sixel picture above 16.7 million pixels.
   - **Shown smaller:** a picture in iTerm2's way or a sixel picture, only as far as it goes beyond
     4,096 points in width, 104.8 million pixels on the screen, or 4,096 lines. In Kitty's way, one
-    that needs more than those pixels is refused. In a background tab on a Mac with a Retina
-    display, a picture is twice as wide and high, as with 1.20.0, so it reaches these limits at
-    4,096 pixels in width or 26 million pixels.
+    that needs more pixels is refused. In a background tab on a Retina display, a picture is twice
+    as wide and high, as with 1.20.0, so its limits are 4,096 pixels in width or 26 million pixels.
+  - **More memory:** a very large TIFF in nearly one color, a floating-point TIFF that fills the
+    pane, an upright phone photo with a gain map, and a PNG damaged from its start take up to about
+    twice the memory of 1.20.0. It stops growing, and the PNG also takes about a third longer.
   - **Otherwise different:** of a file with several pictures, only the first counts: a TIFF with two
     sizes is less sharp. A width is rounded up to whole points. In Kitty's way, the cursor stands
     elsewhere after raw, cropped, turned, or shifted pictures. Commands that break Kitty's protocol
