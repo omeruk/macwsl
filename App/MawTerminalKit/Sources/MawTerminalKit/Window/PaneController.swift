@@ -58,8 +58,8 @@ final class PaneController {
     @ObservationIgnored var confirmLink: ((OpenItem) async -> Bool)?
     /// The setting for clipboard writes, read for each step of one.
     @ObservationIgnored var clipboardSetting: () -> ClipboardWriteSetting = { .ask }
-    /// Called when a question that had the keys goes, so that the terminal gets them again.
-    @ObservationIgnored var onQuestionEnd: (() -> Void)?
+    /// Called when a question that had the keys goes or is hidden: the terminal gets them again.
+    @ObservationIgnored var onKeysReturned: (() -> Void)?
     /// Makes the session that Enter starts after the offer of a new session.
     @ObservationIgnored var makeSession: ((Profile) -> (any TerminalSession)?)?
 
@@ -77,10 +77,7 @@ final class PaneController {
     @ObservationIgnored private var noticeEnd: Task<Void, Never>?
     /// Whether the pane is on screen: its tab is selected, and its window is visible.
     @ObservationIgnored var isVisible = false {
-        didSet {
-            clipboard.question?.visibleSince = isVisible ? mac.now() : nil
-            clipboard.question?.takesKeys = false
-        }
+        didSet { visibilityChanged() }
     }
 
     @ObservationIgnored private var appearance: TerminalAppearance?
@@ -199,6 +196,8 @@ final class PaneController {
 
     func terminate() {
         endClipboardWrites()
+        // Output that was read already does nothing any more.
+        session.delegate = nil
         session.terminate()
     }
 
@@ -207,7 +206,7 @@ final class PaneController {
         notice = ReportedText.shown(text)
         noticeEnd?.cancel()
         noticeEnd = Task {
-            await mac.noticeTime()
+            await mac.pause(.seconds(4))
             if !Task.isCancelled { notice = nil }
         }
     }

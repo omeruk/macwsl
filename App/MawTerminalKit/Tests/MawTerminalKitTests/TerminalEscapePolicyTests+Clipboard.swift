@@ -14,7 +14,7 @@ extension TerminalEscapePolicyTests {
     @MainActor
     final class Writer {
         let mac = FakeMac()
-        let session = PaneControllerTests.IdleSession()
+        private(set) var session = PaneControllerTests.IdleSession()
         let pane: PaneController
         var setting: ClipboardWriteSetting
 
@@ -28,7 +28,22 @@ extension TerminalEscapePolicyTests {
         }
 
         func feed(_ content: Data) {
-            pane.terminalView.feed(text: "\u{1B}]52;c;\(content.base64EncodedString())\u{07}")
+            print("\u{1B}]52;c;\(content.base64EncodedString())\u{07}")
+        }
+
+        /// What the pane's program prints, as its session gives it to the pane.
+        func print(_ text: String) {
+            session.delegate?.session(session, didReceive: ArraySlice(text.utf8))
+        }
+
+        /// The program ends with an error, and the user presses Enter for a new session.
+        func startNewSession() {
+            let next = PaneControllerTests.IdleSession()
+            next.origin = session.origin
+            pane.makeSession = { _ in next }
+            pane.session(session, didTerminateWith: .exited(1))
+            pane.send(source: pane.terminalView, data: [0x0D])
+            session = next
         }
 
         /// Writes `text` and waits for the daemon's answer, if it was asked.
@@ -43,7 +58,7 @@ extension TerminalEscapePolicyTests {
 
         /// Answers the question once it takes an answer, and waits for the daemon's.
         func answer(allow: Bool) async {
-            mac.now += .seconds(1)
+            await mac.endPauses(11)
             pane.answer(allow: allow)
             await settle()
         }
@@ -190,7 +205,7 @@ extension TerminalEscapePolicyTests {
             #expect(writer.pane.notice == notice)
         }
         #expect(writer.mac.written == ["ğü", "a", ""])
-        writer.mac.endNotices()
+        await writer.mac.endNotices()
         #expect(await waitUntil(seconds: 10) { writer.pane.notice == nil })
     }
 
@@ -229,20 +244,20 @@ extension TerminalEscapePolicyTests {
 
     /// The program chooses when the question appears, so a click counts only once it has been
     /// visible for a second, neither on a button nor on its text, which would give it the keys.
+    /// Only the pauses count: output that holds the main thread hides the question meanwhile.
     @Test func osc52QuestionIgnoresClicksInItsFirstSecond() async {
         let writer = Writer()
         var focused = 0
         writer.pane.onFocus = { _ in focused += 1 }
         await writer.write("text")
-        for _ in 0..<2 {
+        for _ in 0..<11 {
             writer.pane.answer(allow: true)
             writer.pane.answer(allow: false)
             writer.pane.questionClicked()
             #expect(writer.pane.clipboard.question?.takesKeys == false && focused == 0)
             #expect(writer.mac.asked.count == 1 && !writer.pane.clipboard.isDeclined)
-            writer.mac.now += .milliseconds(999)
+            await writer.mac.endPauses(1)
         }
-        writer.mac.now -= .milliseconds(998)
         writer.pane.questionClicked()
         #expect(writer.pane.clipboard.question?.takesKeys == true && focused == 1)
         writer.pane.answer(allow: true)
@@ -251,22 +266,25 @@ extension TerminalEscapePolicyTests {
     }
 
     /// In a tab in the background, the second begins when the tab comes to the front, each time.
+    /// When the tab leaves it, the terminal gets the keys again.
     @Test func osc52QuestionWaitsForItsTabToComeToTheFront() async {
         let writer = Writer()
+        var returns = 0
+        writer.pane.onKeysReturned = { returns += 1 }
         writer.pane.isVisible = false
         await writer.write("text")
-        writer.mac.now += .seconds(60)
-        #expect(!writer.pane.takesAnswer)
-        for _ in 0..<2 {
+        #expect(!writer.pane.takesAnswer && writer.pane.clipboard.quietTime == nil)
+        for round in 1...2 {
             writer.pane.isVisible = true
+            await writer.mac.endPauses(10)
             #expect(!writer.pane.takesAnswer)
-            writer.mac.now += .seconds(1)
+            await writer.mac.endPauses(1)
             #expect(writer.pane.takesAnswer)
             writer.pane.questionClicked()
-            #expect(writer.pane.clipboard.question?.takesKeys == true)
+            #expect(writer.pane.clipboard.question?.takesKeys == true && returns == round - 1)
             writer.pane.isVisible = false
             #expect(!writer.pane.takesAnswer)
-            #expect(writer.pane.clipboard.question?.takesKeys == false)
+            #expect(writer.pane.clipboard.question?.takesKeys == false && returns == round)
         }
     }
 
@@ -299,9 +317,23 @@ extension TerminalEscapePolicyTests {
         await writer.write("again")
         writer.expectRefused("you did not allow it in this session")
         #expect(writer.mac.asked.count == 1)
-        writer.pane.session(writer.session, didTerminateWith: .exited(1))
+        writer.startNewSession()
         await writer.write("in a new session")
+        #expect(writer.pane.session === writer.session && writer.session.isRunning)
         #expect(writer.pane.clipboard.question?.text == "in a new session")
+    }
+
+    /// The first second of a question that has gone does not count for the next one.
+    @Test func osc52QuestionOfANewSessionHasItsOwnFirstSecond() async {
+        let writer = Writer()
+        await writer.write("text")
+        await writer.mac.endPauses(10)
+        writer.startNewSession()
+        await writer.write("in a new session")
+        await writer.mac.endPauses(10)
+        #expect(writer.pane.clipboard.question != nil && !writer.pane.takesAnswer)
+        await writer.mac.endPauses(1)
+        #expect(writer.pane.takesAnswer)
     }
 
     // MARK: Several writes
@@ -320,7 +352,7 @@ extension TerminalEscapePolicyTests {
         let writer = Writer()
         await writer.write("allowed")
         writer.mac.holdsAnswers = true
-        writer.mac.now += .seconds(1)
+        await writer.mac.endPauses(11)
         writer.pane.answer(allow: true)
         #expect(await waitUntil(seconds: 10) { writer.mac.asked.count == 2 })
         writer.feed(Data("later".utf8))
@@ -378,7 +410,7 @@ extension TerminalEscapePolicyTests {
         if allowed { await writer.write("text") }
         writer.mac.holdsAnswers = true
         if allowed {
-            writer.mac.now += .seconds(1)
+            await writer.mac.endPauses(11)
             writer.pane.answer(allow: true)
         } else {
             writer.feed(Data("text".utf8))
@@ -389,5 +421,31 @@ extension TerminalEscapePolicyTests {
         writer.mac.answerAll()
         await request?.value
         #expect(writer.mac.written.isEmpty && writer.pane.clipboard.question == nil)
+    }
+
+    /// What the program printed last can be on its way when its pane closes.
+    @Test(arguments: [Ending.closes, .isReplaced], [SessionOrigin.mac, ubuntu])
+    func osc52ThatArrivesAfterItsSessionIsDropped(_ ending: Ending, _ origin: SessionOrigin) async {
+        let writer = Writer(in: origin, .on)
+        Self.end(writer, ending)
+        await writer.write("text")
+        #expect(writer.mac.written.isEmpty && writer.mac.asked.isEmpty)
+    }
+
+    /// The pane's own next line, such as `[exited 1]`, or the next session's output would
+    /// otherwise end the write that its program had begun.
+    @Test(arguments: Ending.allCases, [ClipboardWriteSetting.ask, .on])
+    func osc52WithoutAnEndGoesWithItsSession(
+        _ ending: Ending, _ setting: ClipboardWriteSetting
+    ) async {
+        for origin in [SessionOrigin.mac, Self.ubuntu] {
+            let writer = Writer(in: origin, setting)
+            writer.print("\u{1B}]52;c;dGV4dA==")
+            Self.end(writer, ending)
+            writer.pane.terminalView.feed(text: "\u{07}")
+            await writer.settle()
+            #expect(writer.mac.written.isEmpty && writer.mac.asked.isEmpty)
+            #expect(writer.pane.clipboard.question == nil)
+        }
     }
 }

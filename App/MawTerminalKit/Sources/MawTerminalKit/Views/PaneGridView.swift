@@ -45,7 +45,7 @@ struct PaneBox: View {
 
     var body: some View {
         Box(
-            title: title, trailingTitle: pane.notice,
+            title: pane.notice ?? title,
             titleColor: isActive ? chrome.text : chrome.textSecondary,
             borderColor: isActive ? chrome.lineStrong : chrome.line
         ) {

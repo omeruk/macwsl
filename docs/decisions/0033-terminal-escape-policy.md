@@ -36,10 +36,13 @@ another computer that they reach with ssh can hold any sequence, and chooses whe
    the app looks at the setting and asks the daemon once more, and then writes exactly the text
    that the question was about.
 6. **The question names what the owner can trust**: the distribution or the shell, never the title
-   that the program sets, the number of bytes, and up to 256 bytes of the text.
-7. **A program cannot have its own question answered.** It chooses when the question appears, so
-   no key that is typed for the pane answers it, and no click counts in its first second. It lies
-   over the pane, whose size stays the same, because a program would notice a change.
+   that the program sets, the number of bytes, and up to 256 bytes of the text, all of them in
+   sight. In a pane without room for that, it asks for a larger one.
+7. **A program cannot have its own question answered.** It chooses when the question appears, so no
+   key that is typed for the pane answers it, and no click counts in its first second, which begins
+   anew when it was out of sight. The app counts this second in steps, because output can hold it
+   until the question is drawn. The question lies over the pane, whose size stays the same, because
+   a program would notice a change.
 8. **One question at a time.** While the first checks of a write run, a newer write of the pane
    takes its place; from the question until the text is written, further writes are dropped.
    **Don't Allow** holds for the pane until its session ends or the setting becomes `on`.

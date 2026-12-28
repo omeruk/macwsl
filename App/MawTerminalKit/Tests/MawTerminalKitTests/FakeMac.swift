@@ -26,8 +26,9 @@ final class FakeMac {
     var openFailure: String?
     /// For each check of a file, whether it ran on the main thread.
     let checksOnTheMainThread = OSAllocatedUnfairLock(initialState: [Bool]())
-    /// The time that the pane reads; a test moves it.
-    var now = ContinuousClock.now
+    /// The pauses under way, which `endPauses(_:)` ends, and how many have ended so.
+    private var pauses: [AsyncStream<Void>.Continuation] = []
+    private var endedPauses = 0
     private var notices: [AsyncStream<Void>.Continuation] = []
 
     var reach: MacReach {
@@ -46,12 +47,21 @@ final class FakeMac {
                 if openFailure == nil { opened.append(item) }
                 return openFailure
             },
-            now: { [self] in now },
-            noticeTime: { [self] in
-                let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
-                notices.append(continuation)
-                for await _ in stream { return }
+            pause: { [self] length in
+                switch length {
+                case .milliseconds(100):
+                    await wait { pauses.append($0) }
+                    if !Task.isCancelled { endedPauses += 1 }
+                default: await wait { notices.append($0) }
+                }
             })
+    }
+
+    /// Returns once the continuation that `add` gets is resumed, or the task is cancelled.
+    private func wait(_ add: (AsyncStream<Void>.Continuation) -> Void) async {
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
+        add(continuation)
+        for await _ in stream { return }
     }
 
     private func access(of name: DistroName) async -> Result<MacAccess, MawError> {
@@ -70,8 +80,32 @@ final class FakeMac {
         waiting = []
     }
 
-    /// Ends the time for which a notice is shown.
-    func endNotices() {
+    /// Ends `count` pauses, one after the other, as each begins. A question takes an answer after
+    /// eleven: the first does not count, and ten make its second.
+    func endPauses(_ count: Int) async {
+        for _ in 0..<count {
+            let ended = endedPauses
+            await turn {
+                guard endedPauses == ended else { return true }
+                for pause in pauses { pause.yield() }
+                pauses = []
+                return false
+            }
+        }
+    }
+
+    /// Lets other tasks run until `condition` holds. The bound counts turns, not time.
+    private func turn(until condition: () -> Bool) async {
+        var turns = 0
+        while !condition(), turns < 100 {
+            await Task.yield()
+            turns += 1
+        }
+    }
+
+    /// Ends the time for which a notice is shown, once it has begun.
+    func endNotices() async {
+        await turn { !notices.isEmpty }
         for notice in notices { notice.yield() }
     }
 }

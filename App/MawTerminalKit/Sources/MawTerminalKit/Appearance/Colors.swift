@@ -44,10 +44,10 @@ extension EnvironmentValues {
 
 extension Text {
     /// Text in the chrome font with the design's 20 pt line height.
-    func chromeStyle(_ color: ThemeColor, semibold: Bool = false) -> some View {
+    func chromeStyle(_ color: ThemeColor, semibold: Bool = false, lines: Int? = 1) -> some View {
         font(MawFonts.chromeFont(semibold: semibold))
             .foregroundStyle(color.color)
-            .lineLimit(1)
+            .lineLimit(lines)
     }
 }
 

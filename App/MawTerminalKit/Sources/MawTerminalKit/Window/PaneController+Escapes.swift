@@ -5,14 +5,12 @@ import MawProtocol
 struct ClipboardWrites {
     /// The question that lies over the pane, about exactly the text that Allow writes.
     struct Question: Equatable {
-        /// How long it must have been visible before a click counts: the program chooses when
-        /// it appears, and can let it appear where the user is about to click.
-        static let quietTime = Duration.seconds(1)
         static let previewLimit = 256
 
         let text: String
-        /// Since when it has been visible, or `nil` while its tab or its window is not.
-        var visibleSince: ContinuousClock.Instant?
+        /// Whether it has been visible for a second, before which no click counts: the program
+        /// chooses when it appears, and can let it appear where the user is about to click.
+        var takesAnswer = false
         /// Whether the user has given it the keys, by a click on its text.
         var takesKeys = false
 
@@ -34,6 +32,8 @@ struct ClipboardWrites {
     var isDeclined = false
     /// The request to the daemon under way.
     var request: Task<Void, Never>?
+    /// The question's first second, while the pane is on screen.
+    var quietTime: Task<Void, Never>?
 }
 
 /// What a pane's program may do on the Mac with escape sequences
@@ -58,16 +58,33 @@ extension PaneController {
             } else if pane.clipboardSetting() == .on {
                 pane.write(text)
             } else {
-                pane.clipboard.question = ClipboardWrites.Question(
-                    text: text, visibleSince: pane.isVisible ? pane.mac.now() : nil)
+                pane.clipboard.question = ClipboardWrites.Question(text: text)
+                pane.startQuietTime()
             }
         }
     }
 
     /// Whether the question takes an answer now.
-    var takesAnswer: Bool {
-        guard let since = clipboard.question?.visibleSince else { return false }
-        return mac.now() - since >= ClipboardWrites.Question.quietTime
+    var takesAnswer: Bool { clipboard.question?.takesAnswer == true }
+
+    /// The pane or its question came on screen or left it: the first second begins anew.
+    func visibilityChanged() {
+        returnKeys()
+        startQuietTime()
+    }
+
+    /// Lets the question take an answer after eleven pauses of 100 ms, of which the first does not
+    /// count: while output of the program holds the main thread, the question may not be drawn
+    /// yet, and a click waits, but no more than one pause ends.
+    private func startQuietTime() {
+        clipboard.quietTime?.cancel()
+        clipboard.question?.takesAnswer = false
+        guard isVisible, clipboard.question != nil else { return }
+        clipboard.quietTime = Task { [weak self, mac] in
+            for _ in 0...10 { await mac.pause(.milliseconds(100)) }
+            guard !Task.isCancelled else { return }
+            self?.clipboard.question?.takesAnswer = true
+        }
     }
 
     /// A click on the question's text gives it the keys, if it takes an answer.
@@ -96,18 +113,26 @@ extension PaneController {
         }
     }
 
-    /// The session ended or was replaced: its question goes, and nothing is written for it.
+    /// The session ended or was replaced: its question goes, and nothing is written for it. CAN
+    /// drops a write without an end, which the pane's next line, such as `[exited 1]`, would end.
     func endClipboardWrites() {
+        terminalView.feed(byteArray: [0x18])
         clipboard.request?.cancel()
         endQuestion()
         clipboard = ClipboardWrites()
     }
 
-    /// Takes the question away; if it had the keys, the terminal gets them again.
     private func endQuestion() {
-        let hadKeys = clipboard.question?.takesKeys == true
+        returnKeys()
+        clipboard.quietTime?.cancel()
         clipboard.question = nil
-        if hadKeys { onQuestionEnd?() }
+    }
+
+    /// If the question has the keys, the terminal gets them again.
+    private func returnKeys() {
+        guard clipboard.question?.takesKeys == true else { return }
+        clipboard.question?.takesKeys = false
+        onKeysReturned?()
     }
 
     private var settingRefusal: EscapeRefusal? {

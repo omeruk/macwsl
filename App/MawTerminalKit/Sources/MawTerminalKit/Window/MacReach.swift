@@ -62,11 +62,7 @@ struct MacReach: Sendable {
             return error.localizedDescription
         }
     }
-    var now: @MainActor @Sendable () -> ContinuousClock.Instant = { .now }
-    /// Returns once a notice has been shown long enough.
-    var noticeTime: @MainActor @Sendable () async -> Void = {
-        try? await Task.sleep(for: .seconds(4))
-    }
+    var pause: @MainActor @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     /// What `origin`'s rules share: `nil` in a local pane, which the daemon's rules do not
     /// concern. A distribution that may not use the Mac now, or is not known yet, is refused.

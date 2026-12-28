@@ -92,7 +92,10 @@ package final class WindowModel {
         }
     }
     private(set) var panes: [PaneID: PaneController] = [:]
-    var palette: PaletteState?
+    var palette: PaletteState? {
+        // It covered the panes: the first second of a question in one of them begins anew.
+        didSet { for pane in panes.values where palette == nil { pane.visibilityChanged() } }
+    }
     /// ⌘+ and ⌘- change the font size of this window only, as in Terminal and Windows Terminal.
     private(set) var fontSizeAdjustment = 0.0
     /// A theme shown instead of the selected one while the user browses themes.
@@ -380,7 +383,7 @@ package final class WindowModel {
             return await confirmOpening(item)
         }
         pane.clipboardSetting = { [weak self] in self?.settings.clipboardWrite ?? .off }
-        pane.onQuestionEnd = { [weak self] in self?.focusSelectedTab() }
+        pane.onKeysReturned = { [weak self] in self?.focusSelectedTab() }
         pane.apply(
             TerminalAppearance(settings: effectiveSettings, fontSizeAdjustment: fontSizeAdjustment))
         panes[pane.id] = pane
