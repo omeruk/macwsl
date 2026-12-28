@@ -392,6 +392,44 @@ import UniformTypeIdentifiers
                 == .success(.file(real("moved.txt"), isDirectory: false)))
     }
 
+    /// A link in a pane with the Mac's own shell may name a file or a folder anywhere on the
+    /// Mac. The item is what the path leads to.
+    @Test func opensAPathOfTheMacOutsideTheHomeDirectory() throws {
+        let note = outside.appending(path: "note.txt")
+        try Data("text\n".utf8).write(to: note)
+        try FileManager.default.createSymbolicLink(
+            atPath: home.appending(path: "link").path, withDestinationPath: note.path)
+        let folder = try #require(OpenFileCheck.realPath(outside.path))
+        for path in [note.path, real("link")] {
+            #expect(
+                OpenFileCheck.check(macPath: path)
+                    == .success(.file(folder + "/note.txt", isDirectory: false)))
+        }
+        #expect(
+            OpenFileCheck.check(macPath: outside.path)
+                == .success(.file(folder, isDirectory: true)))
+    }
+
+    /// Such a path passes the same examination as one that `xdg-open` names.
+    @Test func examinesAPathOfTheMacLikeASharedOne() throws {
+        try write("run.txt", mode: 0o755)
+        try write("tool.txt", [0xCF, 0xFA, 0xED, 0xFE])
+        try write("run.command")
+        #expect(
+            OpenFileCheck.check(macPath: real("run.txt"))
+                == .failure(OpenRefusal(kind: .executable)))
+        #expect(
+            OpenFileCheck.check(macPath: real("tool.txt"))
+                == .failure(OpenRefusal(kind: .executable)))
+        #expect(
+            OpenFileCheck.check(macPath: real("run.command"))
+                == .failure(OpenRefusal(kind: .terminalFile)))
+        for name in ["none.txt", "none/x", "run.txt/x"] {
+            #expect(
+                OpenFileCheck.check(macPath: real(name)) == .failure(OpenRefusal(.openNotFound)))
+        }
+    }
+
     /// A Keynote document saved as one file is opened.
     @Test func opensAKeynoteDocumentFile() throws {
         try write("Talk.key", Array("PK\u{3}\u{4}".utf8))

@@ -1,4 +1,5 @@
 import Foundation
+import MawCore
 
 /// The size of a terminal grid.
 public struct TerminalSize: Hashable, Sendable {
@@ -49,6 +50,14 @@ public enum TerminationStatus: Hashable, Sendable {
         case .unknown: "ended"
         }
     }
+}
+
+/// Where a session's program runs, which decides what its escape sequences may do on the Mac
+/// (docs/decisions/0033-terminal-escape-policy.md).
+public enum SessionOrigin: Hashable, Sendable {
+    case mac
+    /// The distribution that the session opened, or `nil` before it has.
+    case distribution(DistroName?)
 }
 
 /// Errors starting or running a session.
@@ -196,6 +205,7 @@ public protocol TerminalSession: AnyObject {
     func foregroundProgram(within timeout: Duration) async -> ForegroundReport
     /// The profile that a split of the session's pane opens, or `nil` for the pane's own.
     var splitProfile: Profile? { get }
+    var origin: SessionOrigin { get }
 
     /// Starts the program with the terminal at `size`.
     func start(size: TerminalSize) throws(TerminalSessionError)

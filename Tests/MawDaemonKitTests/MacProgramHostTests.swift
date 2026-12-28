@@ -888,7 +888,8 @@ enum MacProgramHostTests {
 
         /// What a child in the program's own process group writes at the SIGHUP that follows the
         /// program's exit arrives before the stream's end, however long it takes: the child writes
-        /// again only once the test has read its first word and answered.
+        /// again only once the test has read its first word and answered. `wait` lets the child
+        /// act on the signal at once, whenever it comes.
         @Test func deliversWhatAChildWritesAtTheHangUp() async throws {
             let agent = FakeAgent()
             let host = Self.host(agent, endGrace: .seconds(3600))
@@ -898,7 +899,7 @@ enum MacProgramHostTests {
             defer { child.end() }
             let script =
                 "exec 3<&0; (trap 'echo one; read word <&3; echo $word; exit' HUP; echo ready; "
-                + child.arguments.joined(separator: " ") + ") & read line"
+                + child.arguments.joined(separator: " ") + " & wait) & read line"
             let streams = try Self.begin(Self.start(["/bin/sh", "-c", script]), on: agent)
             func say(_ line: String, after output: String) throws {
                 let read = try Self.readOutput(streams[1]) { $0 == Array("\(output)\n".utf8) }

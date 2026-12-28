@@ -295,7 +295,12 @@ import os
                 forwarder.forwarding
                     == PortForwarding(notForwarded: [.init(port: port, reason: .inUseOnMac)])
             })
-        // The other address was not left bound.
+        // The other address was not left bound: nothing listens there once the copies that
+        // starting programs hold have closed too (`isClosed`), and it can be bound.
+        #expect(
+            await Self.eventually {
+                LoopbackListeners.probe(ipv6: !onIPv6, port: port) == ECONNREFUSED
+            })
         if case .success(let other) = LoopbackListeners.listen(ipv6: !onIPv6, port: port) {
             other.close()
         } else {

@@ -5,6 +5,7 @@
     import MawMacFiles
     import MawProtocol
     import MawVirtualization
+    import MawXPC
     import os
 
     /// A distribution's Mac programs (docs/decisions/0025-mac-commands.md): it keeps the
@@ -350,17 +351,32 @@
             }
         }
 
+        /// Whether the distribution may use the Mac now, by the checks of a clipboard or open
+        /// request in their order. It does not count as activity
+        /// (docs/decisions/0033-terminal-escape-policy.md).
+        public func access() async -> MacAccess {
+            guard await isSwitchedOn() else { return .refused(.switchedOff) }
+            guard !isStopped else { return .refused(.machineStopping) }
+            guard let services = environment.services else { return .refused(.unreachable) }
+            if let refusal = services.session.check() { return .refused(refusal) }
+            return .allowed(home: environment.share.home, folders: environment.share.folders)
+        }
+
+        /// The switch is in distro.json: read on a thread of its own, never on the pool. A
+        /// switch-off while the file is read counts, though the read came before it.
+        private func isSwitchedOn() async -> Bool {
+            let isEnabled = environment.isEnabled
+            let generation = switchGeneration
+            let read = await runOnDedicatedThread { () -> Bool in isEnabled() }
+            return read && generation == switchGeneration
+        }
+
         private func begin(_ start: MacStart, on link: ChannelLink) async {
             guard programs[start.id] == nil, builtIns[start.id] == nil else {
                 refuse(start, .invalidRequest, on: link)
                 return
             }
-            // The switch is in distro.json: read on a thread of its own, never on the pool.
-            let isEnabled = environment.isEnabled
-            let generation = switchGeneration
-            let read = await runOnDedicatedThread { () -> Bool in isEnabled() }
-            // A switch-off while the file was read counts, though the read came before it.
-            let enabled = read && generation == switchGeneration
+            let enabled = await isSwitchedOn()
             let request = InteropPolicy.Request(
                 caller: start.caller, arguments: start.arguments, variables: start.environment,
                 terminalType: start.terminal?.type)

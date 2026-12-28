@@ -40,6 +40,7 @@ public final class LocalShellSession: TerminalSession {
     /// The shell's name for the tab and the window: the last component of its path, as
     /// `TerminalSessionError.displayablePath(_:)` shows a path from the settings.
     public let displayName: String
+    public var origin: SessionOrigin { .mac }
 
     public var workingDirectory: String? {
         tracker.directory

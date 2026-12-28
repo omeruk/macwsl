@@ -542,6 +542,11 @@
             await macPrograms.withLock { $0 }?.switchedOff()
         }
 
+        public func macAccess() async -> MacAccess {
+            if let host = macPrograms.withLock({ $0 }) { return await host.access() }
+            return .refused(featuresOff.contains(.interop) ? .switchedOffInGuest : .unreachable)
+        }
+
         /// Starts the distribution's DNS through the Mac before forwarding, so that the channel
         /// is open for the boot's first query. The relay opens its channel on a task of its own.
         private func startDNS() async {

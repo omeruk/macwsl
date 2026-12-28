@@ -1,5 +1,6 @@
 import AppKit
 import MawClient
+import MawProtocol
 import Observation
 import SwiftTerm
 
@@ -53,6 +54,12 @@ final class PaneController {
     @ObservationIgnored var onFocus: ((PaneID) -> Void)?
     /// Asks before pasting several lines. Returns whether to paste.
     @ObservationIgnored var confirmPaste: ((String) -> Bool)?
+    /// Asks before a link opens. Returns whether to open it.
+    @ObservationIgnored var confirmLink: ((OpenItem) async -> Bool)?
+    /// The setting for clipboard writes, read for each step of one.
+    @ObservationIgnored var clipboardSetting: () -> ClipboardWriteSetting = { .ask }
+    /// Called when a question that had the keys goes or is hidden: the terminal gets them again.
+    @ObservationIgnored var onKeysReturned: (() -> Void)?
     /// Makes the session that Enter starts after the offer of a new session.
     @ObservationIgnored var makeSession: ((Profile) -> (any TerminalSession)?)?
 
@@ -61,16 +68,32 @@ final class PaneController {
     @ObservationIgnored var onSessionStarted: (() -> Void)?
     @ObservationIgnored private var hasOutput = false
 
+    @ObservationIgnored let mac: MacReach
+    var clipboard = ClipboardWrites()
+    /// The link that is being checked, asked about, or opened.
+    @ObservationIgnored var opening: Task<Void, Never>?
+    /// What the pane's border says for a short time about a clipboard write or a link.
+    private(set) var notice: String?
+    @ObservationIgnored private var noticeEnd: Task<Void, Never>?
+    /// Whether the pane is on screen: its tab is selected, and its window is visible.
+    @ObservationIgnored var isVisible = false {
+        didSet { visibilityChanged() }
+    }
+
     @ObservationIgnored private var appearance: TerminalAppearance?
     @ObservationIgnored private var started = false
     /// Whether the pane shows `[↩ new session]`, so that Enter starts one.
     @ObservationIgnored private(set) var offersNewSession = false
 
-    init(id: PaneID = PaneID(), profile: Profile, session: any TerminalSession) {
+    init(
+        id: PaneID = PaneID(), profile: Profile, session: any TerminalSession, mac: MacReach
+    ) {
         self.id = id
+        self.mac = mac
         self.profile = profile
         self.session = session
-        terminalView = MawTerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 400))
+        terminalView = MawTerminalView(
+            frame: CGRect(x: 0, y: 0, width: 640, height: 400), options: .pane)
         terminalView.hideScroller()
         terminalView.terminalDelegate = self
         terminalView.pane = self
@@ -101,6 +124,7 @@ final class PaneController {
     /// Replaces the session with `replacement` and starts it in the same view, keeping the
     /// scrollback.
     private func replaceSession(with replacement: any TerminalSession) {
+        endClipboardWrites()
         session.delegate = nil
         session.terminate()
         session = replacement
@@ -171,7 +195,20 @@ final class PaneController {
     }
 
     func terminate() {
+        endClipboardWrites()
+        // Output that was read already does nothing any more.
+        session.delegate = nil
         session.terminate()
+    }
+
+    /// Shows `text`, made safe to show, on the pane's border for a short time.
+    func showNotice(_ text: String) {
+        notice = ReportedText.shown(text)
+        noticeEnd?.cancel()
+        noticeEnd = Task {
+            await mac.pause(.seconds(4))
+            if !Task.isCancelled { notice = nil }
+        }
     }
 }
 
@@ -193,6 +230,7 @@ extension PaneController: TerminalSessionDelegate {
     }
 
     func session(_ session: any TerminalSession, didFailWith error: TerminalSessionError) {
+        endClipboardWrites()
         show(error)
     }
 
@@ -211,6 +249,7 @@ extension PaneController: TerminalSessionDelegate {
     }
 
     func session(_ session: any TerminalSession, didTerminateWith status: TerminationStatus) {
+        endClipboardWrites()
         termination = status
         if status == .exited(0) {
             onCleanExit?(id)
@@ -253,7 +292,7 @@ extension PaneController: @preconcurrency TerminalViewDelegate {
     func scrolled(source: TerminalView, position: Double) {}
 
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        TerminalView.openDefaultLink(link)
+        linkClicked(link)
     }
 
     func bell(source: TerminalView) {
@@ -261,9 +300,7 @@ extension PaneController: @preconcurrency TerminalViewDelegate {
     }
 
     func clipboardCopy(source: TerminalView, content: Data) {
-        guard let text = String(data: content, encoding: .utf8) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        writeRequested(content)
     }
 
     func clipboardRead(source: TerminalView) -> Data? {
@@ -274,6 +311,21 @@ extension PaneController: @preconcurrency TerminalViewDelegate {
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
 
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+extension TerminalOptions {
+    /// SwiftTerm's own, with five limits raised, so that large screenshots, photos, and long web
+    /// pages are shown as with 1.20.0 (docs/decisions/0008-app-package.md). `localMediaPolicy`
+    /// stays empty: SwiftTerm then opens no file or shared memory that a program names.
+    static var pane: TerminalOptions {
+        var options = TerminalOptions.default
+        options.maximumOscBytes = 400 * 1024 * 1024
+        options.inlineImages.maximumDecodedBytes = 800 * 1024 * 1024
+        options.inlineImages.maximumDisplayRows = 4_096
+        options.inlineImages.maximumPixelDimension = 65_535
+        options.kittyGraphics.maximumPlacementStripePixels = 100 * 1024 * 1024
+        return options
+    }
 }
 
 extension TerminalView {

@@ -44,6 +44,22 @@ extension InteropServerTests.Load {
         return descriptor
     }
 
+    /// The writing end of a pipe whose reader has gone. A program that another test starts holds
+    /// a copy of the reading end until its `exec`, so this looks again until the copy has closed
+    /// too, at most 10,000 times.
+    static func pipeWithoutAReader() throws -> Int32 {
+        var pipe: [Int32] = [-1, -1]
+        try #require(maw_pipe(&pipe) == 0)
+        close(pipe[0])
+        var looks = 0
+        while !MacClient.outputIsBroken(pipe[1]), looks < 10_000 {
+            usleep(1_000)
+            looks += 1
+        }
+        try #require(looks < 10_000, "the pipe still has a reader")
+        return pipe[1]
+    }
+
     /// Runs `MacClient.run` for `start` while the test plays the daemon: `text` and the end on
     /// each output stream (`cutsOutput`: no end; `abortsAfterTheOutput`: the daemon's abort after
     /// it), `errorText` and the end on standard error, the end on the input (`resetsInput`: a
@@ -256,13 +272,11 @@ extension InteropServerTests.Load {
     /// `mac /bin/echo hi | { exec <&-; sleep 1; }`: when the reader has gone, the client ends
     /// by SIGPIPE and prints nothing, as a Linux program that writes to the pipe does.
     @Test func endsBySIGPIPEWhenItsReaderHasGone() throws {
-        var pipe: [Int32] = [-1, -1]
-        try #require(maw_pipe(&pipe) == 0)
-        close(pipe[0])
-        let run = try Self.runAgainstTheHost(Self.cat, output: pipe[1], answer: .exited(.code(0)))
+        let output = try Self.pipeWithoutAReader()
+        let run = try Self.runAgainstTheHost(Self.cat, output: output, answer: .exited(.code(0)))
         #expect(run.ending == .signal(.pipe))
         #expect(run.error == "")
-        if run.ending != nil { close(pipe[1]) }
+        if run.ending != nil { close(output) }
     }
 
     /// `mac /bin/echo hi > /dev/full 2> /dev/full`: with neither stream writable, nothing can be
@@ -309,16 +323,14 @@ extension InteropServerTests.Load {
     @Test func prefersAFailedWriteToAnOutputThatEndedEarly() throws {
         let output = open("/dev/null", O_WRONLY | O_CLOEXEC)
         try #require(output >= 0)
-        var pipe: [Int32] = [-1, -1]
-        try #require(maw_pipe(&pipe) == 0)
-        close(pipe[0])
+        let error = try Self.pipeWithoutAReader()
         let run = try Self.runAgainstTheHost(
-            Self.cat, output: output, error: pipe[1], answer: .exited(.code(0)),
+            Self.cat, output: output, error: error, answer: .exited(.code(0)),
             cutsOutput: true, errorText: "error from the Mac")
         #expect(run.ending == .signal(.pipe))
         if run.ending != nil {
             close(output)
-            close(pipe[1])
+            close(error)
         }
     }
 
@@ -377,13 +389,11 @@ extension InteropServerTests.Load {
     /// `pbpaste | { exec <&-; sleep 1; }` with a short text, which the daemon reports done: the
     /// client ends by SIGPIPE, as it does when the daemon reports the reset of a longer one.
     @Test func pasteEndsBySIGPIPEWhenItsReaderHasGone() throws {
-        var pipe: [Int32] = [-1, -1]
-        try #require(maw_pipe(&pipe) == 0)
-        close(pipe[0])
-        let run = try Self.runAgainstTheHost(Self.paste, output: pipe[1], answer: .exited(.code(0)))
+        let output = try Self.pipeWithoutAReader()
+        let run = try Self.runAgainstTheHost(Self.paste, output: output, answer: .exited(.code(0)))
         #expect(run.ending == .signal(.pipe))
         #expect(run.error == "")
-        if run.ending != nil { close(pipe[1]) }
+        if run.ending != nil { close(output) }
     }
 }
 

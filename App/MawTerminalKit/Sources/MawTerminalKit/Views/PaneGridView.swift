@@ -45,10 +45,16 @@ struct PaneBox: View {
 
     var body: some View {
         Box(
-            title: title, titleColor: isActive ? chrome.text : chrome.textSecondary,
+            title: pane.notice ?? title,
+            titleColor: isActive ? chrome.text : chrome.textSecondary,
             borderColor: isActive ? chrome.lineStrong : chrome.line
         ) {
             TerminalHostView(pane: pane)
+                .overlay(alignment: .top) {
+                    if let question = pane.clipboard.question {
+                        ClipboardQuestionView(pane: pane, question: question)
+                    }
+                }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pane \(number), \(pane.displayName)")

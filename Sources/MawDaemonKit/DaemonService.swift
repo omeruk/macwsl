@@ -335,6 +335,13 @@
                     case .simulateSleep(let requested, let seconds):
                         reply = .simulatedSleep(
                             try await simulateSleep(requested, seconds: seconds, for: processID))
+                    case .macAccess(let requested):
+                        let machine = try resolve(requested)
+                        let running = await registry.machines().first {
+                            $0.status.machine == machine && $0.status.state == .running
+                        }
+                        reply = .macAccess(
+                            await running?.handle.macAccess() ?? .refused(.machineStopping))
                     }
                 } catch {
                     reply = .failure(error)

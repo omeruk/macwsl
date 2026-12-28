@@ -17,8 +17,8 @@ import Testing
             ])
         #expect(
             form().fields(on: .general).map(\.label) == [
-                "default profile", "local shell", "show key hints", "confirm close",
-                "confirm quit",
+                "default profile", "local shell", "programs write clipboard", "show key hints",
+                "confirm close", "confirm quit",
             ])
         #expect(form().fields(on: .keyboard).isEmpty)
         // The profiles themselves arrived with phase 11b; their own settings have not.
@@ -61,6 +61,7 @@ import Testing
     @Test func choosingFromAListSetsTheValue() {
         #expect(form().choosing(.cursorShape, index: 2).cursorShape == .underline)
         #expect(form().choosing(.fontFamily, index: 2).fontFamily == "Menlo")
+        #expect(form().choosing(.clipboardWrite, index: 2).clipboardWrite == .on)
         // An index outside the list changes nothing.
         #expect(form().choosing(.cursorShape, index: 9) == Settings())
     }

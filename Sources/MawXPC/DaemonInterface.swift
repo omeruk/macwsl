@@ -9,7 +9,7 @@
     /// (see `InterfaceCoding`). The client's first request on every connection is `hello`.
     public enum DaemonInterface {
         /// Incremented on every change to the messages below, their fields, or their meaning.
-        public static let version: UInt32 = 17
+        public static let version: UInt32 = 18
 
         /// The LaunchAgent label, which is also the name of the daemon's Mach service.
         public static let defaultLabel = "dev.maw.mawd"
@@ -112,6 +112,11 @@
         /// daemon was started with `--allow-simulated-sleep`, which `dev.maw.mawd` refuses. It
         /// starts no machine. Interface version 15.
         case simulateSleep(DistroName, seconds: Int)
+        /// Asks whether the machine's distribution may use the Mac now, by the checks of
+        /// `pbcopy` and `xdg-open`: the terminal app asks it for its panes
+        /// (docs/decisions/0033-terminal-escape-policy.md). It starts no machine and takes no
+        /// lease. Interface version 18.
+        case macAccess(MachineID)
 
         /// How the request is named in error messages.
         public var displayName: String {
@@ -135,6 +140,7 @@
             case .export: "the export"
             case .import: "the import"
             case .simulateSleep: "the simulated sleep"
+            case .macAccess: "asking whether the distribution may use the Mac"
             }
         }
     }
@@ -320,6 +326,7 @@
         /// The reply to `simulateSleep`, once the machine has resumed and its clock was set, or
         /// at once if it was refused.
         case simulatedSleep(SimulatedSleepOutcome)
+        case macAccess(MacAccess)
         case failure(MawError)
     }
 
@@ -573,6 +580,13 @@
             self.wasRunning = wasRunning
             self.endedSessions = endedSessions
         }
+    }
+
+    /// The reply to `macAccess`.
+    public enum MacAccess: Codable, Equatable, Sendable {
+        case refused(MacRefusal)
+        /// The Mac paths that the machine shares (`MacShareScope`), as it started.
+        case allowed(home: String?, folders: [String]?)
     }
 
     /// The reply to `simulateSleep`.

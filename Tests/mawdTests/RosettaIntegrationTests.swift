@@ -337,7 +337,9 @@ struct RosettaIntegrationTests {
     // MARK: Shutdown
 
     /// A machine with the share and the entry shuts down cleanly: the console shows no failed
-    /// unmount of /run/maw/rosetta (pull request 48, note 10).
+    /// unmount of /run/maw/rosetta (pull request 48, note 10). The search covers the log of the
+    /// whole run on purpose, so it checks every shutdown before this one too, whichever test
+    /// caused it.
     @Test func shutsDownCleanlyWithTheShare() async throws {
         try await restart()
         _ = try await registeredEntries()

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MawXPC
 import Testing
 
 /// The clipboard and opening from Linux (docs/decisions/0026-clipboard-and-open.md) on the test
@@ -271,6 +272,27 @@ struct ClipboardOpenIntegrationTests {
             try maw.setSession("unlocked")
             let again = try await maw.guestShell("pbpaste; echo; echo \"p=$?\"")
             #expect(again.output == "unchanged \(marker)\np=0\n", "\(text(again))")
+        }
+    }
+
+    /// What the terminal app asks for a pane (docs/decisions/0033-terminal-escape-policy.md):
+    /// a distribution that does not run is refused and stays stopped, one that runs answers with
+    /// what it shares, and the switch and the screen lock count at once.
+    @Test func answersTheTerminalAppWithTheMachinesShare() async throws {
+        try await maw.withClipboardAndOpener {
+            // The registration has started the test daemon again, so nothing runs.
+            #expect(try await maw.macAccess() == .refused(.machineStopping))
+            #expect(try await maw.machineRow() == "")
+
+            let start = try await maw.guestShell("true")
+            try #require(start.status == 0, "\(text(start))")
+            #expect(try await maw.macAccess() == .allowed(home: NSHomeDirectory(), folders: nil))
+            try maw.setSession("locked")
+            #expect(try await maw.macAccess() == .refused(.sessionLocked))
+            try await maw.withInteropOff {
+                let access = try await maw.macAccess()
+                #expect(access == .refused(.switchedOff))
+            }
         }
     }
 

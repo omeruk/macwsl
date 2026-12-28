@@ -45,10 +45,16 @@ import XPC
             ImportRequest(
                 name: try! DistroName("Copy"), user: nil,
                 archive: DistroMetadata.ImportOrigin.standardInput)),
+        .macAccess(.initramfs),
+        .macAccess(.distribution(try! DistroName("Ubuntu-24.04"))),
     ]
 
     static let replies: [DaemonReply] = [
         .welcome(info),
+        .macAccess(.allowed(home: "/Users/ayse", folders: nil)),
+        .macAccess(.allowed(home: "/Users/ayse", folders: ["src", "Bücher"])),
+        .macAccess(.allowed(home: nil, folders: nil)),
+        .macAccess(.refused(.sessionLocked)),
         .sessionOpened(SessionInfo(sessionID: 7, machine: .initramfs)),
         .status(
             DaemonStatus(
@@ -178,11 +184,10 @@ import XPC
         #expect(try InterfaceCoding.decode(DaemonEvent.self, from: message, as: .client) == event)
     }
 
-    /// Version 17 adds `force` to `shutdown` and `terminate`, and the errors `stopRefused`,
-    /// `daemonNotAsked`, and `daemonStopUnanswered` (decision 10 of
-    /// docs/decisions/0031-stopping-a-busy-guest.md). docs/daemon.md lists the earlier versions.
-    @Test func isInterfaceVersion17() {
-        #expect(DaemonInterface.version == 17)
+    /// Version 18 adds `macAccess` (docs/decisions/0033-terminal-escape-policy.md).
+    /// docs/daemon.md lists the earlier versions.
+    @Test func isInterfaceVersion18() {
+        #expect(DaemonInterface.version == 18)
     }
 
     /// The simulated sleep's request, its result, and each refusal survive the coding, and each

@@ -203,6 +203,10 @@
             await active.interopSwitchedOff()
         }
 
+        func macAccess() async -> MacAccess {
+            await active.macAccess()
+        }
+
         func setClock() async -> ClockAdjustment? {
             await active.setClock()
         }

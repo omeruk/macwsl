@@ -134,7 +134,8 @@ enum MacBuiltInTests {
             /// `slowLog` makes each log line take 50 ms to arrive, as a busy machine can.
             init(
                 home: String = NSHomeDirectory(), lines: LogLines = LogLines(),
-                slowLog: Bool = false,
+                slowLog: Bool = false, share: MacShareScope? = nil,
+                interop: MacProgramHostTests.Load.Switch = .init(),
                 steps: MacProgramHost.BuiltInSteps = MacProgramHost.BuiltInSteps()
             ) {
                 self.lines = lines
@@ -150,10 +151,10 @@ enum MacBuiltInTests {
                     .distribution(try! DistroName("Test")),
                     environment: MacProgramHost.Environment(
                         openChannel: agent.openChannel, gate: agent.gate, home: home,
-                        daemonEnvironment: ["HOME": home], isEnabled: { true },
+                        daemonEnvironment: ["HOME": home], isEnabled: { interop.isOn },
                         programGuard: MacProgramGuardLink(
                             launch: MacProgramGuardTests.inProcessGuard),
-                        endGrace: .milliseconds(500), services: services),
+                        endGrace: .milliseconds(500), services: services, share: share),
                     log: slowLog ? lines.slowLog : lines.log, steps: steps)
             }
 
@@ -418,6 +419,54 @@ enum MacBuiltInTests {
                         == .macRefused(id: UInt32(id + 1), refusal: refusal, reason: nil))
             }
             #expect(fixture.opener.lock.withLock { fixture.opener.opened }.isEmpty)
+        }
+
+        /// Whether the distribution may use the Mac now is checked in the order of a request:
+        /// with interop off, the answer does not say that the screen is locked too.
+        @Test func macAccessRefusesWithInteropOff() async {
+            let interop = MacProgramHostTests.Load.Switch()
+            interop.on = false
+            let fixture = Fixture(interop: interop)
+            fixture.reader.set(SessionReading(screenLocked: true, onConsole: true))
+            #expect(await fixture.host.access() == .refused(.switchedOff))
+        }
+
+        @Test(
+            arguments: [
+                (SessionReading(screenLocked: true, onConsole: true), MacRefusal.sessionLocked),
+                (SessionReading(screenLocked: false, onConsole: false), .notOnConsole),
+                (nil, .notOnConsole),
+            ] as [(SessionReading?, MacRefusal)])
+        func macAccessRefusesWhileTheScreenIsLocked(
+            _ reading: SessionReading?, _ refusal: MacRefusal
+        ) async {
+            let fixture = Fixture()
+            fixture.reader.set(reading)
+            #expect(await fixture.host.access() == .refused(refusal))
+        }
+
+        /// The answer holds the share with which the machine started, for the app's own check of
+        /// a path.
+        @Test(arguments: [
+            MacShareScope(home: "/Users/ayse"),
+            MacShareScope(home: "/Users/ayse", folders: ["src", "Desktop"]),
+            MacShareScope(home: nil),
+        ])
+        func macAccessGivesTheMachinesShare(_ share: MacShareScope) async {
+            let fixture = Fixture(share: share)
+            #expect(
+                await fixture.host.access() == .allowed(home: share.home, folders: share.folders))
+        }
+
+        /// A machine that stops, and a daemon that reaches neither the clipboard nor the screen's
+        /// lock, as a test daemon without its test options.
+        @Test func macAccessRefusesAStoppedHostAndOneWithoutServices() async {
+            let fixture = Fixture()
+            await fixture.host.start()
+            await fixture.host.stop()
+            #expect(await fixture.host.access() == .refused(.machineStopping))
+            let host = MacProgramHostTests.Load.host(FakeAgent())
+            #expect(await host.access() == .refused(.unreachable))
         }
 
         /// The screen locked while the text was typed: refused at the end, unchanged.

@@ -167,6 +167,10 @@ public final class LinuxSession: TerminalSession {
         openedName.map(Profile.distribution)
     }
 
+    public var origin: SessionOrigin {
+        .distribution(openedName.flatMap { try? DistroName($0) })
+    }
+
     private func ended(_ ending: Ending) {
         isRunning = false
         switch ending {

@@ -1,6 +1,7 @@
 import AppKit
 import MawClient
 import MawCore
+import MawProtocol
 import Observation
 import os
 
@@ -9,6 +10,8 @@ struct Confirmation {
     var message: String
     var detail: String
     var confirmTitle: String
+    /// A text of any length that the question shows in full.
+    var text: String?
 }
 
 /// What a window model needs from the window that shows it.
@@ -89,7 +92,10 @@ package final class WindowModel {
         }
     }
     private(set) var panes: [PaneID: PaneController] = [:]
-    var palette: PaletteState?
+    var palette: PaletteState? {
+        // It covered the panes: the first second of a question in one of them begins anew.
+        didSet { for pane in panes.values where palette == nil { pane.visibilityChanged() } }
+    }
     /// ⌘+ and ⌘- change the font size of this window only, as in Terminal and Windows Terminal.
     private(set) var fontSizeAdjustment = 0.0
     /// A theme shown instead of the selected one while the user browses themes.
@@ -109,6 +115,7 @@ package final class WindowModel {
 
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private let makeSession: @MainActor (Profile) -> any TerminalSession
+    @ObservationIgnored private let mac: MacReach
     /// Set while a close question waits for the sessions' answers or for the user, so that a
     /// second ⌘W or close is ignored meanwhile.
     @ObservationIgnored private(set) var isAskingToClose = false
@@ -125,8 +132,10 @@ package final class WindowModel {
     ///   sessions; the app asks the session layer (`Profile.makeSession(localShell:)`).
     init(
         settingsStore: SettingsStore, distributions: any DistributionProvider,
+        mac: MacReach,
         makeSession: (@MainActor (Profile) -> any TerminalSession)? = nil
     ) {
+        self.mac = mac
         self.settingsStore = settingsStore
         self.distributions = distributions
         self.makeSession =
@@ -363,11 +372,18 @@ package final class WindowModel {
     // MARK: Panes
 
     private func makePane(profile: Profile) -> PaneController {
-        let pane = PaneController(profile: profile, session: newSession(of: profile))
+        let pane = PaneController(profile: profile, session: newSession(of: profile), mac: mac)
         pane.makeSession = { [weak self] profile in self?.newSession(of: profile) }
         pane.onCleanExit = { [weak self] id in self?.closePane(id, confirm: false) }
         pane.onFocus = { [weak self] id in self?.paneReceivedFocus(id) }
         pane.confirmPaste = { [weak self] text in self?.confirmPaste(text) ?? true }
+        pane.confirmLink = { [weak self, id = pane.id] item in
+            // The pane can have closed while the link was checked.
+            guard let self, panes[id] != nil else { return false }
+            return await confirmOpening(item)
+        }
+        pane.clipboardSetting = { [weak self] in self?.settings.clipboardWrite ?? .off }
+        pane.onKeysReturned = { [weak self] in self?.focusSelectedTab() }
         pane.apply(
             TerminalAppearance(settings: effectiveSettings, fontSizeAdjustment: fontSizeAdjustment))
         panes[pane.id] = pane
@@ -493,6 +509,10 @@ package final class WindowModel {
     /// Tells the provider whether this window shows the distributions screen, which it does
     /// while the screen is the selected tab and the window is visible, until it closes.
     private func updateScreenVisibility() {
+        let shown = isWindowVisible && !isShutDown ? tabs.selectedTab?.splitTree?.panes ?? [] : []
+        for (id, pane) in panes where pane.isVisible != shown.contains(id) {
+            pane.isVisible.toggle()
+        }
         let shows = !isShutDown && isWindowVisible && tabs.selectedTab?.screen == .distributions
         guard shows != showsDistributions else { return }
         showsDistributions = shows
@@ -671,6 +691,24 @@ package final class WindowModel {
         return reports
     }
 
+    /// Asks before a link that the user clicked opens, with exactly what will be opened. Its host,
+    /// or the file's name, stands apart too, because a long text can hide it at its end.
+    private func confirmOpening(_ item: OpenItem) async -> Bool {
+        let url = item.location
+        let (kind, end) =
+            switch item {
+            case .url: ("link", url?.host(percentEncoded: true))
+            case .file(_, true): ("folder", url?.lastPathComponent)
+            case .file: ("file", url?.lastPathComponent)
+            }
+        let target = end.map { "It leads to \(ReportedText.shownDirectory($0)). " } ?? ""
+        let question = Confirmation(
+            message: "Open this \(kind)?",
+            detail: target + "The text in the pane can say something else.", confirmTitle: "Open",
+            text: DisplayableText.make(item.name, replacement: "?", byteLimit: .max))
+        return await host?.confirm(question) ?? false
+    }
+
     private func confirmPaste(_ text: String) -> Bool {
         let lines = text.split(whereSeparator: \.isNewline).count
         let alert = NSAlert()
@@ -708,6 +746,7 @@ package final class WindowModel {
             settings: effectiveSettings, fontSizeAdjustment: fontSizeAdjustment)
         for pane in panes.values {
             pane.apply(appearance)
+            if settings.clipboardWrite == .on { pane.clipboard.isDeclined = false }
         }
         host?.chromeDidChange()
     }

@@ -19,6 +19,7 @@ import Testing
         settings.backgroundOpacity = 0.8
         settings.defaultProfile = "local"
         settings.localShell = "/bin/bash"
+        settings.clipboardWrite = .off
         settings.showKeyHints = false
         settings.confirmCloseWithRunningProcess = false
         settings.confirmQuitWithRunningProcess = false
@@ -298,13 +299,17 @@ extension SettingsStoreTests {
     }
 }
 
-/// Polls `condition` on the main actor until it holds or `seconds` pass.
+/// Polls `condition` on the main actor until it holds or `seconds` pass. Every test of this package
+/// runs on the main actor, so what another test does there without a pause also stops the work that
+/// this one waits for. Such a pause counts for at most 100 ms.
 @MainActor
 func waitUntil(seconds: Double, _ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(seconds)
-    while ContinuousClock.now < deadline {
+    var waited = Duration.zero
+    while waited < .seconds(seconds) {
         if condition() { return true }
+        let start = ContinuousClock.now
         try? await Task.sleep(for: .milliseconds(20))
+        waited += min(ContinuousClock.now - start, .milliseconds(100))
     }
     return condition()
 }

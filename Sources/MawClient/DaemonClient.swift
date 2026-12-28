@@ -427,16 +427,8 @@
             let deadline = clock.now.advanced(by: limit)
             // Whether the limit has passed, and whether the shutdown request was sent by then.
             let state = OSAllocatedUnfairLock(initialState: (expired: false, sent: false))
-            // A cancelled connection ends the outstanding request, whose reply libxpc then
-            // gives as an error.
-            let timer = Task {
-                do {
-                    try await clock.sleep(until: deadline, tolerance: nil)
-                } catch {
-                    return
-                }
+            let timer = cancel(connection, at: deadline, of: clock) {
                 state.withLock { $0.expired = true }
-                connection.cancel()
             }
             defer { timer.cancel() }
             do throws(MawError) {
@@ -461,6 +453,51 @@
                             + "seconds")
                 }
                 throw shutdownExpired(within: limit)
+            }
+        }
+
+        /// Calls `expired` and cancels `connection` at `deadline`. A cancelled connection ends
+        /// the outstanding request, whose reply libxpc then gives as an error.
+        private static func cancel<C: Clock<Duration>>(
+            _ connection: XPCConnection, at deadline: C.Instant, of clock: C,
+            expired: @escaping @Sendable () -> Void
+        ) -> Task<Void, Never> {
+            Task {
+                do {
+                    try await clock.sleep(until: deadline, tolerance: nil)
+                } catch {
+                    return
+                }
+                expired()
+                connection.cancel()
+            }
+        }
+
+        /// Asks over `connection`, which is not active yet and serves this request alone, whether
+        /// the distribution of `machine` may use the Mac now. Without an answer within `limit` of
+        /// `clock`, it cancels the connection and throws `daemonUnreachable`.
+        public static func macAccess<C: Clock<Duration>>(
+            of machine: MachineID, over connection: XPCConnection,
+            label: String = DaemonInterface.label(), paths: MawPaths = MawPaths(),
+            within limit: Duration, clock: C
+        ) async throws(MawError) -> MacAccess {
+            let hasExpired = OSAllocatedUnfairLock(initialState: false)
+            let timer = cancel(connection, at: clock.now.advanced(by: limit), of: clock) {
+                hasExpired.withLock { $0 = true }
+            }
+            defer { timer.cancel() }
+            do throws(MawError) {
+                let client = try await connect(over: connection, label: label, paths: paths)
+                defer { client.close() }
+                guard case .macAccess(let access) = try await client.send(.macAccess(machine)).reply
+                else {
+                    throw .daemonProtocolError(reason: "the reply to macAccess is not macAccess")
+                }
+                return access
+            } catch {
+                guard hasExpired.withLock({ $0 }) else { throw error }
+                throw .daemonUnreachable(
+                    reason: "it did not answer within \(limit.components.seconds) seconds")
             }
         }
 

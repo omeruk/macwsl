@@ -56,6 +56,11 @@
         /// (docs/decisions/0025-mac-commands.md). Machines without Mac programs do nothing.
         func interopSwitchedOff() async
 
+        /// Whether the distribution may use the Mac now
+        /// (docs/decisions/0033-terminal-escape-policy.md). It has no default, so that no kind of
+        /// machine refuses everything because it does not answer.
+        func macAccess() async -> MacAccess
+
         /// How long the machine runs without a session and without being busy; `nil` means
         /// the registry's own timeout.
         var idleTimeout: MawSettings.IdleTimeout? { get }

@@ -131,6 +131,10 @@ code signing requirement
   given or left at its default, and any daemon without it refuses the request, so the installed
   daemon never pauses a machine. A client of the test daemon could already stop the machine
   (`terminate`); a pause keeps its state, and the daemon resumes it even if the client leaves.
+- **`macAccess` (interface version 18)** tells the terminal app whether a distribution may use the
+  Mac now ([decision record 0033](decisions/0033-terminal-escape-policy.md)): the interop switch,
+  the screen lock, and what the machine shares, which every process of the same user can find out
+  without the daemon. The request changes nothing, starts no machine, and keeps none running.
 - Every message carries the interface version, which is checked before the body is decoded.
   Bodies are JSON decoded into fixed types; a malformed body fails the request.
 - Phase 13 adds the team identifier to the requirement, which only Apple's certificate chain
@@ -1172,6 +1176,45 @@ started.
   `open: url`, `open: file`, `open: folder`), the guest user ID, the duration, and the outcome.
   Clipboard text, URLs, their schemes, and paths are never logged; a unit test and a check of
   the test daemon's log after the integration runs confirm it.
+
+### Escape sequences in the terminal app
+
+What a program in a pane prints can act on the Mac, and can come from a file that the owner shows
+or from a computer that they reach with ssh. So the app checks it and asks
+([decision record 0033](decisions/0033-terminal-escape-policy.md)).
+
+- **The clipboard (OSC 52).** A write is at most 16 MiB of valid UTF-8, and the setting
+  `clipboardWrite` asks before each one, unless the owner sets `on` or `off`. The question names the
+  distribution or the shell, never the title that the program sets, and shows up to 256 bytes of
+  the text; exactly that text is written after Allow. The program chooses when it appears, so no
+  key answers it until the owner has clicked its text, and no click counts in its first second.
+  Reading the clipboard is refused.
+- **Links.** Every link asks first, with the whole URL or path, and with its host or the file's name
+  apart, which a long text can hide at its end. What `xdg-open` refuses is refused by the same code
+  (see "The clipboard and opening, from Linux"), and so is a link of more than 2,048 bytes. In a
+  local pane, the file can lie anywhere on the Mac. All of it is checked again after Open.
+- **Pictures.** A program must send the picture itself. SwiftTerm opens no file and no shared memory
+  of the Mac that a program names (its `localMediaPolicy` stays empty), and its answer is the same
+  whether or not the file exists. It takes 13 raster formats, among them PNG, JPEG, HEIC, and TIFF,
+  so the decoders of others, such as PDF, SVG, or PSD, never see a program's bytes. A picture's file
+  may have about 300 MB. A picture in iTerm2's way or a sixel picture is shown smaller only if it
+  goes beyond 4,096 points in width, 104.8 million pixels on the screen, or 4,096 lines. These
+  limits, and those that "Accepted trade-offs" in [known-limitations.md](known-limitations.md) adds,
+  bound what one picture takes. They do not stop a program that sends many, or other long sequences:
+  it can fill the app's memory, hold the app for minutes, or end it, as with SwiftTerm 1.20.0. The
+  app builds SwiftTerm from a fork, because no release closes all of this without taking something
+  else away ([decision record 0008](decisions/0008-app-package.md), "Amendment of 2026-12-26").
+- **The daemon's answer** (`macAccess`) counts in a Linux pane at each check: the interop switch,
+  the screen lock, and what the machine shares. A daemon that cannot be asked, or does not answer
+  within 5 seconds, is a refusal, and so is a session that has not opened its distribution yet.
+- **No boundary against the distribution.** Root and the default user may run any Mac program (see
+  "Mac programs from Linux"), and a distribution that can write the home folder can change
+  `clipboardWrite` in the app's `settings.json`, like every other setting of the app.
+
+Tests: `TerminalEscapePolicyTests`, for each refusal; `ClipboardQuestionWindowTests` and
+`LinkQuestionTests`, for the two questions; `SwiftTermPolicyTests`, for pictures and for sequences
+that ended or hung the app with SwiftTerm 1.20.0; and
+`ClipboardOpenIntegrationTests.answersTheTerminalAppWithTheMachinesShare`, for the daemon.
 
 ### Rosetta
 

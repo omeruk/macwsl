@@ -108,6 +108,18 @@ import Testing
         return (OwnedDescriptor(descriptor), UInt16(bigEndian: address.sin_port))
     }
 
+    /// Whether nothing listens on `port` of 127.0.0.1 any more. A program that another test
+    /// starts holds a copy of every socket until its `exec`, also of a listener that has been
+    /// closed here, so this looks again until `peerDeadline`.
+    static func isClosed(_ port: UInt16) -> Bool {
+        let deadline = ContinuousClock.now + peerDeadline
+        while ContinuousClock.now < deadline {
+            if maw_tcp_probe_loopback(0, port, 2_000) == ECONNREFUSED { return true }
+            usleep(2_000)
+        }
+        return false
+    }
+
     static func accept(_ listener: OwnedDescriptor) throws -> OwnedDescriptor {
         let deadline = ContinuousClock.now + peerDeadline
         while ContinuousClock.now < deadline {
@@ -307,6 +319,7 @@ import Testing
         let guest = Guest()
         let (listener, port) = try Self.listen()
         listener.close()
+        try #require(Self.isClosed(port))
         let channel = try Self.openChannel(Self.agent(guest), guest)
         _ = try Self.nextMessage(channel)
         channel.enqueue(
